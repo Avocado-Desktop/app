@@ -15,7 +15,7 @@ export function player(videoId: string): PlayerResponse | undefined {
       expiresInSeconds: '21540',
       adaptiveFormats: [{
         itag: 1, // PCM has no itag of its own
-        url: `/videoplayback?id=${encodeURIComponent(videoId)}&itag=1&source=relay`,
+        url: `/videoplayback?id=${encodeURIComponent(videoId)}&itag=1&source=avocado`,
         mimeType: 'audio/wav; codecs="1"', bitrate: BITRATE, contentLength: String(sizeOf(track)), approxDurationMs: String(track.seconds * 1000),
         audioQuality: 'AUDIO_QUALITY_MEDIUM', audioSampleRate: String(RATE), audioChannels: 2, loudnessDb,
       }],

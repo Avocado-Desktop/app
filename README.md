@@ -1,4 +1,4 @@
-# Relay: server-driven UI, YouTube Music style
+# Avocado: server-driven UI, YouTube Music style
 
 An experiment recreating how music.youtube.com works: the server describes the page as a tree of
 `*Renderer` objects, and the frontend draws whatever arrives. A [Hono](https://hono.dev) API answers in the
@@ -57,6 +57,6 @@ The page plays it with an `<audio>` element and turns loud songs down by `loudne
 
 - Real songs stop after about a minute (see Audio).
 - No accounts, comments, downloads, podcasts or uploads.
-- Layout and behaviour follow YouTube Music's web app; name, logo, accent colour and heading font are Relay's own.
+- Layout and behaviour follow YouTube Music's web app; name, logo, accent colour and heading font are Avocado's own.
 
 Press `?` in the app for keyboard shortcuts.

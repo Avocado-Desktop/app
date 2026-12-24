@@ -60,7 +60,7 @@ export function dispatch(endpoint: Endpoint | undefined, item?: QueueItem): void
   for (const [key, handle] of Object.entries(handlers)) {
     if (endpoint[key]) return (handle as (value: unknown, item?: QueueItem) => void)(endpoint[key], item);
   }
-  if (endpoint.signInEndpoint) return toast('Relay has no accounts. Your library in Catalog mode is saved on this computer.');
+  if (endpoint.signInEndpoint) return toast('Avocado has no accounts. Your library in Catalog mode is saved on this computer.');
   toast(`Not implemented: ${Object.keys(endpoint).find((k) => /(Endpoint|Command)$/.test(k)) ?? 'unknown endpoint'}`);
 }
 

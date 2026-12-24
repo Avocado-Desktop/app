@@ -161,7 +161,7 @@ class NavBar extends LitElement {
     return html`<header class=${this.scrolled || router.watching ? 'solid' : ''} @keydown=${this.onKeydown}>
       <div class="left">
         <button type="button" class="icon-button menu-button" aria-label="Toggle guide" @click=${() => this.dispatchEvent(new Event('toggle-guide'))}>${icon('MENU')}</button>
-        <a class="logo" href="/" @click=${(e: MouseEvent) => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); router.navigate('/'); }}><img src="/icon.svg" alt="Relay home"><span aria-hidden="true">Relay</span></a>
+        <a class="logo" href="/" @click=${(e: MouseEvent) => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); router.navigate('/'); }}><img src="/icon.svg" alt="Avocado home"><span aria-hidden="true">Avocado</span></a>
       </div>
       <form role="search" class="${suggesting ? 'open' : ''} ${this.searching ? 'searching' : ''}" @submit=${this.submit}>
         <div class="field">${icon('SEARCH', 20)}<button type="button" class="back" aria-label="Close search" @click=${this.stopSearch}>${icon('ARROW_BACK', 20)}</button>

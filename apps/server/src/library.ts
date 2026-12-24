@@ -113,6 +113,6 @@ export function getPlaylist(id: string): Playlist | undefined {
   return mine ? own(mine) : playlistById.get(id);
 }
 /** Who a playlist is credited to. */
-export const ownerOf = (id: string) => (id === LIKED_ID ? 'Auto playlist' : isOwn(id) ? 'You' : 'Relay');
+export const ownerOf = (id: string) => (id === LIKED_ID ? 'Auto playlist' : isOwn(id) ? 'You' : 'Avocado');
 export const savedIds = (): readonly string[] => state.saved;
 export const subscriptions = () => state.subscribed.map((id) => artistById.get(id)!).filter(Boolean);

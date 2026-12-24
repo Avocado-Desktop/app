@@ -101,7 +101,7 @@ class App extends LitElement {
     root.classList.toggle('locked', router.watching);
     const { current, playing } = player;
     document.title = (playing || router.watching) && current
-      ? `${plain(current.title)} - ${plain(current.shortBylineText)} | Relay` : this.pageTitle ? `${this.pageTitle} | Relay` : 'Relay';
+      ? `${plain(current.title)} - ${plain(current.shortBylineText)} | Avocado` : this.pageTitle ? `${this.pageTitle} | Avocado` : 'Avocado';
   }
 
   private onResize = () => this.requestUpdate();

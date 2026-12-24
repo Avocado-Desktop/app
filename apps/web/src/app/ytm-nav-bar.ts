@@ -24,7 +24,7 @@ class NavBar extends LitElement {
   private inflight: AbortController | undefined;
 
   static override styles = [shared, css`
-    header { position: fixed; z-index: 4; inset: 0 0 auto; height: var(--nav-h); display: flex; align-items: center; border-bottom: 1px solid transparent; transition: background 0.2s; }
+    header { position: fixed; z-index: 4; inset: 0 0 auto; height: var(--nav-h); display: flex; align-items: center; padding-right: var(--scrollbar, 0px); border-bottom: 1px solid transparent; transition: background 0.2s; }
     header.solid { background: var(--bg); border-color: var(--line); }
     .left { display: flex; align-items: center; gap: 12px; flex: none; width: max(var(--guide-w), 148px); padding-left: 16px; }
     :host([mini]) .left { width: 172px; }

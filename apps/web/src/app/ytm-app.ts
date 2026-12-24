@@ -49,10 +49,11 @@ class App extends LitElement {
     :host([search]) { --page-top: calc(var(--nav-h) + 6px); --gutter: max(16px, calc((100vw - var(--guide-w) - 860px) / 2)); --shelf-title: 24px; }
     /* The logo is wider than the mini guide, so page artwork runs beneath both instead of ending behind it */
     :host([mini]) { --guide-w: 72px; --bleed: 72px; --guide-dir: column; --guide-justify: center; --guide-gap: 6px; --guide-h: 64px; --guide-pad: 2px; --guide-font: 10px; --guide-secondary: none; }
-    aside { position: fixed; z-index: 3; inset: 0 auto 0 0; width: var(--guide-w); padding: calc(var(--nav-h) + 10px) 8px calc(var(--player-h) + 16px); overflow-y: auto; scrollbar-width: none; background: var(--bg); border-right: 1px solid var(--line); }
+    aside { position: fixed; z-index: 3; inset: 0 auto 0 0; width: var(--guide-w); padding: calc(var(--nav-h) + 8px) 7px var(--player-h) 8px; background: var(--bg); border-right: 1px solid var(--line); }
     :host([mini]) aside { padding-inline: 4px; }
     :host([mini]:not([watching])) aside { background: none; border-color: transparent; }
-    hr { height: 1px; margin: 24px 16px; border: 0; background: var(--line); }
+    aside nav { display: flex; flex-direction: column; height: 100%; }
+    hr { flex: none; height: 1px; margin: 24px 16px; border: 0; background: var(--line); }
     :host([mini]) hr { display: none; }
     main { position: relative; margin-left: var(--guide-w); padding: var(--page-top) var(--gutter) calc(var(--player-h) + var(--pivot-h) + 48px); }
     .page { position: relative; transition: opacity 0.15s; }
@@ -93,7 +94,11 @@ class App extends LitElement {
     this.toggleAttribute('mini', this.collapsed || this.medium.matches);
     this.toggleAttribute('watching', router.watching);
     this.toggleAttribute('search', router.page.startsWith('/search'));
-    document.documentElement.classList.toggle('locked', router.watching);
+    const root = document.documentElement;
+    // Locking the page hides its scrollbar; the bars keep that space free so their buttons don't shift
+    if (router.watching && !root.classList.contains('locked')) root.style.setProperty('--scrollbar', `${innerWidth - root.clientWidth}px`);
+    if (!router.watching) root.style.removeProperty('--scrollbar');
+    root.classList.toggle('locked', router.watching);
     const { current, playing } = player;
     document.title = (playing || router.watching) && current
       ? `${plain(current.title)} - ${plain(current.shortBylineText)} | Relay` : this.pageTitle ? `${this.pageTitle} | Relay` : 'Relay';

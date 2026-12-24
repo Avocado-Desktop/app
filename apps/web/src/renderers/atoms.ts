@@ -5,6 +5,7 @@ import { hasIcon, icon } from '../icons.ts';
 import { player } from '../player-store.ts';
 import { Renderer, register } from '../registry.ts';
 import { StoreController } from '../store-controller.ts';
+import { router } from '../router.ts';
 import { shared } from '../styles/shared.ts';
 import { plain, renderText, thumbUrl } from '../text.ts';
 
@@ -48,7 +49,9 @@ class PlayButton extends Renderer<'musicPlayButtonRenderer'> {
     button:hover .pause, button:focus-visible .pause, .plain .pause { display: block; }
   `];
   override render() {
-    const endpoint = this.data.playNavigationEndpoint;
+    // A signed-in playlist header leaves it out: the button then plays the playlist being shown
+    const list = new URLSearchParams(router.page.split('?')[1]).get('list');
+    const endpoint = this.data.playNavigationEndpoint ?? (list ? { watchPlaylistEndpoint: { playlistId: list } } : undefined);
     const current = player.matches(endpoint);
     const pausing = current && player.playing;
     const label = (pausing ? this.data.accessibilityPauseData : this.data.accessibilityPlayData)?.accessibilityData.label;
@@ -63,12 +66,23 @@ class PlayButton extends Renderer<'musicPlayButtonRenderer'> {
 }
 register('musicPlayButtonRenderer', 'ytm-play-button', PlayButton);
 
+class InlineBadge extends Renderer<'musicInlineBadgeRenderer'> {
+  static override styles = css`:host { display: inline-flex; flex: none; vertical-align: -2px; }`;
+  override render() {
+    const { icon: glyph, accessibilityData } = this.data;
+    return hasIcon(glyph.iconType)
+      ? html`<span role="img" style="display:flex" aria-label=${accessibilityData?.accessibilityData.label ?? ''}>${icon(glyph.iconType, glyph.iconType === 'KEEP' ? 12 : 16)}</span>` : nothing;
+  }
+}
+register('musicInlineBadgeRenderer', 'ytm-inline-badge', InlineBadge);
+
 const BUTTON_STYLES: Record<string, string> = {
   STYLE_DARK_ON_WHITE: 'solid', STYLE_PRIMARY: 'solid', STYLE_TEXT: 'outline', STYLE_BLUE_TEXT: 'outline', STYLE_MONO_ICON: 'round',
 };
 class Button extends Renderer<'buttonRenderer'> {
   static override styles = [shared, css`
     :host { display: inline-block; }
+    .pill { flex: 1; }
     .round { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--fill); }
     .round:hover { background: var(--fill-strong); }
   `];

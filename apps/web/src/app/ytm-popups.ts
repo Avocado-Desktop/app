@@ -30,7 +30,7 @@ function entryOf(node: RendererNode): Entry[] {
   if ('toggleMenuServiceItemRenderer' in node) {
     const t = node.toggleMenuServiceItemRenderer;
     const rated = library.rating(t.defaultServiceEndpoint?.likeEndpoint?.target.videoId);
-    const on = rated ? rated === 'LIKE' : !!t.isToggled;
+    const on = rated ? (rated === 'LIKE') === (t.defaultIcon?.iconType !== 'UNFAVORITE') : !!t.isToggled;
     return [{ label: plain(on ? t.toggledText : t.defaultText), icon: (on ? t.toggledIcon : t.defaultIcon)?.iconType, endpoint: on ? t.toggledServiceEndpoint : t.defaultServiceEndpoint }];
   }
   return [];

@@ -9,13 +9,20 @@ export interface Fixture { endpoint: ApiEndpoint; match: Record<string, string>;
 
 export const FIXTURES_PATH = fileURLToPath(new URL('../fixtures/captured.json', import.meta.url));
 
-let cache: { mtime: number; fixtures: Fixture[] } | undefined;
-function load(): Fixture[] {
-  if (!existsSync(FIXTURES_PATH)) return [];
-  const mtime = statSync(FIXTURES_PATH).mtimeMs;
-  if (cache?.mtime !== mtime) cache = { mtime, fixtures: JSON.parse(readFileSync(FIXTURES_PATH, 'utf8')) as Fixture[] };
-  return cache.fixtures;
+/** Optional signed-in recordings. They win over the logged-out ones for the same request. */
+const ACCOUNT_PATH = fileURLToPath(new URL('../fixtures/account.json', import.meta.url));
+
+const cache = new Map<string, { mtime: number; fixtures: Fixture[] }>();
+function read(path: string): Fixture[] {
+  if (!existsSync(path)) return [];
+  const mtime = statSync(path).mtimeMs;
+  const known = cache.get(path);
+  if (known?.mtime === mtime) return known.fixtures;
+  const fixtures = JSON.parse(readFileSync(path, 'utf8')) as Fixture[];
+  cache.set(path, { mtime, fixtures });
+  return fixtures;
 }
+const load = () => [...read(ACCOUNT_PATH), ...read(FIXTURES_PATH)];
 
 const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
 

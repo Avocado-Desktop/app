@@ -29,7 +29,7 @@ class PlayerBar extends LitElement {
     .bar {
       position: fixed; z-index: 4; inset: auto 0 var(--pivot-h); height: var(--player-h); display: grid;
       grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr);
-      align-items: center; background: var(--bar); cursor: pointer; animation: rise 0.3s var(--ease);
+      align-items: center; padding-right: var(--scrollbar, 0px); background: var(--bar); cursor: pointer; animation: rise 0.3s var(--ease);
     }
     @keyframes rise { from { transform: translateY(100%); } }
     ytm-seek { position: absolute; inset: -7px 0 auto; }

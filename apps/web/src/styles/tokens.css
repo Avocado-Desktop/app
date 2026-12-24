@@ -20,10 +20,18 @@
   --pivot-h: 0px;
   --guide-w: 240px;
   --gutter: 100px;
+  /* Columns of a grid of small covers, such as the library */
+  --small-cols: 9;
+  --small-gap: 24px;
 }
-@media (max-width: 1149px) { :root { --gutter: 56px; } }
+@media (max-width: 1799px) { :root { --small-cols: 8; } }
+@media (max-width: 1577px) { :root { --small-cols: 7; } }
+@media (max-width: 1363px) { :root { --small-cols: 6; --small-gap: 16px; } }
+@media (max-width: 1149px) { :root { --gutter: 56px; --small-cols: 5; } }
 @media (max-width: 935px) { :root { --player-h: 64px; } }
-@media (max-width: 615px) { :root { --gutter: 16px; --pivot-h: 56px; --guide-w: 0px; } }
+@media (max-width: 759px) { :root { --small-cols: 4; } }
+@media (max-width: 615px) { :root { --small-cols: 3; --gutter: 16px; --pivot-h: 56px; --guide-w: 0px; } }
+@media (max-width: 439px) { :root { --small-cols: 2; } }
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 400 16px/1.2 'Roboto Variable', Arial, sans-serif; }

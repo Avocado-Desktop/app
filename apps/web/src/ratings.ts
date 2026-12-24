@@ -10,7 +10,14 @@ export function likeButtonOf(menu: Node<'menuRenderer'> | undefined, videoId?: s
   const { items = [], topLevelButtons = [] } = menu?.menuRenderer ?? {};
   for (const n of topLevelButtons) if ('likeButtonRenderer' in n) return n.likeButtonRenderer;
   for (const n of items) {
-    if (!('toggleMenuServiceItemRenderer' in n) || n.toggleMenuServiceItemRenderer.defaultIcon?.iconType !== 'FAVORITE') continue;
+    if (!('toggleMenuServiceItemRenderer' in n)) continue;
+    const { defaultIcon, defaultServiceEndpoint, toggledServiceEndpoint } = n.toggleMenuServiceItemRenderer;
+    // Songs that are already liked come with the entry the other way round
+    if (defaultIcon?.iconType === 'UNFAVORITE' && defaultServiceEndpoint && toggledServiceEndpoint) {
+      const target = { videoId };
+      return { target, likeStatus: 'LIKE', serviceEndpoints: [toggledServiceEndpoint, defaultServiceEndpoint, { likeEndpoint: { status: 'DISLIKE', target } }] };
+    }
+    if (defaultIcon?.iconType !== 'FAVORITE') continue;
     const command = n.toggleMenuServiceItemRenderer.defaultServiceEndpoint;
     return { target: { videoId }, likeStatus: 'INDIFFERENT', likeCommand: command, dislikeNavigationEndpoint: command };
   }

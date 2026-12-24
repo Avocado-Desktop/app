@@ -1,9 +1,10 @@
 import { css, html, nothing, type PropertyValues } from 'lit';
 import { query, state } from 'lit/decorators.js';
-import type { Node, RendererNode } from '@sdui/innertube-types';
+import type { Endpoint, Node, RendererNode } from '@sdui/innertube-types';
 import { post } from '../api.ts';
 import { dispatch, link } from '../endpoints.ts';
 import { hasIcon, icon } from '../icons.ts';
+import { popups } from '../popups.ts';
 import { Renderer, register, renderList, renderNode } from '../registry.ts';
 import { shared } from '../styles/shared.ts';
 import { plain, renderText } from '../text.ts';
@@ -22,6 +23,10 @@ class SectionList extends Renderer<'sectionListRenderer'> {
   static override styles = [shared, css`
     :host { display: block; }
     .chips { margin-bottom: 40px; }
+    /* Library filters sit closer to the top than other pages' chips */
+    .chips:has(> ytm-side-aligned-item) { margin: -20px 0 36px; --chip-h: 32px; }
+    .chips > ytm-side-aligned-item { min-height: 44px; --start-pad: 6px 0; }
+    @media (max-width: 615px) { .chips:has(> ytm-side-aligned-item) { margin-top: 0; } }
     .list { display: flex; flex-direction: column; gap: var(--shelf-gap, 56px); }
     .list:has(> ytm-item-section) { gap: 0; }
     .more { min-height: 1px; padding-top: 24px; }
@@ -80,6 +85,46 @@ class ChipCloud extends Renderer<'chipCloudRenderer'> {
   override render() { return html`<div>${renderList(this.data.chips)}</div>`; }
 }
 register('chipCloudRenderer', 'ytm-chip-cloud', ChipCloud);
+
+class SideAligned extends Renderer<'musicSideAlignedItemRenderer'> {
+  static override styles = css`:host { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 24px; } div { min-width: 0; } .start { padding: var(--start-pad, 0); }`;
+  override render() { return html`<div class="start">${renderList(this.data.startItems)}</div><div>${renderList(this.data.endItems)}</div>`; }
+}
+register('musicSideAlignedItemRenderer', 'ytm-side-aligned-item', SideAligned);
+
+/** Opens a list of orderings with a check beside the current one. */
+function openOrder(event: MouseEvent, options: { title: string; selected: boolean; endpoint: Endpoint | undefined }[]) {
+  const button = event.currentTarget as HTMLElement;
+  const box = button.getBoundingClientRect();
+  const items = options.map((o) => ({ menuServiceItemRenderer: { text: { runs: [{ text: o.title }] }, serviceEndpoint: o.endpoint, ...(o.selected && { icon: { iconType: 'CHECK' } }) } }));
+  popups.openMenu({ menu: { items }, x: box.left, y: box.bottom, anchorTop: box.top, anchorRight: box.right }, button);
+}
+
+class SortFilterButton extends Renderer<'musicSortFilterButtonRenderer'> {
+  static override styles = [shared, css`
+    button { display: flex; align-items: center; gap: 8px; height: 38px; max-width: 272px; padding: 0 12px 0 16px; border: 1px solid var(--line); border-radius: 20px; background: var(--fill); font-size: 14px; font-weight: 500; }
+    button:focus-visible { border-radius: 20px; }
+  `];
+  override render() {
+    const { title, menu, accessibility } = this.data;
+    const options = menu.musicMultiSelectMenuRenderer.options.map(({ musicMultiSelectMenuItemRenderer: o }) => ({
+      title: plain(o.title), selected: plain(o.title) === plain(title), endpoint: o.selectedCommand,
+    }));
+    return html`<button type="button" aria-haspopup="menu" aria-label=${accessibility?.accessibilityData.label ?? plain(title)}
+      @click=${(e: MouseEvent) => openOrder(e, options)}>${plain(title)}${icon('EXPAND', 18)}</button>`;
+  }
+}
+register('musicSortFilterButtonRenderer', 'ytm-sort-filter-button', SortFilterButton);
+
+class SortSubMenu extends Renderer<'sortFilterSubMenuRenderer'> {
+  static override styles = [shared, css`button { display: flex; align-items: center; gap: 8px; height: 24px; font-size: 14px; font-weight: 500; color: #f1f1f1; }`];
+  override render() {
+    const options = this.data.subMenuItems.map((o) => ({ title: o.title, selected: !!o.selected, endpoint: o.navigationEndpoint }));
+    return html`<button type="button" aria-haspopup="menu" aria-label=${this.data.accessibility?.accessibilityData.label ?? 'Sort'}
+      @click=${(e: MouseEvent) => openOrder(e, options)}>${icon('SORT')}Sort</button>`;
+  }
+}
+register('sortFilterSubMenuRenderer', 'ytm-sort-filter-sub-menu', SortSubMenu);
 
 class Chip extends Renderer<'chipCloudChipRenderer'> {
   static override styles = [shared, css`
@@ -183,11 +228,12 @@ class Shelf extends Renderer<'musicShelfRenderer'> {
 register('musicShelfRenderer', 'ytm-shelf', Shelf);
 
 class PlaylistShelf extends Renderer<'musicPlaylistShelfRenderer'> {
-  static override styles = css`:host { display: block; }`;
+  static override styles = css`:host { display: block; } .header { margin: 0 16px 16px; }`;
   // The response doesn't ask for it, but playlist rows are always two lines
   override render() {
-    return renderList(this.data.contents?.map((node) => ('musicResponsiveListItemRenderer' in node
-      ? { musicResponsiveListItemRenderer: { flexColumnDisplayStyle: 'TWO_LINE_STACK', ...node.musicResponsiveListItemRenderer } } : node)));
+    return html`${this.data.header ? html`<div class="header">${renderNode(this.data.header)}</div>` : nothing}
+      ${renderList(this.data.contents?.map((node) => ('musicResponsiveListItemRenderer' in node
+        ? { musicResponsiveListItemRenderer: { flexColumnDisplayStyle: 'TWO_LINE_STACK', ...node.musicResponsiveListItemRenderer } } : node)))}`;
   }
 }
 register('musicPlaylistShelfRenderer', 'ytm-playlist-shelf', PlaylistShelf);
@@ -203,11 +249,12 @@ class Grid extends Renderer<'gridRenderer'> {
     :host { display: block; }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--col)), 1fr)); gap: 32px 24px; }
     .grid.buttons { gap: 16px; }
+    .grid.small { grid-template-columns: repeat(var(--small-cols), minmax(0, 1fr)); gap: 40px var(--small-gap); font-size: 14px; }
   `];
   override render() {
     const buttons = 'musicNavigationButtonRenderer' in (this.data.items[0] ?? {});
     return html`${renderNode(this.data.header)}
-      <div class="grid ${buttons ? 'buttons' : ''}" style="--col:${buttons ? 240 : 146}px">${renderList(this.data.items)}</div>`;
+      <div class="grid ${buttons ? 'buttons' : this.data.itemSize?.endsWith('SMALL') ? 'small' : ''}" style="--col:${buttons ? 240 : 146}px">${renderList(this.data.items)}</div>`;
   }
 }
 register('gridRenderer', 'ytm-grid', Grid);

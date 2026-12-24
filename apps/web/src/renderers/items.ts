@@ -5,7 +5,7 @@ import { library } from '../library-store.ts';
 import { player } from '../player-store.ts';
 import { popups } from '../popups.ts';
 import { likeButtonOf } from '../ratings.ts';
-import { Renderer, register, renderNode } from '../registry.ts';
+import { Renderer, register, renderList, renderNode } from '../registry.ts';
 import { StoreController } from '../store-controller.ts';
 import { shared } from '../styles/shared.ts';
 import { plain, renderText } from '../text.ts';
@@ -38,6 +38,7 @@ class TwoRowItem extends Renderer<'musicTwoRowItemRenderer'> {
     .art.circle { border-radius: 50%; }
     .art.circle ~ .text { text-align: center; }
     .item:hover, .item:focus-within { --overlay: 1; }
+    .subtitle ytm-inline-badge { margin-right: 2px; }
     .wide ytm-thumbnail { aspect-ratio: 16 / 9; }
     .item { position: relative; }
     ytm-menu { position: absolute; top: 4px; right: 4px; opacity: var(--overlay, 0); --menu-size: 36px; --menu-hover: rgb(0 0 0 / 0.6); }
@@ -57,7 +58,7 @@ class TwoRowItem extends Renderer<'musicTwoRowItemRenderer'> {
       ${renderNode(d.menu)}
       <div class="text">
         <div class="title">${renderText(d.title)}</div>
-        <div class="subtitle muted">${renderText(d.subtitle)}</div>
+        <div class="subtitle muted">${renderList(d.subtitleBadges)} ${renderText(d.subtitle)}</div>
       </div>
     </div>`;
   }
@@ -124,8 +125,8 @@ class ListItem extends Renderer<'musicResponsiveListItemRenderer'> {
         </div>` : nothing}
         <div class="columns">
           <div class="title clip">${title && d.navigationEndpoint && !title.runs?.[0]?.navigationEndpoint ? link(d.navigationEndpoint, plain(title)) : renderText(title)}</div>
-          ${others.length ? html`<div class="second muted clip stacked-only">${others.map((t, i) => html`${i ? ' • ' : ''}${renderText(t)}`)}</div>` : nothing}
-          ${stacked ? nothing : others.map((t) => html`<div class="second muted clip wide-only">${renderText(t)}</div>`)}
+          ${others.length ? html`<div class="second muted clip stacked-only">${renderList(d.badges)} ${others.map((t, i) => html`${i ? ' • ' : ''}${renderText(t)}`)}</div>` : nothing}
+          ${stacked ? nothing : others.map((t, i) => html`<div class="second muted clip wide-only">${i ? nothing : renderList(d.badges)} ${renderText(t)}</div>`)}
         </div>
         <div class="end">
           ${rating && library.status(rating) === 'LIKE' ? html`<span class="liked" role="img" aria-label="Liked">${icon('LIKE_ON', 18)}</span>` : nothing}

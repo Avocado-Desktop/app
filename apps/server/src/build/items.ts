@@ -1,7 +1,8 @@
 import type { Endpoint, Node, Run, Text, ThumbnailList } from '@sdui/innertube-types';
 import type { Album, Artist, Playlist, Track } from '../catalog/seed.ts';
 import { albumMenu, artistMenu, playlistMenu, trackMenu } from './menus.ts';
-import { browse, bullets, overlay, run, text, thumb, thumbnails, watch, watchPlaylist } from './atoms.ts';
+import { LIKED_ID, ownerOf } from '../library.ts';
+import { PINNED, browse, bullets, overlay, run, text, thumb, thumbnails, watch, watchPlaylist } from './atoms.ts';
 
 export const length = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 export const artistRun = (a: Artist): Run => run(a.name, browse(a.id));
@@ -11,13 +12,14 @@ export const albumRun = (a: Album): Run => run(a.title, browse(a.id));
 export const artistShuffleId = (a: Artist) => `RDAO${a.id}`;
 export const radioId = (t: Track) => `RDAMVM${t.videoId}`;
 
-interface CardSpec { menu: Node<'menuRenderer'>; seed: string; title: string; subtitle: Text; open: Endpoint; play?: Endpoint; circle?: boolean }
-const card = ({ seed, title, subtitle, open, play, circle, menu }: CardSpec): Node<'musicTwoRowItemRenderer'> => ({
+interface CardSpec { menu: Node<'menuRenderer'>; seed: string; title: string; subtitle: Text; open: Endpoint; play?: Endpoint; circle?: boolean; pinned?: boolean }
+const card = ({ seed, title, subtitle, open, play, circle, pinned, menu }: CardSpec): Node<'musicTwoRowItemRenderer'> => ({
   musicTwoRowItemRenderer: {
     thumbnailRenderer: thumb(seed, circle),
     aspectRatio: 'MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE',
     title: text(run(title, open)),
     subtitle,
+    ...(pinned && { subtitleBadges: [PINNED] }),
     navigationEndpoint: open,
     ...(play && { thumbnailOverlay: overlay(title, play, 'BOTTOM_RIGHT') }),
     menu,
@@ -27,7 +29,7 @@ export const albumCard = (a: Album) => card({
   seed: a.id, title: a.title, subtitle: bullets('Album', artistRun(a.artist)), open: browse(a.id), play: watchPlaylist(a.playlistId), menu: albumMenu(a),
 });
 export const playlistCard = (p: Playlist) => card({
-  seed: p.id, title: p.title, subtitle: bullets('Playlist', songs(p)), open: browse(`VL${p.id}`), menu: playlistMenu(p),
+  seed: p.id, title: p.title, subtitle: p.id === LIKED_ID ? text(ownerOf(p.id)) : bullets('Playlist', ownerOf(p.id), songs(p)), pinned: p.id === LIKED_ID, open: browse(`VL${p.id}`), menu: playlistMenu(p),
   ...(p.tracks.length && { play: watchPlaylist(p.id) }),
 });
 export const artistCard = (a: Artist) => card({

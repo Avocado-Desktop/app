@@ -174,7 +174,7 @@ test('liking, saving and subscribing show up in the library', async () => {
   await post('like/like', { target: { playlistId: albums[0]!.playlistId } });
   await post('subscription/subscribe', { channelIds: [artists[0]!.id] });
   const landing = JSON.stringify((await post('browse', { browseId: 'FEmusic_library_landing' })).json);
-  for (const name of ['Liked songs', albums[0]!.title, artists[0]!.name]) expect(landing).toContain(name);
+  for (const name of ['Liked Music', albums[0]!.title, artists[0]!.name]) expect(landing).toContain(name);
   expect(JSON.stringify((await post('browse', { browseId: 'VLLM' })).json)).toContain(videoId);
   await post('like/removelike', { target: { videoId } });
   expect(JSON.stringify((await post('browse', { browseId: 'VLLM' })).json)).not.toContain(videoId);

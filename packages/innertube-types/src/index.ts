@@ -117,14 +117,23 @@ export interface RendererMap {
   musicPlaylistShelfRenderer: {
     playlistId: string;
     contents: RendererNode[];
+    header?: RendererNode;
     collapsedItemCount?: number;
   };
   itemSectionRenderer: { contents: RendererNode[] };
-  gridRenderer: { header?: RendererNode; items: RendererNode[] };
+  gridRenderer: { header?: RendererNode; items: RendererNode[]; itemSize?: string };
   gridHeaderRenderer: { title: Text };
   chipCloudRenderer: { chips: Node<'chipCloudChipRenderer'>[]; horizontalScrollable?: boolean };
 
+  /** A row with something at each end, such as filters and a sort button. */
+  musicSideAlignedItemRenderer: { startItems?: RendererNode[]; endItems?: RendererNode[] };
+  musicSortFilterButtonRenderer: { title: Text; icon?: Icon; menu: Node<'musicMultiSelectMenuRenderer'>; accessibility?: Accessibility };
+  musicMultiSelectMenuRenderer: { options: Node<'musicMultiSelectMenuItemRenderer'>[] };
+  musicMultiSelectMenuItemRenderer: { title: Text; selectedIcon?: Icon; selectedCommand?: Endpoint };
+  sortFilterSubMenuRenderer: { icon?: Icon; subMenuItems: { title: string; selected?: boolean; navigationEndpoint?: Endpoint }[]; accessibility?: Accessibility };
+
   // Items
+  musicInlineBadgeRenderer: { icon: Icon; accessibilityData?: Accessibility };
   chipCloudChipRenderer: {
     text?: Text;
     style?: { styleType: string };
@@ -138,6 +147,7 @@ export interface RendererMap {
     aspectRatio?: string;
     title: Text;
     subtitle?: Text;
+    subtitleBadges?: Node<'musicInlineBadgeRenderer'>[];
     navigationEndpoint?: Endpoint;
     thumbnailOverlay?: Node<'musicItemThumbnailOverlayRenderer'>;
     menu?: Node<'menuRenderer'>;
@@ -148,6 +158,7 @@ export interface RendererMap {
     index?: Text;
     flexColumns: Node<'musicResponsiveListItemFlexColumnRenderer'>[];
     fixedColumns?: Node<'musicResponsiveListItemFixedColumnRenderer'>[];
+    badges?: Node<'musicInlineBadgeRenderer'>[];
     playlistItemData?: { videoId: string; playlistSetVideoId?: string };
     flexColumnDisplayStyle?: string;
     itemHeight?: string;
@@ -272,8 +283,18 @@ export interface RendererMap {
   };
 
   // Guide (sidebar)
-  guideSectionRenderer: { items: Node<'guideEntryRenderer'>[] };
-  guideEntryRenderer: { navigationEndpoint: Endpoint; icon: Icon; formattedTitle: Text; isPrimary?: boolean };
+  guideSectionRenderer: { items: Node<'guideEntryRenderer'>[]; header?: Node<'guideSectionButtonListHeaderRenderer'> };
+  guideSectionButtonListHeaderRenderer: { buttons: Node<'buttonRenderer'>[] };
+  guideEntryRenderer: {
+    navigationEndpoint: Endpoint;
+    formattedTitle: Text;
+    icon?: Icon;
+    isPrimary?: boolean;
+    /** Playlists: who made it, what it is marked with, and how to play it. */
+    formattedSubtitle?: Text;
+    subtitleBadges?: Node<'musicInlineBadgeRenderer'>[];
+    mouseOverButton?: Node<'musicPlayButtonRenderer'>;
+  };
   guideSigninPromoRenderer: { descriptiveText: Text; actionText?: Text; signInButton: Node<'buttonRenderer'> };
 
   // Search suggestions

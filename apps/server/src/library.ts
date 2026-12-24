@@ -104,7 +104,7 @@ export function editPlaylist(id: string, actions: PlaylistAction[]): boolean {
 const own = (p: State['playlists'][number]): Playlist => ({ ...p, moods: [], tracks: tracksOf(p.videoIds) });
 export const ownPlaylists = (): Playlist[] => state.playlists.map(own);
 export const likedSongs = (): Playlist => ({
-  id: LIKED_ID, title: 'Liked songs', description: 'Songs you like end up here.', moods: [], tracks: tracksOf(state.liked),
+  id: LIKED_ID, title: 'Liked Music', description: 'Songs you like end up here.', moods: [], tracks: tracksOf(state.liked),
 });
 /** Any playlist by id: the catalog's, the listener's, or liked songs. */
 export function getPlaylist(id: string): Playlist | undefined {
@@ -112,5 +112,7 @@ export function getPlaylist(id: string): Playlist | undefined {
   const mine = state.playlists.find((p) => p.id === id);
   return mine ? own(mine) : playlistById.get(id);
 }
+/** Who a playlist is credited to. */
+export const ownerOf = (id: string) => (id === LIKED_ID ? 'Auto playlist' : isOwn(id) ? 'You' : 'Relay');
 export const savedIds = (): readonly string[] => state.saved;
 export const subscriptions = () => state.subscribed.map((id) => artistById.get(id)!).filter(Boolean);

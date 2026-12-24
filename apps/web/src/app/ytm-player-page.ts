@@ -35,10 +35,15 @@ class PlayerPage extends LitElement {
       transform: translateY(100%); visibility: hidden; transition: transform 0.3s var(--ease), visibility 0s 0.3s;
     }
     :host([open]) { transform: none; visibility: visible; transition: transform 0.3s var(--ease); }
-    .layout { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 36%); gap: 56px; padding: 40px 56px 0; }
-    .main { position: relative; min-height: 0; padding-bottom: 40px; display: grid; place-items: center; container-type: size; }
-    .art { position: relative; width: min(100cqw, 100cqh - 40px); aspect-ratio: 1; }
-    .art > img { width: 100%; height: 100%; object-fit: contain; }
+    /* YouTube Music's own steps for the space around and between the two columns */
+    .layout { --pad-y: 64px; --pad-x: 96px; --side: 36%; height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) min(800px, var(--side)); gap: var(--pad-x); padding: var(--pad-y) var(--pad-x) 0; }
+    @media (max-width: 1799px) { .layout { --pad-y: 48px; --pad-x: 64px; } }
+    @media (max-width: 1577px) { .layout { --pad-y: 40px; --pad-x: 56px; } }
+    @media (max-width: 1363px) { .layout { --pad-y: 32px; } }
+    @media (max-width: 1149px) { .layout { --pad-y: 24px; --pad-x: 48px; --side: 40%; } }
+    .main { position: relative; min-height: 0; padding-bottom: var(--pad-y); display: grid; place-items: center; container-type: size; }
+    .art { position: relative; width: min(100cqw, 100cqh, 800px); aspect-ratio: 1; border-radius: 8px; overflow: hidden; }
+    .art > img { display: block; width: 100%; height: 100%; object-fit: contain; }
     .veil { position: absolute; inset: 0; display: grid; place-items: center; width: 100%; background: linear-gradient(rgb(0 0 0 / 0.55), transparent 30%); opacity: 0; transition: opacity 0.2s; }
     .veil span { display: grid; place-items: center; width: 68px; height: 48px; border-radius: 12px; background: rgb(0 0 0 / 0.6); }
     .art:hover .veil, .art:focus-within .veil { opacity: 1; }
@@ -53,7 +58,13 @@ class PlayerPage extends LitElement {
     .panel { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 16px 0 24px; --shelf-gap: 40px; --shelf-title: 24px; }
     .center { display: grid; place-items: center; gap: 16px; padding: 48px 0; text-align: center; }
     .phone { display: none; }
-    @media (max-width: 935px) and (min-width: 616px) { .layout { gap: 24px; padding: 24px 24px 0; grid-template-columns: minmax(0, 1fr) minmax(280px, 44%); } }
+    /* One column that scrolls as a whole */
+    @media (max-width: 935px) and (min-width: 616px) {
+      .layout { display: flex; flex-direction: column; gap: 64px; padding: 16px 32px 0; overflow-y: auto; }
+      .main { flex: none; height: 56.25vw; padding: 0; }
+      .side { flex: 1 0 auto; min-height: 300px; }
+      .panel { flex: none; overflow: visible; padding-inline: 16px; }
+    }
 
     @media (max-width: 615px) {
       :host { inset: 0; z-index: 6; }
@@ -62,7 +73,6 @@ class PlayerPage extends LitElement {
       .top { display: flex; justify-content: space-between; padding: 12px 8px 0 24px; flex: none; }
       .main { flex: 1; padding: 16px 32px; }
       .art { width: min(100cqw - 64px, 100cqh - 32px); }
-      .art > img { border-radius: 8px; }
       .side { flex: none; }
       .tabs { border: 0; }
       .tabs button { text-transform: none; height: 72px; border: 0; }

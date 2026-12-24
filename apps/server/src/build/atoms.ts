@@ -29,6 +29,8 @@ export const SHUFFLE = 'wAEB8gECGAE%3D'; // the value YouTube Music itself sends
 export const watch = (videoId: string, playlistId?: string): Endpoint => ({ watchEndpoint: { videoId, ...(playlistId && { playlistId }) } });
 export const watchPlaylist = (playlistId: string, params?: string): Endpoint => ({ watchPlaylistEndpoint: { playlistId, ...(params && { params }) } });
 
+export const PINNED: Node<'musicInlineBadgeRenderer'> = { musicInlineBadgeRenderer: { icon: { iconType: 'KEEP' }, accessibilityData: label('Pinned') } };
+
 export const thumbnails = (seed: string) => ({
   thumbnails: [226, 544].map((size) => ({ url: `/img/${encodeURIComponent(seed)}.svg`, width: size, height: size })),
 });

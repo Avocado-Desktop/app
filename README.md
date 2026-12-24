@@ -36,6 +36,7 @@ The ⋮ menu in the top bar switches between two sources. It sends an `x-source`
 - **Catalog**: an invented library in `apps/server/src/catalog/seed.ts`, with generated cover art and original
   lyrics. Likes, subscriptions and playlists are saved in `apps/server/data/library.json`; delete it to start over.
 - **Fixtures**: real logged-out responses recorded by `pnpm capture` through [YouTube.js](https://ytjs.dev).
+  An optional `apps/server/fixtures/account.json` in the same format adds signed-in pages, and wins where both have one.
   They are YouTube's content, so `apps/server/fixtures/*.json` is gitignored. Only the recorded pages exist;
   anything else answers with an error saying so, and anything that writes asks you to sign in. Images load from Google's servers.
 

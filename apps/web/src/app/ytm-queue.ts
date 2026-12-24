@@ -16,7 +16,7 @@ class QueueRow extends Renderer<'playlistPanelVideoRenderer'> {
   }
   static override styles = [shared, css`
     :host { display: block; }
-    .row { display: flex; align-items: center; gap: 16px; height: 56px; padding: 0 8px; border-bottom: 1px solid var(--line); cursor: grab; }
+    .row { display: flex; align-items: center; gap: 16px; height: 57px; padding: 0 8px; border-bottom: 1px solid var(--line); cursor: grab; }
     .row:hover { background: rgb(255 255 255 / 0.05); }
     :host([current]) .row { background: var(--fill); }
     .art { position: relative; width: 32px; height: 32px; flex: none; border-radius: 2px; overflow: hidden; }
@@ -69,7 +69,7 @@ class Queue extends LitElement {
   }
   static override styles = [shared, css`
     :host { display: block; }
-    header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+    header { display: flex; align-items: center; gap: 12px; height: 38px; margin-bottom: 16px; }
     header > div { flex: 1; min-width: 0; font-size: 14px; }
     header .from { font-size: 12px; margin-bottom: 4px; }
     header .name { font-weight: 500; }
@@ -91,6 +91,8 @@ class Queue extends LitElement {
   override updated(changed: PropertyValues<this>) {
     if (!this.active || (this.shown === player.current && !changed.has('active'))) return;
     this.shown = player.current;
+    // There the queue scrolls together with the artwork, which should stay in view
+    if (matchMedia('(min-width: 616px) and (max-width: 935px)').matches) return;
     this.renderRoot.querySelectorAll('.slot')[player.index]?.scrollIntoView({ block: 'center' });
   }
   private onDragOver(event: DragEvent, index: number) {

@@ -24,6 +24,6 @@ export function library(browseId: string): BrowseResponse | undefined {
   const header = chips(FILTERS.map(([title, id]) => ({ title, selected: id === browseId, select: browse(id), deselect: browse(LANDING) })));
   const body: RendererNode = !items.length
     ? message(text(`No ${filter![0].toLowerCase()} yet. What you like, save or subscribe to shows up here.`))
-    : filter?.[0] === 'Songs' ? { musicShelfRenderer: { contents: items } } : { gridRenderer: { items } };
-  return singleColumn([body], { header });
+    : filter?.[0] === 'Songs' ? { musicShelfRenderer: { contents: items } } : { gridRenderer: { items, itemSize: 'COLLECTION_STYLE_ITEM_SIZE_SMALL' } };
+  return singleColumn([body], { header: { musicSideAlignedItemRenderer: { startItems: [header] } } });
 }

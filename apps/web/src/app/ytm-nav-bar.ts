@@ -16,6 +16,8 @@ class NavBar extends LitElement {
   @state() private open = false;
   @state() private scrolled = false;
   @state() private settings = false;
+  /** On small screens the box is an icon until asked for. */
+  @state() private searching = false;
   @state() private suggestions: SuggestionsResponse['contents'];
   @query('input[type=search]') private input!: HTMLInputElement;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -26,14 +28,16 @@ class NavBar extends LitElement {
     header.solid { background: var(--bg); border-color: var(--line); }
     .left { display: flex; align-items: center; gap: 12px; flex: none; width: max(var(--guide-w), 148px); padding-left: 16px; }
     :host([mini]) .left { width: 172px; }
-    .logo { display: flex; align-items: center; gap: 8px; font: 800 20px var(--display); letter-spacing: -0.02em; }
+    .logo { display: flex; align-items: center; gap: 6px; font: 800 18px var(--display); letter-spacing: -0.03em; }
     .logo img { width: 24px; }
     form { position: relative; flex: 0 1 480px; min-width: 0; margin-left: var(--gutter); }
-    :host([mini]) form { margin-left: max(0px, calc(var(--gutter) - 100px)); }
+    :host([mini]) form { margin-left: 0; }
+    :host([search]) form { position: absolute; left: max(calc(var(--guide-w) + var(--gutter)), 160px); width: min(480px, 100vw - 280px); margin: 0; }
+    .search-button, .back { display: none; }
     .field { display: flex; align-items: center; gap: 14px; height: 42px; padding: 0 16px; border-radius: 8px; background: rgb(255 255 255 / 0.15); border: 1px solid var(--fill-strong); }
     .field:focus-within { background: var(--bar); }
     form.open .field { border-radius: 8px 8px 0 0; }
-    .field svg { color: rgb(255 255 255 / 0.5); }
+    .field > svg, .back { color: rgb(255 255 255 / 0.5); }
     input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; appearance: none; }
     input::-webkit-search-cancel-button { display: none; }
     input::placeholder { color: rgb(255 255 255 / 0.5); opacity: 1; }
@@ -50,7 +54,23 @@ class NavBar extends LitElement {
     .progress { position: absolute; inset: auto 0 -1px; height: 2px; overflow: hidden; }
     .progress::after { content: ''; position: absolute; inset: 0; width: 30%; background: var(--accent); animation: slide 1s infinite linear; }
     @keyframes slide { from { left: -30%; } to { left: 100%; } }
-    @media (max-width: 615px) { .left, :host([mini]) .left { width: auto; } .menu-button, .logo span { display: none; } form, :host([mini]) form { flex: 1; margin-left: 12px; } .right { padding-right: 4px; } .settings { right: 8px; } }
+    @media (max-width: 1149px) {
+      :host([mini]) .left { width: 148px; }
+      :host([mini]:not([search])) form { margin-inline: auto; }
+      .right { margin-left: 0; }
+      :host([search]) .right { margin-left: auto; }
+    }
+    @media (max-width: 935px) {
+      .right { margin-left: auto; gap: 6px; }
+      .search-button { display: inline-grid; }
+      form, :host([mini]:not([search])) form, :host([search]) form { display: none; position: absolute; z-index: 1; left: 16px; width: min(480px, 100vw - 32px); margin: 0; }
+      form.searching, :host([mini]:not([search])) form.searching, :host([search]) form.searching { display: block; }
+      .field { background: var(--bar); }
+      /* Icons set their own display inline */
+      .field > svg { display: none !important; }
+      .back { display: block; color: var(--text); }
+    }
+    @media (max-width: 615px) { .left, :host([mini]) .left { width: auto; } .menu-button { display: none; } .right { padding-right: 4px; } .settings { right: 8px; } }
   `];
 
   override connectedCallback() {
@@ -68,7 +88,16 @@ class NavBar extends LitElement {
     removeEventListener('scroll', this.onScroll);
     removeEventListener('focus-search', this.onFocusSearch);
   }
-  private onFocusSearch = () => this.input.focus();
+  private onFocusSearch = () => void this.startSearch();
+  private async startSearch() {
+    this.searching = true;
+    await this.updateComplete;
+    this.input.focus();
+  }
+  private stopSearch() {
+    this.close();
+    this.searching = false;
+  }
   private onScroll = () => { this.scrolled = scrollY > 8; };
   private onRoute = () => {
     this.close();
@@ -78,6 +107,8 @@ class NavBar extends LitElement {
   private onOutside = (event: Event) => { if (!event.composedPath().includes(this)) this.close(); };
   private close() {
     this.settings = false;
+    // Results keep their query in view
+    this.searching = location.pathname === '/search';
     clearTimeout(this.timer);
     this.inflight?.abort();
     this.open = false;
@@ -104,10 +135,11 @@ class NavBar extends LitElement {
     if (href) router.navigate(href);
   }
   private onKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || !(this.open || this.settings)) return;
+    if (event.key !== 'Escape' || !(this.open || this.settings || this.searching)) return;
     event.preventDefault();
+    const wasTyping = this.open || this.searching;
     this.close();
-    this.input.focus();
+    if (wasTyping) this.input.focus();
   }
   /** Ids, queue and ratings mean nothing in the other source, so start over. */
   private pick(source: Source) {
@@ -131,14 +163,15 @@ class NavBar extends LitElement {
         <button type="button" class="icon-button menu-button" aria-label="Toggle guide" @click=${() => this.dispatchEvent(new Event('toggle-guide'))}>${icon('MENU')}</button>
         <a class="logo" href="/" @click=${(e: MouseEvent) => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); router.navigate('/'); }}><img src="/icon.svg" alt="Relay home"><span aria-hidden="true">Relay</span></a>
       </div>
-      <form role="search" class=${suggesting ? 'open' : ''} @submit=${this.submit}>
-        <div class="field">${icon('SEARCH', 20)}
+      <form role="search" class="${suggesting ? 'open' : ''} ${this.searching ? 'searching' : ''}" @submit=${this.submit}>
+        <div class="field">${icon('SEARCH', 20)}<button type="button" class="back" aria-label="Close search" @click=${this.stopSearch}>${icon('ARROW_BACK', 20)}</button>
           <input type="search" aria-label="Search" placeholder="Search songs, albums, artists" autocomplete="off" .value=${this.value}
             @input=${this.onInput} @focus=${() => { this.open = !!this.suggestions; }}>
           ${this.value ? html`<button type="button" aria-label="Clear search" @click=${this.clear}>${icon('CLOSE', 18)}</button>` : nothing}</div>
         ${suggesting ? html`<div class="results">${this.suggestions!.map((s) => html`<section>${renderList(s.searchSuggestionsSectionRenderer.contents)}</section>`)}</div>` : nothing}
       </form>
       <div class="right">
+        <button type="button" class="icon-button search-button" aria-label="Search" ?hidden=${this.searching} @click=${this.startSearch}>${icon('SEARCH')}</button>
         <button type="button" class="icon-button" aria-label="Settings" aria-haspopup="menu" aria-expanded=${this.settings ? 'true' : 'false'} @click=${() => { this.settings = !this.settings; }}>${icon('MORE_VERT')}</button>
         ${this.settings ? html`<div class="settings" role="menu"><h3>Where responses come from</h3>
           ${option('catalog', 'Catalog', 'Built from the local library')}

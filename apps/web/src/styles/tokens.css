@@ -22,7 +22,7 @@
   --gutter: 100px;
 }
 @media (max-width: 1149px) { :root { --gutter: 56px; } }
-@media (max-width: 935px) { :root { --gutter: 24px; --player-h: 64px; } }
+@media (max-width: 935px) { :root { --player-h: 64px; } }
 @media (max-width: 615px) { :root { --gutter: 16px; --pivot-h: 56px; --guide-w: 0px; } }
 
 * { box-sizing: border-box; }

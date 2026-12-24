@@ -164,7 +164,7 @@ class App extends LitElement {
     const backdrop = thumbUrl(this.page?.background?.musicThumbnailRenderer.thumbnail.thumbnails, 400);
     const mini = this.collapsed || this.medium.matches;
     return html`
-      <ytm-nav-bar ?mini=${mini} .loading=${this.loading || player.loading} @toggle-guide=${this.toggleGuide}></ytm-nav-bar>
+      <ytm-nav-bar ?mini=${mini} ?search=${router.page.startsWith('/search')} .loading=${this.loading || player.loading} @toggle-guide=${this.toggleGuide}></ytm-nav-bar>
       <aside><nav aria-label="Main">${this.guide?.items.map((section, i) => html`${i ? html`<hr>` : nothing}${renderNode(section)}`)}</nav></aside>
       <main aria-busy=${this.loading ? 'true' : 'false'} ?inert=${router.watching}>
         ${backdrop && !this.error ? html`<div class="backdrop"><img src=${backdrop} alt=""></div>` : nothing}

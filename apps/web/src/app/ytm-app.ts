@@ -47,22 +47,24 @@ class App extends LitElement {
   static override styles = [shared, css`
     :host { display: block; min-height: 100vh; --page-top: calc(var(--nav-h) + 46px); }
     :host([search]) { --page-top: calc(var(--nav-h) + 6px); --gutter: max(16px, calc((100vw - var(--guide-w) - 860px) / 2)); --shelf-title: 24px; }
-    :host([mini]) { --guide-w: 72px; --guide-dir: column; --guide-justify: center; --guide-gap: 6px; --guide-h: 64px; --guide-pad: 2px; --guide-font: 10px; --guide-secondary: none; }
+    /* The logo is wider than the mini guide, so page artwork runs beneath both instead of ending behind it */
+    :host([mini]) { --guide-w: 72px; --bleed: 72px; --guide-dir: column; --guide-justify: center; --guide-gap: 6px; --guide-h: 64px; --guide-pad: 2px; --guide-font: 10px; --guide-secondary: none; }
     aside { position: fixed; z-index: 3; inset: 0 auto 0 0; width: var(--guide-w); padding: calc(var(--nav-h) + 10px) 8px calc(var(--player-h) + 16px); overflow-y: auto; scrollbar-width: none; background: var(--bg); border-right: 1px solid var(--line); }
     :host([mini]) aside { padding-inline: 4px; }
+    :host([mini]:not([watching])) aside { background: none; border-color: transparent; }
     hr { height: 1px; margin: 24px 16px; border: 0; background: var(--line); }
     :host([mini]) hr { display: none; }
     main { position: relative; margin-left: var(--guide-w); padding: var(--page-top) var(--gutter) calc(var(--player-h) + var(--pivot-h) + 48px); }
     .page { position: relative; transition: opacity 0.15s; }
     .page.stale { opacity: 0.5; }
-    .backdrop { position: absolute; inset: 0 0 auto; height: 640px; overflow: hidden; pointer-events: none; mask-image: linear-gradient(#000, transparent); }
+    .backdrop { position: absolute; inset: 0 0 auto calc(-1 * var(--bleed, 0px)); height: 640px; overflow: hidden; pointer-events: none; mask-image: linear-gradient(#000, transparent); }
     .backdrop img { width: 100%; height: 100%; object-fit: cover; filter: blur(80px); opacity: 0.35; transform: scale(1.3); }
     .error { display: grid; gap: 16px; justify-items: start; padding-top: 48px; }
     .toast { position: fixed; z-index: 30; left: 24px; bottom: calc(var(--player-h) + var(--pivot-h) + 24px); max-width: min(90vw, 480px); padding: 16px 24px; border-radius: 4px; background: #fff; color: #030303; font-size: 14px; animation: pop 0.2s var(--ease); }
     @keyframes pop { from { transform: translateY(100%); opacity: 0; } }
     @media (max-width: 615px) {
-      :host, :host([mini]) { --guide-w: 0px; --guide-section: contents; --guide-current: none; --guide-h: 56px; --page-top: calc(var(--nav-h) + 12px); }
-      aside, :host([mini]) aside { inset: auto 0 0; z-index: 4; width: auto; height: var(--pivot-h); padding: 0; display: flex; overflow: hidden; background: var(--bar); border: 0; }
+      :host, :host([mini]) { --guide-w: 0px; --bleed: 0px; --guide-section: contents; --guide-current: none; --guide-h: 56px; --page-top: calc(var(--nav-h) + 12px); }
+      aside, :host([mini]) aside, :host([mini]:not([watching])) aside { inset: auto 0 0; z-index: 4; width: auto; height: var(--pivot-h); padding: 0; display: flex; overflow: hidden; background: var(--bar); border: 0; }
       aside nav { display: contents; }
       .toast { left: 16px; }
     }
@@ -89,6 +91,7 @@ class App extends LitElement {
   }
   override willUpdate() {
     this.toggleAttribute('mini', this.collapsed || this.medium.matches);
+    this.toggleAttribute('watching', router.watching);
     this.toggleAttribute('search', router.page.startsWith('/search'));
     document.documentElement.classList.toggle('locked', router.watching);
     const { current, playing } = player;

@@ -67,7 +67,7 @@ register('musicHeaderRenderer', 'ytm-header', PageHeader);
 class ImmersiveHeader extends Renderer<'musicImmersiveHeaderRenderer'> {
   static override styles = [shared, css`
     :host { display: block; position: relative; margin: calc(-1 * var(--page-top)) calc(-1 * var(--gutter)) 56px; }
-    .image { position: absolute; inset: 0; mask-image: linear-gradient(#000 40%, transparent); }
+    .image { position: absolute; inset: 0 0 0 calc(-1 * var(--bleed, 0px)); mask-image: linear-gradient(#000 40%, transparent); }
     img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 20%; opacity: 0.75; }
     .content { position: relative; min-height: min(566px, 78vh); display: flex; flex-direction: column; justify-content: end; padding: calc(var(--nav-h) + 80px) var(--gutter) 0; }
     h1 { font-size: 28px; }

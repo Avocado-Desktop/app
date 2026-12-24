@@ -1,0 +1,6 @@
+packages:
+  - packages/*
+  - apps/*
+# esbuild's postinstall is only an optimisation; the platform binary comes from an optional dependency
+allowBuilds:
+  esbuild: false

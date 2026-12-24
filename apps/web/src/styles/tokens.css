@@ -1,0 +1,25 @@
+@import '@fontsource-variable/schibsted-grotesk';
+
+:root {
+  color-scheme: dark;
+  --bg: #17131c;
+  --surface: #231d2a;
+  --raised: #30283a;
+  --line: #3b3246;
+  --text: #f4eef5;
+  --muted: #b3a7bb;
+  --accent: #ffb27a;
+  --on-accent: #2a1608;
+  --radius: 6px;
+  --gutter: clamp(16px, 4vw, 56px);
+  --nav-h: 64px;
+  --guide-w: 232px;
+  --player-h: 76px;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 15px/1.45 'Schibsted Grotesk Variable', system-ui, sans-serif;
+}

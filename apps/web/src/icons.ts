@@ -1,40 +1,67 @@
-import { svg, html } from 'lit';
+import { html, svg } from 'lit';
+
+const NOTE_LIST = 'M4 6h12M4 11h9M4 16h6';
+const THUMB = 'M7 11v9H3.500v-9zM7 11l4-8c1.600 0 2.600 1.200 2.200 2.800L12.500 9H19a2 2 0 0 1 2 2.400l-1.300 7a2 2 0 0 1-2 1.600H7';
+const THUMB_FILL = 'f:M1 21h4V9H1v12zm22-11c0-1.100-.9-2-2-2h-6.310l.95-4.570.03-.32c0-.41-.17-.79-.44-1.060L14.170 1 7.590 7.590C7.220 7.950 7 8.450 7 9v10c0 1.100.9 2 2 2h9c.83 0 1.540-.5 1.840-1.220l3.020-7.050c.09-.23.14-.47.14-.73v-2z';
+const REPEAT = 'M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z';
 
 /** iconType → 24×24 path. `f:` paths are filled, the rest are stroked. */
 const PATHS: Record<string, string> = {
-  PLAY_ARROW: 'f:M8 5.2v13.6a.6.6 0 0 0 .9.5l10.8-6.8a.6.6 0 0 0 0-1L8.900 4.700a.6.6 0 0 0-.9.5z',
+  PLAY_ARROW: 'f:M8 5.200v13.600a.6.6 0 0 0 .9.5l10.800-6.800a.6.6 0 0 0 0-1L8.900 4.700a.6.6 0 0 0-.9.5z',
   PAUSE: 'f:M7 5h3.400v14H7zM13.600 5H17v14h-3.400z',
-  SKIP_NEXT: 'f:M6 5.500v13l9-6.500zM16 5.500h2.500v13H16z',
-  SKIP_PREVIOUS: 'f:M18 5.500v13L9 12zM5.500 5.500H8v13H5.500z',
+  SKIP_NEXT: 'f:M5 5v14l11-7zM17 5h2v14h-2z',
+  SKIP_PREVIOUS: 'f:M19 5v14L8 12zM5 5h2v14H5z',
+  REPEAT: `f:${REPEAT}`,
+  REPEAT_ONE: `f:${REPEAT}m-4-2V9h-1l-2 1v1h1.500v4H13z`,
+  VOLUME_UP: 'f:M3 9v6h4l5 5V4L7 9H3zm13.500 3c0-1.770-1.020-3.290-2.500-4.030v8.050c1.480-.73 2.500-2.250 2.500-4.020zM14 3.230v2.060c2.890.86 5 3.540 5 6.710s-2.110 5.850-5 6.710v2.060c4.010-.91 7-4.490 7-8.770s-2.990-7.860-7-8.770z',
+  VOLUME_OFF: 'f:M16.500 12c0-1.770-1.020-3.290-2.500-4.030v2.210l2.450 2.450c.03-.2.05-.41.05-.63zm2.500 0c0 .94-.2 1.820-.54 2.640l1.510 1.510C20.630 14.910 21 13.500 21 12c0-4.280-2.990-7.860-7-8.770v2.060c2.890.86 5 3.540 5 6.710zM4.270 3L3 4.270 7.730 9H3v6h4l5 5v-6.730l4.250 4.250c-.67.52-1.420.93-2.250 1.180v2.060c1.380-.31 2.630-.95 3.690-1.810L19.730 21 21 19.730l-9-9L4.270 3zM12 4L9.910 6.090 12 8.180V4z',
+  MORE_VERT: 'f:M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
+  MENU: 'M3 6h18M3 12h18M3 18h18',
   TAB_HOME: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z',
+  TAB_HOME_ON: 'f:M12 3l9 7.800V21h-7v-6h-4v6H3V10.800z',
   TAB_EXPLORE: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15.500 8.500l-2 5-5 2 2-5z',
-  PLAYLIST: 'M4 6h12M4 11h12M4 16h7M15 19a2 2 0 1 0 4 0 2 2 0 0 0-4 0M19 19v-8l2 1',
+  TAB_EXPLORE_ON: 'f:M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.500 5.500l-3 6-6 3 3-6z',
+  TAB_BOOKMARK: 'M6 3.500h12V20l-6-4-6 4z',
+  TAB_BOOKMARK_ON: 'f:M5 3h14v19l-7-4.700L5 22z',
+  ADD: 'M12 5v14M5 12h14',
+  EDIT: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3',
+  DELETE: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10.500 11v5M13.500 11v5',
   SEARCH: 'M10.500 4a6.500 6.500 0 1 0 0 13 6.500 6.500 0 0 0 0-13zM15.500 15.500L20 20',
-  MUSIC_SHUFFLE: 'M4 7h3l10 10h3M4 17h3l3-3M14 10l3-3h3M18 4.500L20.500 7 18 9.500M18 14.500l2.500 2.500-2.500 2.500',
-  MIX: 'M12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2M8 8a5.600 5.600 0 0 0 0 8M16 8a5.600 5.600 0 0 1 0 8M5 5a9.900 9.900 0 0 0 0 14M19 5a9.900 9.900 0 0 1 0 14',
-  MUSIC_NEW_RELEASE: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z',
+  MUSIC_SHUFFLE: 'M3 7h3.500L16 17h4.500M3 17h3.500l3-3.200M13 10.200L16 7h4.500M18 4.500L20.500 7 18 9.500M18 14.500l2.500 2.500-2.500 2.500',
+  MIX: 'M10.500 9.500v5l4-2.500zM8 7.500a6 6 0 0 0 0 9M16 7.500a6 6 0 0 1 0 9M5 5a9.900 9.900 0 0 0 0 14M19 5a9.900 9.900 0 0 1 0 14',
+  QUEUE_PLAY_NEXT: 'M11 11h9M11 16h9M11 6h2M4 19V6h4M6 3.500L8.500 6 6 8.500',
+  ADD_TO_REMOTE_QUEUE: 'M11 7h9M11 12h9M11 17h9M4 4v13h4M6 14.500L8.500 17 6 19.500',
+  ADD_TO_PLAYLIST: 'M4 6h16M4 11h16M4 16h8M17 14v7M13.500 17.500h7',
+  REMOVE_FROM_PLAYLIST: 'M4 6h16M4 11h16M4 16h8M14 17.500h7',
+  REMOVE: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12h8',
+  ALBUM: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z',
+  ARTIST: 'M11 4a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7zM12 14c-4 0-7.500 1.500-7.500 5H13M16 19a1.500 1.500 0 1 0 3 0 1.500 1.500 0 0 0-3 0M19 19v-6l2.500 1',
+  SHARE: 'M14 5l7 6.500-7 6.500v-4c-5 0-8.500 1.500-11 5 .8-5.500 4-9.500 11-10z',
+  FLAG: 'M5 21V4h13l-2 4.500 2 4.500H5',
+  OFFLINE_DOWNLOAD: 'M12 4v11M7 10.500l5 5 5-5M5 20h14',
+  LIKE: THUMB, LIKE_ON: THUMB_FILL, DISLIKE: THUMB, DISLIKE_ON: THUMB_FILL,
   TRENDING_UP: 'M4 17l6-6 4 4 6-7M15 8h5v5',
   STICKER_EMOTICON: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9.500v.5M15 9.500v.5M8.500 14c1.800 2.600 5.200 2.600 7 0',
-  BOOKMARK_BORDER: 'M7 4h10v16l-5-4-5 4z',
-  BOOKMARK: 'f:M7 4h10v16l-5-4-5 4z',
-  LIBRARY_ADD: 'M7 4h10v16l-5-4-5 4z',
-  LIBRARY_SAVED: 'f:M7 4h10v16l-5-4-5 4z',
+  PLAYLIST: `${NOTE_LIST}M14 18a2 2 0 1 0 4 0 2 2 0 0 0-4 0M18 18v-7l2.500 1`,
   INFO_OUTLINE: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5M12 8v.2',
-  CHEVRON_LEFT: 'M15 5l-7 7 7 7',
-  CHEVRON_RIGHT: 'M9 5l7 7-7 7',
-  LIBRARY_MUSIC: 'M8 4h12v12H8zM4 8v12h12M12.500 12.500V7.500l3 1M10.500 12.500a1 1 0 1 0 2 0 1 1 0 0 0-2 0',
-  QUEUE: 'M4 6h16M4 11h16M4 16h9M17 14l4 3-4 3z',
-  CLOSE: 'M6 6l12 12M18 6L6 18',
+  KEYBOARD: 'M3 6h18v12H3zM7 10h.1M11 10h.1M15 10h.1M8 14h8',
+  CHEVRON_LEFT: 'M15 5l-7 7 7 7', CHEVRON_RIGHT: 'M9 5l7 7-7 7', EXPAND: 'M5 9l7 7 7-7', COLLAPSE: 'M5 15l7-7 7 7',
+  CLOSE: 'M6 6l12 12M18 6L6 18', CHECK: 'M5 12.500l4.500 4.500L19 7.500',
+  SOURCE: 'M12 4c4.400 0 8 1.300 8 3s-3.600 3-8 3-8-1.300-8-3 3.600-3 8-3zM4 7v10c0 1.700 3.600 3 8 3s8-1.300 8-3V7M4 12c0 1.700 3.600 3 8 3s8-1.300 8-3',
 };
-// Names the real API uses for the same pictures
-const ALIASES: Record<string, string> = { TAB_BOOKMARK: 'LIBRARY_MUSIC' };
+// Other names the API uses for the same pictures
+const ALIASES: Record<string, string> = {
+  MUSIC_NEW_RELEASE: 'ALBUM', FAVORITE: 'LIKE', UNFAVORITE: 'LIKE_ON', BOOKMARK_BORDER: 'TAB_BOOKMARK', BOOKMARK: 'TAB_BOOKMARK_ON',
+  LIBRARY_ADD: 'TAB_BOOKMARK', LIBRARY_SAVED: 'TAB_BOOKMARK_ON',
+};
 export const hasIcon = (type: string | undefined): type is string => !!type && (type in PATHS || type in ALIASES);
 
-export function icon(type: string, size = 22) {
-  const path = PATHS[ALIASES[type] ?? type];
+export function icon(type: string, size = 24) {
+  const name = ALIASES[type] ?? type;
+  const path = PATHS[name];
   if (!path) return '';
-  const filled = path.startsWith('f:');
+  const flip = name.startsWith('DISLIKE') ? 'rotate(180 12 12)' : '';
   return html`<svg viewBox="0 0 24 24" width=${size} height=${size} aria-hidden="true" style="display:block;flex:none">${
-    filled ? svg`<path d=${path.slice(2)} fill="currentColor"/>`
-      : svg`<path d=${path} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`}</svg>`;
+    path.startsWith('f:') ? svg`<path transform=${flip} d=${path.slice(2)} fill="currentColor"/>`
+      : svg`<path transform=${flip} d=${path} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`}</svg>`;
 }

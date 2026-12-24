@@ -1,25 +1,31 @@
+@import '@fontsource-variable/roboto';
 @import '@fontsource-variable/schibsted-grotesk';
 
 :root {
   color-scheme: dark;
-  --bg: #17131c;
-  --surface: #231d2a;
-  --raised: #30283a;
-  --line: #3b3246;
-  --text: #f4eef5;
-  --muted: #b3a7bb;
+  --bg: #030303;
+  --bar: #212121;
+  --menu: #282828;
+  --line: rgb(255 255 255 / 0.1);
+  --fill: rgb(255 255 255 / 0.1);
+  --fill-strong: rgb(255 255 255 / 0.2);
+  --text: #fff;
+  --muted: rgb(255 255 255 / 0.7);
   --accent: #ffb27a;
-  --on-accent: #2a1608;
-  --radius: 6px;
-  --gutter: clamp(16px, 4vw, 56px);
+  --display: 'Schibsted Grotesk Variable', 'Roboto Variable', sans-serif;
+  --ease: cubic-bezier(0.2, 0, 0.6, 1);
+
   --nav-h: 64px;
-  --guide-w: 232px;
-  --player-h: 76px;
+  --player-h: 72px;
+  --pivot-h: 0px;
+  --guide-w: 240px;
+  --gutter: 100px;
 }
+@media (max-width: 1149px) { :root { --gutter: 56px; } }
+@media (max-width: 935px) { :root { --gutter: 24px; } }
+@media (max-width: 615px) { :root { --gutter: 16px; --player-h: 64px; --pivot-h: 56px; --guide-w: 0px; } }
+
 * { box-sizing: border-box; }
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 400 15px/1.45 'Schibsted Grotesk Variable', system-ui, sans-serif;
-}
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 16px/1.2 'Roboto Variable', Arial, sans-serif; }
+html { scrollbar-color: rgb(255 255 255 / 0.3) transparent; }
+html.locked { overflow: hidden; }

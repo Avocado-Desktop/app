@@ -17,7 +17,9 @@ export interface Accessibility { accessibilityData: { label: string } }
 export type PageType =
   | 'MUSIC_PAGE_TYPE_PLAYLIST'
   | 'MUSIC_PAGE_TYPE_ALBUM'
-  | 'MUSIC_PAGE_TYPE_ARTIST';
+  | 'MUSIC_PAGE_TYPE_ARTIST'
+  | 'MUSIC_PAGE_TYPE_TRACK_LYRICS'
+  | 'MUSIC_PAGE_TYPE_TRACK_RELATED';
 
 export interface BrowseEndpoint {
   browseId: string;
@@ -28,6 +30,19 @@ export interface SearchEndpoint { query: string; params?: string }
 export interface WatchEndpoint { videoId?: string; playlistId?: string; params?: string; index?: number }
 export interface WatchPlaylistEndpoint { playlistId: string; params?: string }
 
+export type LikeStatus = 'LIKE' | 'DISLIKE' | 'INDIFFERENT';
+export interface LikeTarget { videoId?: string; playlistId?: string }
+export type PlaylistAction =
+  | { action: 'ACTION_ADD_VIDEO'; addedVideoId: string }
+  | { action: 'ACTION_REMOVE_VIDEO'; removedVideoId: string }
+  | { action: 'ACTION_SET_PLAYLIST_NAME'; playlistName: string }
+  | { action: 'ACTION_SET_PLAYLIST_DESCRIPTION'; playlistDescription: string };
+export interface PlaylistEdit { playlistId: string; actions: PlaylistAction[] }
+export interface QueueAddEndpoint {
+  queueTarget: LikeTarget;
+  queueInsertPosition: 'INSERT_AFTER_CURRENT_VIDEO' | 'INSERT_AT_END' | (string & {});
+}
+
 /** An object holding one `*Endpoint` key. The real format has dozens; unknown ones stay reachable by index. */
 export interface Endpoint {
   browseEndpoint?: BrowseEndpoint;
@@ -35,12 +50,33 @@ export interface Endpoint {
   watchEndpoint?: WatchEndpoint;
   watchPlaylistEndpoint?: WatchPlaylistEndpoint;
   urlEndpoint?: { url: string };
+  likeEndpoint?: { status: LikeStatus; target: LikeTarget };
+  subscribeEndpoint?: { channelIds: string[] };
+  unsubscribeEndpoint?: { channelIds: string[] };
+  queueAddEndpoint?: QueueAddEndpoint;
+  removeFromQueueEndpoint?: { videoId?: string };
+  queueUpdateCommand?: { fetchContentsCommand?: Endpoint };
+  addToPlaylistEndpoint?: LikeTarget;
+  playlistEditEndpoint?: PlaylistEdit;
+  playlistEditorEndpoint?: { playlistId: string };
+  deletePlaylistEndpoint?: { playlistId: string };
+  saveQueueToPlaylistCommand?: Record<string, never>;
+  createPlaylistEndpoint?: { videoIds?: string[] };
+  shareEntityEndpoint?: { serializedShareEntity: string };
+  modalEndpoint?: { modal: { modalWithTitleAndButtonRenderer?: { title?: Text; content?: Text; button?: Node<'buttonRenderer'> } } };
   [key: string]: unknown;
 }
 
 // ── Renderers ─────────────────────────────────────────────────────────────
 
 export interface NextContinuation { nextContinuationData: { continuation: string } }
+
+export interface PlaylistPanel {
+  playlistId?: string;
+  isInfinite?: boolean;
+  contents: RendererNode[];
+  continuations?: { nextRadioContinuationData?: { continuation: string }; nextContinuationData?: { continuation: string } }[];
+}
 
 export interface RendererMap {
   // Page roots
@@ -50,7 +86,7 @@ export interface RendererMap {
     secondaryContents?: Node<'sectionListRenderer'>;
   };
   tabbedSearchResultsRenderer: { tabs: Node<'tabRenderer'>[] };
-  tabRenderer: { title?: string; selected?: boolean; endpoint?: Endpoint; content?: RendererNode };
+  tabRenderer: { title?: string; selected?: boolean; unselectable?: boolean; endpoint?: Endpoint; content?: RendererNode };
 
   // Containers
   sectionListRenderer: {
@@ -93,6 +129,7 @@ export interface RendererMap {
     text?: Text;
     style?: { styleType: string };
     isSelected?: boolean;
+    icon?: Icon;
     navigationEndpoint?: Endpoint;
     onDeselectedCommand?: Endpoint;
   };
@@ -103,6 +140,7 @@ export interface RendererMap {
     subtitle?: Text;
     navigationEndpoint?: Endpoint;
     thumbnailOverlay?: Node<'musicItemThumbnailOverlayRenderer'>;
+    menu?: Node<'menuRenderer'>;
   };
   musicResponsiveListItemRenderer: {
     thumbnail?: Node<'musicThumbnailRenderer'>;
@@ -111,6 +149,9 @@ export interface RendererMap {
     flexColumns: Node<'musicResponsiveListItemFlexColumnRenderer'>[];
     fixedColumns?: Node<'musicResponsiveListItemFixedColumnRenderer'>[];
     playlistItemData?: { videoId: string; playlistSetVideoId?: string };
+    flexColumnDisplayStyle?: string;
+    itemHeight?: string;
+    menu?: Node<'menuRenderer'>;
     navigationEndpoint?: Endpoint;
   };
   musicResponsiveListItemFlexColumnRenderer: { text?: Text; displayPriority?: string };
@@ -143,6 +184,7 @@ export interface RendererMap {
     buttons?: RendererNode[];
     facepile?: { avatarStackViewModel: { text?: { content: string } } };
   };
+  musicHeaderRenderer: { title: Text };
   musicImmersiveHeaderRenderer: {
     title: Text;
     description?: Text;
@@ -150,8 +192,14 @@ export interface RendererMap {
     playButton?: Node<'buttonRenderer'>;
     startRadioButton?: Node<'buttonRenderer'>;
     monthlyListenerCount?: Text;
+    subscriptionButton?: Node<'subscribeButtonRenderer'>;
+    menu?: Node<'menuRenderer'>;
   };
-  musicDescriptionShelfRenderer: { header?: Text; subheader?: Text; description: Text };
+  musicDescriptionShelfRenderer: {
+    header?: Text; subheader?: Text; description: Text; footer?: Text; shelfStyle?: string;
+    /** 0 means never collapse; lyrics use it. */
+    maxCollapsedLines?: number;
+  };
   musicTastebuilderShelfRenderer: {
     thumbnail?: Node<'musicTastebuilderShelfThumbnailRenderer'>;
     primaryText: Text;
@@ -190,6 +238,37 @@ export interface RendererMap {
     defaultText?: Text;
     toggledText?: Text;
     defaultNavigationEndpoint?: Endpoint;
+    defaultServiceEndpoint?: Endpoint;
+    toggledServiceEndpoint?: Endpoint;
+  };
+  likeButtonRenderer: {
+    target: LikeTarget;
+    likeStatus: LikeStatus;
+    /** Present when signed in: one per status. */
+    serviceEndpoints?: Endpoint[];
+    /** Present when signed out: both open a sign-in prompt. */
+    likeCommand?: Endpoint;
+    dislikeNavigationEndpoint?: Endpoint;
+  };
+  subscribeButtonRenderer: {
+    channelId: string;
+    subscribed?: boolean;
+    subscribedButtonText?: Text;
+    unsubscribedButtonText?: Text;
+    subscriberCountText?: Text;
+    serviceEndpoints?: Endpoint[];
+    signInEndpoint?: Endpoint;
+  };
+
+  // Overflow menus
+  menuRenderer: { items?: RendererNode[]; topLevelButtons?: RendererNode[]; accessibility?: Accessibility };
+  menuNavigationItemRenderer: { text: Text; icon?: Icon; navigationEndpoint?: Endpoint };
+  menuServiceItemRenderer: { text: Text; icon?: Icon; serviceEndpoint?: Endpoint };
+  menuServiceItemDownloadRenderer: { serviceEndpoint?: Endpoint };
+  toggleMenuServiceItemRenderer: {
+    defaultText: Text; defaultIcon?: Icon; defaultServiceEndpoint?: Endpoint;
+    toggledText?: Text; toggledIcon?: Icon; toggledServiceEndpoint?: Endpoint;
+    isToggled?: boolean;
   };
 
   // Guide (sidebar)
@@ -208,9 +287,14 @@ export interface RendererMap {
   musicQueueRenderer: {
     content?: Node<'playlistPanelRenderer'>;
     header?: Node<'musicQueueHeaderRenderer'>;
+    subHeaderChipCloud?: Node<'chipCloudRenderer'>;
   };
-  musicQueueHeaderRenderer: { title: Text; subtitle?: Text };
-  playlistPanelRenderer: { playlistId?: string; isInfinite?: boolean; contents: RendererNode[] };
+  musicQueueHeaderRenderer: { title: Text; subtitle?: Text; buttons?: Node<'chipCloudChipRenderer'>[] };
+  playlistPanelRenderer: PlaylistPanel;
+  /** Ends a finite queue: what Autoplay continues with. */
+  automixPreviewVideoRenderer: {
+    content: { automixPlaylistVideoRenderer: { navigationEndpoint: Endpoint; automixMode?: string } };
+  };
   playlistPanelVideoRenderer: {
     videoId: string;
     title: Text;
@@ -220,6 +304,7 @@ export interface RendererMap {
     lengthText?: Text;
     selected?: boolean;
     navigationEndpoint?: Endpoint;
+    menu?: Node<'menuRenderer'>;
   };
 }
 
@@ -243,7 +328,18 @@ export interface BrowseResponse extends Envelope {
 }
 export interface SearchResponse extends Envelope { contents: RendererNode }
 export interface SuggestionsResponse extends Envelope { contents?: Node<'searchSuggestionsSectionRenderer'>[] }
-export interface NextResponse extends Envelope { contents: RendererNode; currentVideoEndpoint?: Endpoint }
+export interface NextResponse extends Envelope {
+  contents: RendererNode;
+  currentVideoEndpoint?: Endpoint;
+  continuationContents?: { playlistPanelContinuation?: PlaylistPanel };
+}
+export interface QueueResponse extends Envelope { queueDatas: { content: Node<'playlistPanelVideoRenderer'> }[] }
+export interface PlaylistOption { playlistAddToOptionRenderer: { playlistId: string; title: Text; shortBylineText?: Text; thumbnail?: ThumbnailList; containsSelectedVideos: 'ALL' | 'NONE' } }
+export interface AddToPlaylistResponse extends Envelope { contents: { addToPlaylistRenderer: { playlists: PlaylistOption[] } }[] }
+export interface ShareResponse extends Envelope {
+  actions: { openPopupAction: { popup: { unifiedSharePanelRenderer: { contents: { thirdPartyNetworkSection: { copyLinkContainer: { copyLinkRenderer: { shortUrl: string } } } }[] } } } }[];
+}
+export interface StatusResponse extends Envelope { status?: string }
 export interface ErrorResponse { error: { code: number; message: string; status: string } }
 
 // ── Requests ──────────────────────────────────────────────────────────────
@@ -252,8 +348,19 @@ export interface ApiMap {
   guide: { request: Record<string, never>; response: GuideResponse };
   browse: { request: { browseId?: string; params?: string; continuation?: string }; response: BrowseResponse };
   search: { request: { query: string; params?: string }; response: SearchResponse };
-  next: { request: WatchEndpoint; response: NextResponse };
+  next: { request: WatchEndpoint & { continuation?: string }; response: NextResponse };
   'music/get_search_suggestions': { request: { input: string }; response: SuggestionsResponse };
+  'music/get_queue': { request: { videoIds?: string[]; playlistId?: string }; response: QueueResponse };
+  'like/like': { request: { target: LikeTarget }; response: StatusResponse };
+  'like/dislike': { request: { target: LikeTarget }; response: StatusResponse };
+  'like/removelike': { request: { target: LikeTarget }; response: StatusResponse };
+  'subscription/subscribe': { request: { channelIds: string[] }; response: StatusResponse };
+  'subscription/unsubscribe': { request: { channelIds: string[] }; response: StatusResponse };
+  'playlist/get_add_to_playlist': { request: LikeTarget; response: AddToPlaylistResponse };
+  'playlist/create': { request: { title: string; description?: string; videoIds?: string[] }; response: StatusResponse & { playlistId: string } };
+  'playlist/delete': { request: { playlistId: string }; response: StatusResponse };
+  'browse/edit_playlist': { request: PlaylistEdit; response: StatusResponse };
+  'share/get_share_panel': { request: { serializedSharedEntity: string }; response: ShareResponse };
 }
 export type ApiEndpoint = keyof ApiMap;
 export type Source = 'catalog' | 'fixtures';

@@ -2,6 +2,7 @@ import { beforeEach, expect, test } from 'vitest';
 import { Parser } from 'youtubei.js';
 import { app } from '../src/app.ts';
 import { albums, artists, playlists, tracks } from '../src/catalog/seed.ts';
+import { resetLibrary } from '../src/library.ts';
 import { findFixture, type Fixture } from '../src/fixtures.ts';
 import { decodeToken, encodeToken } from '../src/token.ts';
 
@@ -15,6 +16,7 @@ const sections = (json: any) => json.contents.singleColumnBrowseResultsRenderer.
 
 const parserErrors: string[] = [];
 beforeEach(() => {
+  resetLibrary();
   parserErrors.length = 0;
   Parser.setParserErrorHandler((e) => parserErrors.push(`${e.error_type}: ${'classname' in e ? e.classname : ''} ${'error' in e ? String(e.error) : ''}`));
 });
@@ -35,6 +37,10 @@ test.each([
   ['search', { query: 'nothing matches this' }],
   ['music/get_search_suggestions', { input: 'ga' }],
   ['next', { playlistId: playlists[0]!.id }],
+  ['next', { videoId: tracks[0]!.videoId }],
+  ['browse', { browseId: 'FEmusic_library_landing' }],
+  ['browse', { browseId: `MPLYt_${tracks[0]!.videoId}` }],
+  ['browse', { browseId: `MPTRt_${tracks[0]!.videoId}` }],
 ])('YouTube.js parses our %s response for %o without complaint', async (endpoint, body) => {
   const { status, json } = await post(endpoint, body);
   expect(status).toBe(200);
@@ -89,7 +95,8 @@ test('every link on every catalog page resolves', async () => {
     seen.add(key);
     const { status, json } = await post(endpoint, body);
     if (status !== 200) failures.push(key);
-    else walk(json);
+    // Stations lead to more stations without end, so from a queue only follow its lyrics and related tabs
+    else walk(endpoint === 'next' ? json.contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs.slice(1) : json);
   }
   expect(failures).toEqual([]);
   expect(seen.size).toBeGreaterThan(100);
@@ -101,10 +108,10 @@ test('next selects the requested track inside its playlist', async () => {
   const { json } = await post('next', { videoId: wanted.videoId, playlistId: list.id });
   const panel = json.contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs[0]
     .tabRenderer.content.musicQueueRenderer.content.playlistPanelRenderer;
-  const selected = panel.contents.filter((c: any) => c.playlistPanelVideoRenderer.selected);
+  const selected = panel.contents.filter((c: any) => c.playlistPanelVideoRenderer?.selected);
   expect(selected).toHaveLength(1);
   expect(selected[0].playlistPanelVideoRenderer.videoId).toBe(wanted.videoId);
-  expect(panel.contents).toHaveLength(list.tracks.length);
+  expect(panel.contents).toHaveLength(list.tracks.length + 1); // the songs, then the autoplay preview
 });
 
 test('catalog ids are unique', () => {
@@ -139,4 +146,52 @@ test('an uncaptured fixture request says what is missing', async () => {
   const { status, json } = await post('browse', { browseId: 'VLmissing' }, 'fixtures');
   expect(status).toBe(200);
   expect(JSON.stringify(json)).toContain('Not captured: browse');
+});
+
+const queueOf = (json: any) => json.contents.singleColumnMusicWatchNextResultsRenderer.tabbedRenderer.watchNextTabbedResultsRenderer.tabs[0].tabRenderer.content.musicQueueRenderer;
+
+test('a radio keeps going through its continuations', async () => {
+  let panel = queueOf((await post('next', { videoId: tracks[0]!.videoId })).json).content.playlistPanelRenderer;
+  expect(panel.isInfinite).toBe(true);
+  for (let i = 0; i < 4; i++) {
+    const { json } = await post('next', { continuation: panel.continuations[0].nextRadioContinuationData.continuation });
+    panel = json.continuationContents.playlistPanelContinuation;
+    expect(panel.contents.length).toBeGreaterThan(5);
+  }
+});
+
+test('every vocal track has lyrics and every lyric has a track', async () => {
+  const { LYRICS } = await import('../src/catalog/lyrics.ts');
+  const titles = new Set(tracks.map((t) => t.title));
+  expect(Object.keys(LYRICS).filter((t) => !titles.has(t))).toEqual([]);
+  const vocal = ['The Night Porters', 'Mira Okonedo', 'Lucía Ferrán', 'Harrow & Vane'];
+  expect(tracks.filter((t) => vocal.includes(t.artist.name) && !LYRICS[t.title]).map((t) => t.title)).toEqual([]);
+});
+
+test('liking, saving and subscribing show up in the library', async () => {
+  const videoId = tracks[3]!.videoId;
+  await post('like/like', { target: { videoId } });
+  await post('like/like', { target: { playlistId: albums[0]!.playlistId } });
+  await post('subscription/subscribe', { channelIds: [artists[0]!.id] });
+  const landing = JSON.stringify((await post('browse', { browseId: 'FEmusic_library_landing' })).json);
+  for (const name of ['Liked songs', albums[0]!.title, artists[0]!.name]) expect(landing).toContain(name);
+  expect(JSON.stringify((await post('browse', { browseId: 'VLLM' })).json)).toContain(videoId);
+  await post('like/removelike', { target: { videoId } });
+  expect(JSON.stringify((await post('browse', { browseId: 'VLLM' })).json)).not.toContain(videoId);
+  expect((await post('like/like', { target: { videoId: 'nope' } })).status).toBe(404);
+});
+
+test('a playlist can be created, filled, renamed, played and deleted', async () => {
+  const [a, b] = tracks as [typeof tracks[0], typeof tracks[0]];
+  const { playlistId } = (await post('playlist/create', { title: 'Mine', videoIds: [a.videoId] })).json;
+  await post('browse/edit_playlist', { playlistId, actions: [
+    { action: 'ACTION_ADD_VIDEO', addedVideoId: b.videoId }, { action: 'ACTION_ADD_VIDEO', addedVideoId: b.videoId },
+    { action: 'ACTION_SET_PLAYLIST_NAME', playlistName: 'Renamed' }, { action: 'ACTION_ADD_VIDEO' }, null,
+  ] });
+  expect(JSON.stringify((await post('guide', {})).json)).toContain('Renamed');
+  expect(queueOf((await post('next', { playlistId })).json).content.playlistPanelRenderer.contents).toHaveLength(3);
+  expect((await post('playlist/delete', { playlistId })).status).toBe(200);
+  expect((await post('browse', { browseId: `VL${playlistId}` })).status).toBe(404);
+  expect((await post('playlist/create', { title: '  ' })).status).toBe(404);
+  expect((await post('browse/edit_playlist', { playlistId: playlists[0]!.id, actions: [] })).status).toBe(404);
 });

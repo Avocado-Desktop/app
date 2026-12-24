@@ -21,7 +21,9 @@ pnpm capture    # record real responses for fixtures mode (optional: pnpm captur
 | Each renderer key maps to a custom element | `apps/web/src/registry.ts`, elements in `src/renderers/` |
 | Clicks run the `*Endpoint` object the server attached | `apps/web/src/endpoints.ts` |
 | Scrolling posts the server's continuation token | `ytm-section-list` in `src/renderers/shelves.ts` |
-| Play posts `next`, which returns the queue | `apps/web/src/player-store.ts` |
+| Play posts `next`, which returns the queue and the player tabs | `apps/web/src/player-store.ts` |
+| Lyrics and Related are `browse` pages named by those tabs | `apps/web/src/app/ytm-player-page.ts` |
+| ⋮ menus arrive with each item, as endpoints | `apps/server/src/build/menus.ts` |
 
 To see the point of it, reorder the shelves in `apps/server/src/pages/home.ts` and reload. To support a new
 renderer, add its type to `packages/innertube-types` and `register()` an element for it. Until then it shows
@@ -29,13 +31,18 @@ up as a dashed box naming the missing key.
 
 ## Data sources
 
-The switch in the top bar sends an `x-source` header (`SOURCE=fixtures` changes the server's default).
+The ⋮ menu in the top bar switches between two sources. It sends an `x-source` header (`SOURCE=fixtures` changes the server's default).
 
-- **Catalog**: an invented library in `apps/server/src/catalog/seed.ts`, with generated cover art.
+- **Catalog**: an invented library in `apps/server/src/catalog/seed.ts`, with generated cover art and original
+  lyrics. Likes, subscriptions and playlists are saved in `apps/server/data/library.json`; delete it to start over.
 - **Fixtures**: real logged-out responses recorded by `pnpm capture` through [YouTube.js](https://ytjs.dev).
   They are YouTube's content, so `apps/server/fixtures/*.json` is gitignored. Only the recorded pages exist;
-  anything else answers with a "Not captured" message. Images load from Google's servers.
+  anything else answers with an error saying so, and anything that writes asks you to sign in. Images load from Google's servers.
 
 ## Limits
 
-Playback is a clock, with no audio. Overflow menus, likes, library and sign-in are not implemented.
+- Playback is a clock, with no audio, so volume only moves its slider.
+- No accounts, comments, downloads, podcasts or uploads.
+- Layout and behaviour follow YouTube Music's web app; name, logo, accent colour and heading font are Relay's own.
+
+Press `?` in the app for keyboard shortcuts.

@@ -10,7 +10,7 @@ import type { RendererKey, RendererMap, RendererNode } from '@sdui/innertube-typ
 const tags = new Map<string, string>();
 
 /** Known, but there is no UI for them on purpose. */
-const IGNORED = new Set(['menuRenderer']);
+const IGNORED = new Set(['musicShelfDividerRenderer']);
 
 /** Base for every renderer element: `data` is the object found under the renderer's key. */
 export abstract class Renderer<K extends RendererKey> extends LitElement {

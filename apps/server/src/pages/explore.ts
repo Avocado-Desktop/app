@@ -25,7 +25,7 @@ export const explore = (): BrowseResponse => singleColumn([
   },
   carousel('New albums', newest.slice(0, 8).map(albumCard), { more: browse('FEmusic_new_releases') }),
   carousel('Moods & genres', moods.map(moodButton), { more: browse('FEmusic_moods_and_genres'), perColumn: 2 }),
-  carousel('Trending', charting.slice(0, 12).map((t) => trackRow(t)), { more: browse('FEmusic_charts'), perColumn: 4 }),
+  carousel('Trending', charting.slice(0, 12).map((t) => trackRow(t, undefined, true)), { more: browse('FEmusic_charts'), perColumn: 4 }),
 ]);
 
 export const newReleases = (): BrowseResponse => singleColumn([grid('New releases', newest.map(albumCard))]);

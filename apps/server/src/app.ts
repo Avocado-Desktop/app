@@ -1,17 +1,40 @@
 import { Hono, type Context } from 'hono';
-import type { ApiEndpoint, BrowseResponse, Source } from '@sdui/innertube-types';
+import type { ApiEndpoint, BrowseResponse, LikeStatus, LikeTarget, PlaylistAction, Source } from '@sdui/innertube-types';
 import { coverSvg } from './art.ts';
 import { fromFixtures } from './fixtures.ts';
 import { album, artist, playlist } from './pages/collections.ts';
 import { charts, explore, moodCategory, moodIndex, newReleases } from './pages/explore.ts';
 import { guide } from './pages/guide.ts';
 import { home, homeContinuation, type HomeToken } from './pages/home.ts';
-import { next } from './pages/next.ts';
+import { createPlaylist, deletePlaylist, editPlaylist, rate, subscribe } from './library.ts';
+import { addToPlaylistOptions, sharePanel } from './pages/actions.ts';
+import { LANDING, library } from './pages/library.ts';
+import { getQueue, next, radioContinuation, type RadioToken } from './pages/next.ts';
+import { lyrics, relatedPage } from './pages/watch.ts';
 import { search, suggestions } from './pages/search.ts';
 import { decodeToken } from './token.ts';
 
 type Body = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+const target = (v: unknown): LikeTarget => {
+  const t = (v && typeof v === 'object' ? v : {}) as Body;
+  return { videoId: str(t.videoId), playlistId: str(t.playlistId) };
+};
+const done = (ok: boolean) => (ok ? { status: 'STATUS_SUCCEEDED' } : undefined);
+const rateAs = (status: LikeStatus) => (b: Body) => done(rate(target(b.target), status));
+
+/** Drops malformed edits instead of trusting the client's JSON. */
+function playlistActions(value: unknown): PlaylistAction[] {
+  const fields: Record<string, string> = {
+    ACTION_ADD_VIDEO: 'addedVideoId', ACTION_REMOVE_VIDEO: 'removedVideoId',
+    ACTION_SET_PLAYLIST_NAME: 'playlistName', ACTION_SET_PLAYLIST_DESCRIPTION: 'playlistDescription',
+  };
+  return (Array.isArray(value) ? value : []).filter((a): a is PlaylistAction => {
+    const field = fields[String((a as Body | null)?.action)];
+    return !!field && typeof (a as Body)[field] === 'string';
+  });
+}
 
 function browse(body: Body): BrowseResponse | undefined {
   const token = str(body.continuation);
@@ -29,18 +52,40 @@ function browse(body: Body): BrowseResponse | undefined {
     case 'FEmusic_moods_and_genres': return moodIndex();
     case 'FEmusic_moods_and_genres_category': return moodCategory(params);
   }
+  if (id === LANDING || id.startsWith('FEmusic_li')) return library(id);
+  if (id.startsWith('MPLYt_')) return lyrics(id.slice(6));
+  if (id.startsWith('MPTRt_')) return relatedPage(id.slice(6));
   if (id.startsWith('VL')) return playlist(id.slice(2));
   if (id.startsWith('MPREb')) return album(id);
   if (id.startsWith('UC')) return artist(id);
   return undefined;
 }
 
-const catalog: Record<ApiEndpoint, (body: Body) => object | undefined> = {
+const continueRadio = (token: string) => {
+  const decoded = decodeToken<RadioToken>(token);
+  return decoded?.page === 'radio' ? radioContinuation(decoded) : undefined;
+};
+
+const catalog: Record<ApiEndpoint, (body: Body, c: Context) => object | undefined> = {
   guide,
   browse,
   search: (b) => search(str(b.query) ?? '', str(b.params)),
-  next: (b) => next({ videoId: str(b.videoId), playlistId: str(b.playlistId), params: str(b.params) }),
+  next: (b) => (str(b.continuation) ? continueRadio(str(b.continuation)!) : next({ videoId: str(b.videoId), playlistId: str(b.playlistId), params: str(b.params) })),
   'music/get_search_suggestions': (b) => suggestions(str(b.input) ?? ''),
+  'music/get_queue': (b) => getQueue(strs(b.videoIds), str(b.playlistId)),
+  'like/like': rateAs('LIKE'),
+  'like/dislike': rateAs('DISLIKE'),
+  'like/removelike': rateAs('INDIFFERENT'),
+  'subscription/subscribe': (b) => done(subscribe(strs(b.channelIds), true)),
+  'subscription/unsubscribe': (b) => done(subscribe(strs(b.channelIds), false)),
+  'playlist/get_add_to_playlist': (b) => addToPlaylistOptions(target(b)),
+  'playlist/create': (b) => {
+    const playlistId = createPlaylist(str(b.title) ?? '', str(b.description), strs(b.videoIds));
+    return playlistId ? { status: 'STATUS_SUCCEEDED', playlistId } : undefined;
+  },
+  'playlist/delete': (b) => done(deletePlaylist(str(b.playlistId) ?? '')),
+  'browse/edit_playlist': (b) => done(editPlaylist(str(b.playlistId) ?? '', playlistActions(b.actions))),
+  'share/get_share_panel': (b, c) => sharePanel(str(b.serializedSharedEntity) ?? '', c.req.header('origin') ?? new URL(c.req.url).origin),
 };
 
 const defaultSource: Source = process.env.SOURCE === 'fixtures' ? 'fixtures' : 'catalog';
@@ -58,9 +103,10 @@ for (const endpoint of Object.keys(catalog) as ApiEndpoint[]) {
       return c.json({ error: { code: 400, message: 'Request body must be a JSON object.', status: 'INVALID_ARGUMENT' } }, 400);
     }
     const body = parsed as Body;
-    const response = sourceOf(c) === 'fixtures' ? fromFixtures(endpoint, body) : catalog[endpoint](body);
+    const fixtures = sourceOf(c) === 'fixtures';
+    const response = fixtures ? fromFixtures(endpoint, body) : catalog[endpoint](body, c);
     if (!response) {
-      return c.json({ error: { code: 404, message: 'Requested entity was not found.', status: 'NOT_FOUND' } }, 404);
+      return c.json({ error: { code: 404, message: fixtures ? 'That was not recorded. Fixtures only replay a few captured pages.' : 'Requested entity was not found.', status: 'NOT_FOUND' } }, 404);
     }
     return c.json({ responseContext: { serviceTrackingParams: [] }, trackingParams: '', ...response });
   });

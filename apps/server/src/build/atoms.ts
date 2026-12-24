@@ -13,6 +13,7 @@ export const label = (value: string) => ({ accessibilityData: { label: value } }
 
 const PAGE_TYPES: [prefix: string, type: PageType][] = [
   ['VL', 'MUSIC_PAGE_TYPE_PLAYLIST'], ['MPREb', 'MUSIC_PAGE_TYPE_ALBUM'], ['UC', 'MUSIC_PAGE_TYPE_ARTIST'],
+  ['MPLYt', 'MUSIC_PAGE_TYPE_TRACK_LYRICS'], ['MPTRt', 'MUSIC_PAGE_TYPE_TRACK_RELATED'],
 ];
 export function browse(browseId: string, params?: string): Endpoint {
   const pageType = PAGE_TYPES.find(([prefix]) => browseId.startsWith(prefix))?.[1];

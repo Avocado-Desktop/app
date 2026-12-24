@@ -28,7 +28,7 @@ export function findFixture(fixtures: Fixture[], endpoint: ApiEndpoint, body: Re
     (!strict || norm(body.params) === norm(f.match.params)))?.response;
 }
 
-export function fromFixtures(endpoint: ApiEndpoint, body: Record<string, unknown>): object {
+export function fromFixtures(endpoint: ApiEndpoint, body: Record<string, unknown>): object | undefined {
   const found = findFixture(load(), endpoint, body);
   if (found) return found;
   const { context: _context, ...request } = body;
@@ -37,11 +37,13 @@ export function fromFixtures(endpoint: ApiEndpoint, body: Record<string, unknown
     case 'guide': return { items: [] };
     case 'music/get_search_suggestions': return {};
     case 'search': return { contents: { tabbedSearchResultsRenderer: { tabs: [tab(sectionList([notice]))] } } };
-    case 'next': return { contents: notice };
     case 'browse': return {
       ...(body.continuation
         ? { continuationContents: { sectionListContinuation: { contents: [notice] } } }
+        : /^MP(LY|TR)t/.test(String(body.browseId)) ? { contents: sectionList([notice]) }
         : { contents: { singleColumnBrowseResultsRenderer: { tabs: [tab(sectionList([notice]))] } } }),
     } satisfies BrowseResponse;
+    // Queues and anything that writes: the client shows the error
+    default: return undefined;
   }
 }

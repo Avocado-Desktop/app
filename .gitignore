@@ -3,3 +3,5 @@ dist
 *.log
 # Real responses captured from music.youtube.com: YouTube's content, recapture with `pnpm capture`
 apps/server/fixtures/*.json
+# The listener's likes and playlists
+apps/server/data

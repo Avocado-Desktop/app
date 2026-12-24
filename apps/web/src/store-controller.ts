@@ -1,14 +1,15 @@
 import type { ReactiveController, ReactiveControllerHost } from 'lit';
 
-/** Re-renders the host whenever the store fires `change`. */
+/** Re-renders the host whenever the store fires one of the events. */
 export class StoreController implements ReactiveController {
-  #host; #store;
-  constructor(host: ReactiveControllerHost, store: EventTarget) {
+  #host; #store; #events;
+  constructor(host: ReactiveControllerHost, store: EventTarget, ...events: string[]) {
+    this.#events = events.length ? events : ['change'];
     this.#host = host;
     this.#store = store;
     host.addController(this);
   }
   #update = () => this.#host.requestUpdate();
-  hostConnected() { this.#store.addEventListener('change', this.#update); }
-  hostDisconnected() { this.#store.removeEventListener('change', this.#update); }
+  hostConnected() { for (const e of this.#events) this.#store.addEventListener(e, this.#update); }
+  hostDisconnected() { for (const e of this.#events) this.#store.removeEventListener(e, this.#update); }
 }

@@ -3,7 +3,7 @@ import { query, state } from 'lit/decorators.js';
 import type { Node, RendererNode } from '@sdui/innertube-types';
 import { post } from '../api.ts';
 import { dispatch, link } from '../endpoints.ts';
-import { icon } from '../icons.ts';
+import { hasIcon, icon } from '../icons.ts';
 import { Renderer, register, renderList, renderNode } from '../registry.ts';
 import { shared } from '../styles/shared.ts';
 import { plain, renderText } from '../text.ts';
@@ -21,9 +21,9 @@ class SectionList extends Renderer<'sectionListRenderer'> {
 
   static override styles = [shared, css`
     :host { display: block; }
-    .chips { margin-bottom: 28px; }
-    .list { display: flex; flex-direction: column; gap: 44px; }
-    .list:has(> ytm-item-section) { gap: 12px; }
+    .chips { margin-bottom: 40px; }
+    .list { display: flex; flex-direction: column; gap: var(--shelf-gap, 56px); }
+    .list:has(> ytm-item-section) { gap: 0; }
     .more { min-height: 1px; padding-top: 24px; }
   `];
   override willUpdate(changed: PropertyValues<this>) {
@@ -75,7 +75,7 @@ register('sectionListRenderer', 'ytm-section-list', SectionList);
 
 class ChipCloud extends Renderer<'chipCloudRenderer'> {
   static override styles = [shared, css`
-    div { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 3px; margin: -3px; }
+    div { display: flex; gap: 12px; overflow-x: auto; scrollbar-width: none; padding: 3px; margin: -3px; }
   `];
   override render() { return html`<div>${renderList(this.data.chips)}</div>`; }
 }
@@ -84,23 +84,24 @@ register('chipCloudRenderer', 'ytm-chip-cloud', ChipCloud);
 class Chip extends Renderer<'chipCloudChipRenderer'> {
   static override styles = [shared, css`
     :host { flex: none; }
-    button { height: 36px; padding: 0 14px; border-radius: var(--radius); background: var(--surface); font-weight: 600; }
-    button:hover { background: var(--raised); }
-    button[aria-pressed='true'] { background: var(--text); color: var(--bg); }
+    button { display: flex; align-items: center; gap: 8px; height: var(--chip-h, 36px); padding: 0 12px; border-radius: var(--chip-r, 8px); background: var(--chip-bg, var(--fill)); color: var(--chip-fg, inherit); font-size: 14px; white-space: nowrap; }
+    button:hover { background: var(--chip-hover, var(--fill-strong)); }
+    button[aria-pressed='true'] { background: #fff; color: var(--bg); }
   `];
   override render() {
-    const { text, isSelected, navigationEndpoint, onDeselectedCommand } = this.data;
+    const { text, isSelected, icon: glyph, navigationEndpoint, onDeselectedCommand } = this.data;
     return html`<button type="button" aria-pressed=${isSelected ? 'true' : 'false'}
-      @click=${() => dispatch(isSelected && onDeselectedCommand ? onDeselectedCommand : navigationEndpoint)}>${plain(text)}</button>`;
+      @click=${() => dispatch(isSelected && onDeselectedCommand ? onDeselectedCommand : navigationEndpoint)}>${hasIcon(glyph?.iconType) ? icon(glyph.iconType, 20) : nothing}${plain(text)}</button>`;
   }
 }
 register('chipCloudChipRenderer', 'ytm-chip', Chip);
 
 const shelfHeading = css`
-  .heading { display: flex; align-items: end; gap: 12px; margin-bottom: 16px; }
+  .heading { display: flex; align-items: end; gap: 16px; margin-bottom: 16px; }
   .titles { flex: 1; min-width: 0; }
-  h2 { font-size: 24px; }
-  .strapline { font-size: 14px; }
+  h2 { font-size: var(--shelf-title, 34px); }
+  .strapline { margin-bottom: 2px; }
+  @media (max-width: 935px) { h2 { font-size: var(--shelf-title, 24px); } .strapline { font-size: 14px; } }
 `;
 
 class CarouselShelf extends Renderer<'musicCarouselShelfRenderer'> {
@@ -110,17 +111,26 @@ class CarouselShelf extends Renderer<'musicCarouselShelfRenderer'> {
   private resize = new ResizeObserver(() => this.measure());
 
   static override styles = [shared, shelfHeading, css`
-    :host { display: block; min-width: 0; }
+    :host { display: block; min-width: 0; container-type: inline-size; }
     .track {
-      display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--rows), auto); grid-auto-columns: 176px; gap: 20px;
-      overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none; scroll-behavior: smooth; padding: 4px; margin: -4px;
+      --n: 2; --gap: 24px;
+      display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--rows), auto); grid-auto-columns: 160px; gap: 0 var(--gap);
+      overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: none; scroll-behavior: smooth;
     }
-    .track > * { scroll-snap-align: start; scroll-margin-left: 4px; }
-    .track.rows { grid-auto-columns: min(100%, 380px); gap: 2px 32px; padding-inline: 8px; margin-inline: -8px; }
-    .track.buttons { grid-auto-columns: 208px; gap: 12px; }
-    .arrows { display: flex; }
+    .track > * { scroll-snap-align: start; }
+    .track.rows { grid-auto-columns: 88%; }
+    .track.buttons { grid-auto-columns: 200px; gap: 16px; }
+    @container (min-width: 560px) {
+      .track, .track.rows, .track.buttons { grid-auto-columns: calc((100cqi - (var(--n) - 1) * var(--gap)) / var(--n)); }
+      .track { --n: 4; } .track.rows { --n: 2; } .track.buttons { --n: 3; --gap: 16px; }
+    }
+    @container (min-width: 760px) { .track { --n: 5; } .track.buttons { --n: 4; } }
+    @container (min-width: 936px) { .track { --n: 6; } .track.rows { --n: 3; } .track.buttons { --n: 5; } }
+    @container (min-width: 1240px) { .track { --n: 7; } .track.buttons { --n: 6; } }
+    @container (min-width: 1480px) { .track { --n: 8; } .track.rows { --n: 4; } }
+    .arrows { display: flex; gap: 16px; }
+    .arrows .icon-button { width: 36px; height: 36px; border: 1px solid var(--fill-strong); }
     @media (hover: none) { .arrows { display: none; } }
-    @media (max-width: 600px) { .track { grid-auto-columns: 144px; gap: 14px; } .track.rows { grid-auto-columns: 88%; } }
   `];
   override firstUpdated() { this.resize.observe(this.track); }
   override updated(changed: PropertyValues<this>) { if (changed.has('data')) this.measure(); }
@@ -161,7 +171,7 @@ class CarouselShelf extends Renderer<'musicCarouselShelfRenderer'> {
 register('musicCarouselShelfRenderer', 'ytm-carousel-shelf', CarouselShelf);
 
 class Shelf extends Renderer<'musicShelfRenderer'> {
-  static override styles = [shared, shelfHeading, css`:host { display: block; } .bottom { margin-top: 12px; }`];
+  static override styles = [shared, shelfHeading, css`:host { display: block; --shelf-title: 24px; } .bottom { margin-top: 16px; }`];
   override render() {
     const { title, contents, bottomText, bottomEndpoint } = this.data;
     return html`
@@ -174,7 +184,11 @@ register('musicShelfRenderer', 'ytm-shelf', Shelf);
 
 class PlaylistShelf extends Renderer<'musicPlaylistShelfRenderer'> {
   static override styles = css`:host { display: block; }`;
-  override render() { return renderList(this.data.contents); }
+  // The response doesn't ask for it, but playlist rows are always two lines
+  override render() {
+    return renderList(this.data.contents?.map((node) => ('musicResponsiveListItemRenderer' in node
+      ? { musicResponsiveListItemRenderer: { flexColumnDisplayStyle: 'TWO_LINE_STACK', ...node.musicResponsiveListItemRenderer } } : node)));
+  }
 }
 register('musicPlaylistShelfRenderer', 'ytm-playlist-shelf', PlaylistShelf);
 
@@ -187,13 +201,13 @@ register('itemSectionRenderer', 'ytm-item-section', ItemSection);
 class Grid extends Renderer<'gridRenderer'> {
   static override styles = [shared, css`
     :host { display: block; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--col)), 1fr)); gap: 28px 20px; }
-    .grid.buttons { gap: 12px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--col)), 1fr)); gap: 32px 24px; }
+    .grid.buttons { gap: 16px; }
   `];
   override render() {
     const buttons = 'musicNavigationButtonRenderer' in (this.data.items[0] ?? {});
     return html`${renderNode(this.data.header)}
-      <div class="grid ${buttons ? 'buttons' : ''}" style="--col:${buttons ? 220 : 160}px">${renderList(this.data.items)}</div>`;
+      <div class="grid ${buttons ? 'buttons' : ''}" style="--col:${buttons ? 240 : 146}px">${renderList(this.data.items)}</div>`;
   }
 }
 register('gridRenderer', 'ytm-grid', Grid);
@@ -206,14 +220,15 @@ register('gridHeaderRenderer', 'ytm-grid-header', GridHeader);
 
 class CardShelf extends Renderer<'musicCardShelfRenderer'> {
   static override styles = [shared, css`
-    :host { display: block; background: var(--surface); border-radius: 10px; padding: 24px; }
-    .card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; align-items: center; }
+    :host { display: block; }
+    .card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border-radius: 8px; overflow: hidden; background: linear-gradient(#ffffff26, #ffffff17); }
     .card.alone { grid-template-columns: 1fr; }
-    .main { display: flex; gap: 20px; align-items: center; min-width: 0; }
-    ytm-thumbnail { width: 128px; flex: none; cursor: pointer; }
-    h2 { font-size: 28px; overflow-wrap: anywhere; }
-    .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-    @media (max-width: 1000px) { .card { grid-template-columns: 1fr; } ytm-thumbnail { width: 96px; } }
+    .main { display: flex; gap: 16px; align-items: center; min-width: 0; padding: 32px 16px; }
+    .songs { padding: 8px; background: rgb(0 0 0 / 0.35); --overlay-bg: none; }
+    ytm-thumbnail { width: 100px; flex: none; cursor: pointer; }
+    h2 { font-size: 24px; margin-bottom: 8px; overflow-wrap: anywhere; }
+    .buttons { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; }
+    @media (max-width: 935px) { .card { grid-template-columns: 1fr; } .main { padding: 20px 16px; } }
   `];
   override render() {
     const { thumbnail, title, subtitle, contents, buttons, onTap } = this.data;
@@ -225,7 +240,7 @@ class CardShelf extends Renderer<'musicCardShelfRenderer'> {
           <div class="buttons">${renderList(buttons)}</div>
         </div>
       </div>
-      ${contents?.length ? html`<div>${renderList(contents)}</div>` : nothing}
+      ${contents?.length ? html`<div class="songs">${renderList(contents)}</div>` : nothing}
     </div>`;
   }
 }
@@ -233,9 +248,9 @@ register('musicCardShelfRenderer', 'ytm-card-shelf', CardShelf);
 
 class Tastebuilder extends Renderer<'musicTastebuilderShelfRenderer'> {
   static override styles = [shared, css`
-    :host { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 32px; padding: 24px; border-radius: 10px; background: var(--surface); }
+    :host { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 32px; padding: 24px; border-radius: 8px; background: var(--fill); }
     div { flex: 1 1 240px; }
-    h2 { font-size: 22px; }
+    h2 { font-size: 24px; margin-bottom: 6px; }
   `];
   override render() {
     return html`<div><h2>${renderText(this.data.primaryText)}</h2><p class="muted">${renderText(this.data.secondaryText)}</p></div>

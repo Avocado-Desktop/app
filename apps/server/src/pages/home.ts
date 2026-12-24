@@ -16,7 +16,7 @@ function shelves(mood?: Mood): RendererNode[] {
   const quick = tracks.filter((t) => fits(t.artist.moods)).sort((a, b) => hash(a.videoId) - hash(b.videoId)).slice(0, 16);
 
   return [
-    carousel('Quick picks', quick.map((t) => trackRow(t, radioId(t))), { strapline: 'Start a radio from a song', perColumn: 4 }),
+    carousel('Quick picks', quick.map((t) => trackRow(t, radioId(t), true)), { strapline: 'Start a radio from a song', perColumn: 4 }),
     carousel(mood ? `${MOODS[mood].title} playlists` : 'Made for right now', playlists.filter((p) => fits(p.moods)).map(playlistCard)),
     carousel('New releases', myAlbums.filter((a) => a.year >= 2024).map(albumCard), { more: browse('FEmusic_new_releases') }),
     carousel('Artists you might like', myArtists.map(artistCard)),

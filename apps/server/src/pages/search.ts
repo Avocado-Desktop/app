@@ -3,6 +3,7 @@ import { SHUFFLE, browse, bullets, button, run, text, thumb, watch, watchPlaylis
 import { chips, message, sectionList, shelf, tab } from '../build/containers.ts';
 import { albumResult, artistResult, artistRun, artistShuffleId, playlistResult, songResult } from '../build/items.ts';
 import { albums, artists, playlists, tracks } from '../catalog/seed.ts';
+import { ownPlaylists } from '../library.ts';
 import { decodeToken, encodeToken } from '../token.ts';
 
 const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
@@ -20,7 +21,7 @@ function find(query: string) {
     artists: artists.filter((a) => hit(a.name)),
     albums: albums.filter((a) => hit(a.title, a.artist.name)),
     tracks: tracks.filter((t) => hit(t.title, t.artist.name)),
-    playlists: playlists.filter((p) => hit(p.title, p.description)),
+    playlists: [...ownPlaylists(), ...playlists].filter((p) => hit(p.title, p.description)),
   };
 }
 type Results = ReturnType<typeof find>;
@@ -32,7 +33,7 @@ function topResult({ artists: [a], tracks: songs }: Results): RendererNode | und
     return { musicCardShelfRenderer: {
       thumbnail: thumb(a.id, true), title: text(run(a.name, browse(a.id))), subtitle: bullets('Artist', `${a.listeners} monthly audience`), onTap: browse(a.id),
       contents: songs.filter((t) => t.artist === a).slice(0, 3).map(songResult),
-      buttons: [button('Shuffle', watchPlaylist(artistShuffleId(a), SHUFFLE), 'MUSIC_SHUFFLE', 'STYLE_DARK_ON_WHITE')],
+      buttons: [button('Shuffle', watchPlaylist(artistShuffleId(a), SHUFFLE), 'MUSIC_SHUFFLE', 'STYLE_DARK_ON_WHITE'), button('Mix', watchPlaylist(`RDEM${a.id}`), 'MIX', 'STYLE_BLUE_TEXT')],
     } };
   }
   if (song) {

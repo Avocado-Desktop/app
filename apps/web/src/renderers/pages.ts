@@ -17,9 +17,11 @@ register('tabbedSearchResultsRenderer', 'ytm-tabbed-search-results', TabbedSearc
 
 class TwoColumn extends Renderer<'twoColumnBrowseResultsRenderer'> {
   static override styles = css`
-    :host { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 48px; align-items: start; }
+    :host { display: grid; grid-template-columns: 261px minmax(0, 1fr); gap: 40px; align-items: start; margin-inline: calc(68px - var(--gutter)) calc(52px - var(--gutter)); }
     .side { position: sticky; top: calc(var(--nav-h) + 24px); }
-    @media (max-width: 1080px) { :host { grid-template-columns: 1fr; gap: 24px; } .side { position: static; } }
+    :host > div { --shelf-title: 24px; --row-h: 76px; }
+    @media (max-width: 1149px) { :host { margin-inline: 0; } }
+    @media (max-width: 935px) { :host { grid-template-columns: minmax(0, 1fr); gap: 32px; } .side { position: static; justify-self: center; width: min(100%, 420px); } }
   `;
   override render() {
     return html`<div class="side">${renderNode(this.data.tabs[0]?.tabRenderer.content)}</div>

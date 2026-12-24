@@ -54,8 +54,20 @@ const byPrefix = (prefix: string) => (v: any) => String(v?.browseId).startsWith(
 const playlistId = first(home, 'browseEndpoint', byPrefix('VL'))?.browseId as string | undefined;
 if (playlistId) {
   await record('browse', { browseId: playlistId });
-  await record('next', { playlistId: playlistId.slice(2) });
+  const queue = await record('next', { playlistId: playlistId.slice(2) });
+  const videoId = first(queue, 'playlistPanelVideoRenderer')?.videoId as string | undefined;
+  if (videoId) {
+    // The same song as an endless mix, with the lazy tabs of its player page
+    const radio = await record('next', { videoId, playlistId: `RDAMVM${videoId}` });
+    const more = first(radio, 'nextRadioContinuationData')?.continuation;
+    if (more) await record('next', { continuation: more });
+    for (const response of [queue, radio]) for (const prefix of ['MPLYt', 'MPTRt']) {
+      const browseId = first(response, 'browseEndpoint', byPrefix(prefix))?.browseId;
+      if (browseId && !fixtures.some((f) => f.match.browseId === browseId)) await record('browse', { browseId });
+    }
+  }
 }
+for (const browseId of ['FEmusic_new_releases', 'FEmusic_charts', 'FEmusic_moods_and_genres']) await record('browse', { browseId });
 for (const prefix of ['UC', 'MPREb']) {
   const browseId = first(results, 'browseEndpoint', byPrefix(prefix))?.browseId;
   if (browseId) await record('browse', { browseId });

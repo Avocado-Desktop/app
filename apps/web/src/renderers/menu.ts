@@ -26,7 +26,7 @@ class Menu extends Renderer<'menuRenderer'> {
     event.stopPropagation();
     const button = event.currentTarget as HTMLElement;
     const box = button.getBoundingClientRect();
-    popups.openMenu({ menu: this.data, x: box.right, y: box.bottom, anchorTop: box.top }, button);
+    popups.openMenu({ menu: this.data, x: box.left, y: box.bottom, anchorTop: box.top, anchorRight: box.right }, button);
   }
   private thumb(status: 'LIKE' | 'DISLIKE', label: string) {
     const rating = likeButtonOf({ menuRenderer: this.data }, this.videoId);

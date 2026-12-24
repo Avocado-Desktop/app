@@ -39,17 +39,19 @@ class ResponsiveHeader extends Renderer<'musicResponsiveHeaderRenderer'> {
     :host { display: grid; justify-items: center; text-align: center; }
     ytm-thumbnail { width: min(100% - 16px, 245px); --thumb-radius: 12px; }
     .by { margin-bottom: 16px; }
+    .owner { margin: 4px 0 12px; font-size: 12px; }
     h1 { font-size: 28px; margin: 16px 0 8px; overflow-wrap: anywhere; }
     .description { margin-top: 8px; width: 100%; }
     .buttons { display: flex; align-items: center; gap: 32px; margin-top: 16px; --play-size: 64px; --play-bg: #fff; --play-fg: #030303; --play-grow: 1.04; --menu-bg: var(--fill); }
   `];
   override render() {
     const d = this.data;
-    const by = d.straplineTextOne ? renderText(d.straplineTextOne) : d.facepile?.avatarStackViewModel.text?.content;
+    const owner = d.facepile?.avatarStackViewModel.text?.content;
     return html`
-      ${by ? html`<div class="by">${by}</div>` : nothing}
+      ${d.straplineTextOne ? html`<div class="by">${renderText(d.straplineTextOne)}</div>` : nothing}
       ${renderNode(d.thumbnail)}
       <h1>${renderText(d.title)}</h1>
+      ${owner ? html`<div class="owner">${owner}</div>` : nothing}
       <div class="muted">${renderText(d.subtitle)}</div>
       <div class="muted">${renderText(d.secondSubtitle)}</div>
       ${d.description ? html`<div class="description">${renderNode(d.description)}</div>` : nothing}

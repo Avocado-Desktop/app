@@ -61,9 +61,8 @@ class PopupMenu extends LitElement {
     const menu = this.renderRoot.querySelector<HTMLElement>('[role=menu]');
     const request = popups.menu;
     if (!menu || !request) return;
-    // Buttons hang the menu from their right edge; a right-click grows it from the pointer
     const { offsetWidth: w, offsetHeight: h } = menu;
-    const left = request.anchorTop === undefined ? request.x : request.x - w;
+    const left = request.x + w <= innerWidth - 8 ? request.x : (request.anchorRight ?? request.x) - w;
     const top = request.y + h <= innerHeight - 8 ? request.y : (request.anchorTop ?? request.y) - h;
     menu.style.left = `${Math.max(8, Math.min(left, innerWidth - w - 8))}px`;
     menu.style.top = `${Math.max(8, Math.min(top, innerHeight - h - 8))}px`;

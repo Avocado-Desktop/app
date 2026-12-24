@@ -12,8 +12,8 @@ export type Dialog =
 
 export interface MenuRequest {
   menu: RendererMap['menuRenderer'];
-  /** Viewport point; with `anchorTop`, a menu with no room below opens above that line instead. */
-  x: number; y: number; anchorTop?: number;
+  /** Viewport point. A menu without room there flips to end at `anchorRight` or above `anchorTop`. */
+  x: number; y: number; anchorTop?: number; anchorRight?: number;
 }
 
 /** What floats above the page. One menu and one dialog at a time. */

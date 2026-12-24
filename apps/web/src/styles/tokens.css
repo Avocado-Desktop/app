@@ -22,8 +22,8 @@
   --gutter: 100px;
 }
 @media (max-width: 1149px) { :root { --gutter: 56px; } }
-@media (max-width: 935px) { :root { --gutter: 24px; } }
-@media (max-width: 615px) { :root { --gutter: 16px; --player-h: 64px; --pivot-h: 56px; --guide-w: 0px; } }
+@media (max-width: 935px) { :root { --gutter: 24px; --player-h: 64px; } }
+@media (max-width: 615px) { :root { --gutter: 16px; --pivot-h: 56px; --guide-w: 0px; } }
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 400 16px/1.2 'Roboto Variable', Arial, sans-serif; }

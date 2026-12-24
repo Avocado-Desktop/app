@@ -73,7 +73,7 @@ class Queue extends LitElement {
     header > div { flex: 1; min-width: 0; font-size: 14px; }
     header .from { font-size: 12px; margin-bottom: 4px; }
     header .name { font-weight: 500; }
-    .save { flex: none; font-weight: 500; --chip-r: 18px; --chip-bg: #f1f1f1; --chip-hover: #d9d9d9; --chip-fg: #0f0f0f; }
+    .save { flex: none; font-weight: 500; --chip-r: 18px; --chip-h: 32px; --chip-bg: #f1f1f1; --chip-hover: #d9d9d9; --chip-fg: #0f0f0f; }
     .chips { margin-bottom: 18px; --chip-h: 32px; }
     .autoplay { display: flex; align-items: center; gap: 12px; padding: 0 8px; margin-bottom: 16px; font-size: 14px; font-weight: 500; cursor: pointer; }
     .autoplay span { flex: 1; }

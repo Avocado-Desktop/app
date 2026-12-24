@@ -176,6 +176,7 @@ class NavBar extends LitElement {
         ${this.settings ? html`<div class="settings" role="menu"><h3>Where responses come from</h3>
           ${option('catalog', 'Catalog', 'Built from the local library')}
           ${option('fixtures', 'Fixtures', 'Recorded YouTube Music responses')}
+          ${option('live', 'Live', 'The real YouTube Music API, signed out')}
           <button type="button" role="menuitem" @click=${() => { this.close(); popups.open({ kind: 'shortcuts' }); }}>${icon('KEYBOARD', 20)}<span>Keyboard shortcuts</span></button></div>` : nothing}
       </div>
       ${this.loading ? html`<div class="progress"></div>` : nothing}

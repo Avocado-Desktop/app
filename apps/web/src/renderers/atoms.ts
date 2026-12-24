@@ -3,7 +3,7 @@ import { property, state } from 'lit/decorators.js';
 import { dispatch, link } from '../endpoints.ts';
 import { hasIcon, icon } from '../icons.ts';
 import { player } from '../player-store.ts';
-import { Renderer, register } from '../registry.ts';
+import { Renderer, register, renderNode } from '../registry.ts';
 import { StoreController } from '../store-controller.ts';
 import { router } from '../router.ts';
 import { shared } from '../styles/shared.ts';
@@ -76,6 +76,17 @@ class InlineBadge extends Renderer<'musicInlineBadgeRenderer'> {
 }
 register('musicInlineBadgeRenderer', 'ytm-inline-badge', InlineBadge);
 
+const argb = (n: number) => `rgb(${(n >>> 16) & 255} ${(n >>> 8) & 255} ${n & 255} / ${(n >>> 24) / 255})`;
+
+class TextBadge extends Renderer<'textBadgeRenderer'> {
+  static override styles = css`span { display: inline-block; padding: 1px 4px; border-radius: 2px; font-size: 10px; font-weight: 500; line-height: 14px; vertical-align: 1px; }`;
+  override render() {
+    const { label, backgroundColor = 0x1affffff, textColor = 0xffffffff } = this.data;
+    return html`<span style="background:${argb(backgroundColor)};color:${argb(textColor)}">${plain(label)}</span>`;
+  }
+}
+register('textBadgeRenderer', 'ytm-text-badge', TextBadge);
+
 const BUTTON_STYLES: Record<string, string> = {
   STYLE_DARK_ON_WHITE: 'solid', STYLE_PRIMARY: 'solid', STYLE_TEXT: 'outline', STYLE_BLUE_TEXT: 'outline', STYLE_MONO_ICON: 'round',
 };
@@ -139,11 +150,17 @@ register('subscribeButtonRenderer', 'ytm-subscribe-button', SubscribeButton);
 class Message extends Renderer<'messageRenderer'> {
   static override styles = [shared, css`:host { display: block; padding: 8px 0; } p { max-width: 60ch; line-height: 1.5; overflow-wrap: anywhere; }`];
   override render() {
-    const { text, button } = this.data;
-    return html`${text ? html`<p>${renderText(text)}</p>` : nothing}${button ? html`<ytm-button .data=${button.buttonRenderer}></ytm-button>` : nothing}`;
+    const { text, subtext, button } = this.data;
+    return html`${text ? html`<p>${renderText(text)}</p>` : nothing}${renderNode(subtext)}${button ? html`<ytm-button .data=${button.buttonRenderer}></ytm-button>` : nothing}`;
   }
 }
 register('messageRenderer', 'ytm-message', Message);
+
+class MessageSubtext extends Renderer<'messageSubtextRenderer'> {
+  static override styles = [shared, css`:host { display: block; margin: 8px 0 16px; }`];
+  override render() { return html`<p class="muted">${renderText(this.data.text)}</p>`; }
+}
+register('messageSubtextRenderer', 'ytm-message-subtext', MessageSubtext);
 
 /** Stands in for any renderer the registry has no element for. */
 class Unknown extends LitElement {

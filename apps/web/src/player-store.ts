@@ -25,6 +25,11 @@ const queueOf = (tabs: Tab[]) => {
   const content = tabs[0]?.content;
   return content && 'musicQueueRenderer' in content ? content.musicQueueRenderer : undefined;
 };
+/** Stations and long playlists name their continuation differently. */
+const nextPage = (panel: PlaylistPanel | undefined) => {
+  const next = panel?.continuations?.[0];
+  return (next?.nextRadioContinuationData ?? next?.nextContinuationData)?.continuation;
+};
 const message = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);
 
 /**
@@ -96,7 +101,7 @@ class PlayerStore extends EventTarget {
   #setSource(panel: PlaylistPanel | undefined) {
     this.playlistId = panel?.playlistId;
     this.isInfinite = !!panel?.isInfinite;
-    this.#continuation = panel?.continuations?.[0]?.nextRadioContinuationData?.continuation;
+    this.#continuation = nextPage(panel);
     this.#automix = panel?.contents.find((n): n is Node<'automixPreviewVideoRenderer'> => 'automixPreviewVideoRenderer' in n)
       ?.automixPreviewVideoRenderer.content.automixPlaylistVideoRenderer?.navigationEndpoint;
   }
@@ -232,10 +237,13 @@ class PlayerStore extends EventTarget {
     if (router.watching && this.current) router.navigate(watchHref(this.current.videoId, this.playlistId), { replace: true });
     void this.#extend();
   }
+  get hasMore() { return !!this.#continuation; }
+  /** The listener scrolled to the end of the queue. */
+  loadMore() { if (this.#continuation) void this.#extend(true); }
   /** Near the end, asks the server for more songs. */
-  async #extend() {
+  async #extend(now = false) {
     const wanted = this.#continuation || (this.autoplay && this.#automix);
-    if (!wanted || this.#extending || this.index < this.queue.length - 3) return;
+    if (!wanted || this.#extending || (!now && this.index < this.queue.length - 3)) return;
     this.#extending = true;
     const request = this.#request;
     try {
@@ -244,7 +252,7 @@ class PlayerStore extends EventTarget {
         : queueOf(tabsOf(await post('next', this.#automix!.watchPlaylistEndpoint ?? this.#automix!.watchEndpoint ?? {})))?.content?.playlistPanelRenderer;
       if (request !== this.#request) return;
       const recent = new Set(this.queue.slice(-15).map((i) => i.videoId));
-      this.#continuation = panel?.continuations?.[0]?.nextRadioContinuationData?.continuation;
+      this.#continuation = nextPage(panel);
       this.queue = [...this.queue, ...itemsOf(panel?.contents).filter((i) => !recent.has(i.videoId)).map((i) => ({ ...i, selected: false }))];
       this.#changed();
     } catch {

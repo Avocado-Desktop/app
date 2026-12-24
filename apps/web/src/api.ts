@@ -1,7 +1,10 @@
-import type { ApiEndpoint, ApiMap, ErrorResponse, Source } from '@sdui/innertube-types';
+import { isSource, type ApiEndpoint, type ApiMap, type ErrorResponse, type Source } from '@sdui/innertube-types';
 
 const KEY = 'source';
-export const getSource = (): Source => (localStorage.getItem(KEY) === 'fixtures' ? 'fixtures' : 'catalog');
+export const getSource = (): Source => {
+  const saved = localStorage.getItem(KEY);
+  return isSource(saved) ? saved : 'catalog';
+};
 export const setSource = (source: Source) => localStorage.setItem(KEY, source);
 
 /** Sent with every call, like the real client does. */

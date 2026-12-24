@@ -113,15 +113,19 @@ export interface RendererMap {
     contents?: RendererNode[];
     bottomText?: Text;
     bottomEndpoint?: Endpoint;
+    continuations?: NextContinuation[];
   };
   musicPlaylistShelfRenderer: {
     playlistId: string;
     contents: RendererNode[];
     header?: RendererNode;
     collapsedItemCount?: number;
+    continuations?: NextContinuation[];
   };
+  /** Last in a list that has more pages. */
+  continuationItemRenderer: { continuationEndpoint?: { continuationCommand?: { token: string } } };
   itemSectionRenderer: { contents: RendererNode[] };
-  gridRenderer: { header?: RendererNode; items: RendererNode[]; itemSize?: string };
+  gridRenderer: { header?: RendererNode; items: RendererNode[]; itemSize?: string; continuations?: NextContinuation[] };
   gridHeaderRenderer: { title: Text };
   chipCloudRenderer: { chips: Node<'chipCloudChipRenderer'>[]; horizontalScrollable?: boolean };
 
@@ -131,6 +135,10 @@ export interface RendererMap {
   musicMultiSelectMenuRenderer: { options: Node<'musicMultiSelectMenuItemRenderer'>[] };
   musicMultiSelectMenuItemRenderer: { title: Text; selectedIcon?: Icon; selectedCommand?: Endpoint };
   sortFilterSubMenuRenderer: { icon?: Icon; subMenuItems: { title: string; selected?: boolean; navigationEndpoint?: Endpoint }[]; accessibility?: Accessibility };
+
+  messageSubtextRenderer: { text: Text };
+  /** Colours are ARGB integers. */
+  textBadgeRenderer: { label: Text; backgroundColor?: number; textColor?: number };
 
   // Items
   musicInlineBadgeRenderer: { icon: Icon; accessibilityData?: Accessibility };
@@ -158,7 +166,7 @@ export interface RendererMap {
     index?: Text;
     flexColumns: Node<'musicResponsiveListItemFlexColumnRenderer'>[];
     fixedColumns?: Node<'musicResponsiveListItemFixedColumnRenderer'>[];
-    badges?: Node<'musicInlineBadgeRenderer'>[];
+    badges?: RendererNode[];
     playlistItemData?: { videoId: string; playlistSetVideoId?: string };
     flexColumnDisplayStyle?: string;
     itemHeight?: string;
@@ -339,15 +347,18 @@ export type RendererNode = { [K in RendererKey]: Node<K> }[RendererKey];
 export interface Envelope { responseContext?: unknown; trackingParams?: string }
 
 export interface GuideResponse extends Envelope { items: RendererNode[] }
-export interface BrowseResponse extends Envelope {
+/** The next page of a list, in either of the two forms the API uses. The key says which kind of list. */
+interface Paged extends Envelope {
+  continuationContents?: Partial<Record<'sectionListContinuation' | 'musicShelfContinuation' | 'musicPlaylistShelfContinuation' | 'gridContinuation',
+    { contents?: RendererNode[]; items?: RendererNode[]; continuations?: NextContinuation[] }>>;
+  onResponseReceivedActions?: { appendContinuationItemsAction?: { continuationItems: RendererNode[] } }[];
+}
+export interface BrowseResponse extends Paged {
   contents?: RendererNode;
   header?: RendererNode;
   background?: Node<'musicThumbnailRenderer'>;
-  continuationContents?: {
-    sectionListContinuation?: { contents: RendererNode[]; continuations?: NextContinuation[] };
-  };
 }
-export interface SearchResponse extends Envelope { contents: RendererNode }
+export interface SearchResponse extends Paged { contents: RendererNode }
 export interface SuggestionsResponse extends Envelope { contents?: Node<'searchSuggestionsSectionRenderer'>[] }
 export interface NextResponse extends Envelope {
   contents: RendererNode;
@@ -368,7 +379,7 @@ export interface ErrorResponse { error: { code: number; message: string; status:
 export interface ApiMap {
   guide: { request: Record<string, never>; response: GuideResponse };
   browse: { request: { browseId?: string; params?: string; continuation?: string }; response: BrowseResponse };
-  search: { request: { query: string; params?: string }; response: SearchResponse };
+  search: { request: { query?: string; params?: string; continuation?: string }; response: SearchResponse };
   next: { request: WatchEndpoint & { continuation?: string }; response: NextResponse };
   'music/get_search_suggestions': { request: { input: string }; response: SuggestionsResponse };
   'music/get_queue': { request: { videoIds?: string[]; playlistId?: string }; response: QueueResponse };
@@ -384,4 +395,6 @@ export interface ApiMap {
   'share/get_share_panel': { request: { serializedSharedEntity: string }; response: ShareResponse };
 }
 export type ApiEndpoint = keyof ApiMap;
-export type Source = 'catalog' | 'fixtures';
+export const SOURCES = ['catalog', 'fixtures', 'live'] as const;
+export type Source = (typeof SOURCES)[number];
+export const isSource = (value: unknown): value is Source => SOURCES.includes(value as Source);

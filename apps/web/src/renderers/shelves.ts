@@ -1,9 +1,9 @@
 import { css, html, nothing, type PropertyValues } from 'lit';
 import { query, state } from 'lit/decorators.js';
 import type { Endpoint, Node, RendererNode } from '@sdui/innertube-types';
-import { post } from '../api.ts';
 import { dispatch, link } from '../endpoints.ts';
 import { hasIcon, icon } from '../icons.ts';
+import { Pager } from '../pager.ts';
 import { popups } from '../popups.ts';
 import { Renderer, register, renderList, renderNode } from '../registry.ts';
 import { shared } from '../styles/shared.ts';
@@ -11,15 +11,7 @@ import { plain, renderText } from '../text.ts';
 
 /** A page's vertical stack of shelves. Asks the server for more as the end scrolls near. */
 class SectionList extends Renderer<'sectionListRenderer'> {
-  @state() private contents: RendererNode[] = [];
-  @state() private failed = false;
-  @query('.more') private more?: HTMLElement;
-  private continuation: string | undefined;
-  private busy = false;
-  private observer = new IntersectionObserver((entries) => {
-    if (entries.some((e) => e.isIntersecting)) void this.loadMore();
-  }, { rootMargin: '600px' });
-
+  private pager = new Pager(this);
   static override styles = [shared, css`
     :host { display: block; }
     .chips { margin-bottom: 40px; }
@@ -29,51 +21,13 @@ class SectionList extends Renderer<'sectionListRenderer'> {
     @media (max-width: 615px) { .chips:has(> ytm-side-aligned-item) { margin-top: 0; } }
     .list { display: flex; flex-direction: column; gap: var(--shelf-gap, 56px); }
     .list:has(> ytm-item-section) { gap: 0; }
-    .more { min-height: 1px; padding-top: 24px; }
+    .more { padding-top: 24px; }
   `];
-  override willUpdate(changed: PropertyValues<this>) {
-    if (!changed.has('data')) return;
-    this.contents = this.data.contents ?? [];
-    this.continuation = this.data.continuations?.[0]?.nextContinuationData?.continuation;
-    this.failed = false;
-  }
-  override updated() { this.watch(); }
-  override connectedCallback() {
-    super.connectedCallback();
-    if (this.hasUpdated) this.watch();
-  }
-  override disconnectedCallback() {
-    super.disconnectedCallback();
-    this.observer.disconnect();
-  }
-  /** Re-observing makes the observer report again, in case the end is still in view after a load. */
-  private watch() {
-    this.observer.disconnect();
-    if (this.more && this.continuation && !this.failed) this.observer.observe(this.more);
-  }
-  private async loadMore() {
-    const { data, continuation } = this;
-    if (this.busy || !continuation) return;
-    this.busy = true;
-    try {
-      const response = await post('browse', { continuation });
-      if (this.data !== data) return; // navigated away meanwhile
-      const page = response.continuationContents?.sectionListContinuation;
-      this.continuation = page?.continuations?.[0]?.nextContinuationData?.continuation;
-      this.contents = [...this.contents, ...(page?.contents ?? [])];
-    } catch {
-      if (this.data === data) this.failed = true;
-    } finally {
-      this.busy = false;
-      this.requestUpdate();
-    }
-  }
+  override willUpdate(changed: PropertyValues<this>) { if (changed.has('data')) this.pager.reset(this.data.contents, this.data.continuations); }
   override render() {
     return html`
       ${this.data.header ? html`<div class="chips">${renderNode(this.data.header)}</div>` : nothing}
-      <div class="list">${renderList(this.contents)}</div>
-      <div class="more">${this.failed
-        ? html`<button type="button" class="pill" @click=${() => { this.failed = false; void this.loadMore(); }}>Couldn’t load more. Try again</button>` : nothing}</div>`;
+      <div class="list">${renderList(this.pager.items)}</div>${this.pager.end()}`;
   }
 }
 register('sectionListRenderer', 'ytm-section-list', SectionList);
@@ -217,23 +171,27 @@ register('musicCarouselShelfRenderer', 'ytm-carousel-shelf', CarouselShelf);
 
 class Shelf extends Renderer<'musicShelfRenderer'> {
   static override styles = [shared, shelfHeading, css`:host { display: block; --shelf-title: 24px; } .bottom { margin-top: 16px; }`];
+  private pager = new Pager(this);
+  override willUpdate(changed: PropertyValues<this>) { if (changed.has('data')) this.pager.reset(this.data.contents, this.data.continuations); }
   override render() {
-    const { title, contents, bottomText, bottomEndpoint } = this.data;
+    const { title, bottomText, bottomEndpoint } = this.data;
     return html`
       ${title ? html`<div class="heading"><h2>${renderText(title)}</h2></div>` : nothing}
-      ${renderList(contents)}
+      ${renderList(this.pager.items)}${this.pager.end()}
       ${bottomText && bottomEndpoint ? html`<div class="bottom">${link(bottomEndpoint, plain(bottomText), 'pill')}</div>` : nothing}`;
   }
 }
 register('musicShelfRenderer', 'ytm-shelf', Shelf);
 
 class PlaylistShelf extends Renderer<'musicPlaylistShelfRenderer'> {
-  static override styles = css`:host { display: block; } .header { margin: 0 16px 16px; }`;
+  static override styles = [shared, css`:host { display: block; } .header { margin: 0 16px 16px; }`];
+  private pager = new Pager(this);
+  override willUpdate(changed: PropertyValues<this>) { if (changed.has('data')) this.pager.reset(this.data.contents, this.data.continuations); }
   // The response doesn't ask for it, but playlist rows are always two lines
   override render() {
     return html`${this.data.header ? html`<div class="header">${renderNode(this.data.header)}</div>` : nothing}
-      ${renderList(this.data.contents?.map((node) => ('musicResponsiveListItemRenderer' in node
-        ? { musicResponsiveListItemRenderer: { flexColumnDisplayStyle: 'TWO_LINE_STACK', ...node.musicResponsiveListItemRenderer } } : node)))}`;
+      ${renderList(this.pager.items.map((node) => ('musicResponsiveListItemRenderer' in node
+        ? { musicResponsiveListItemRenderer: { flexColumnDisplayStyle: 'TWO_LINE_STACK', ...node.musicResponsiveListItemRenderer } } : node)))}${this.pager.end()}`;
   }
 }
 register('musicPlaylistShelfRenderer', 'ytm-playlist-shelf', PlaylistShelf);
@@ -251,10 +209,12 @@ class Grid extends Renderer<'gridRenderer'> {
     .grid.buttons { gap: 16px; }
     .grid.small { grid-template-columns: repeat(var(--small-cols), minmax(0, 1fr)); gap: 40px var(--small-gap); font-size: 14px; }
   `];
+  private pager = new Pager(this);
+  override willUpdate(changed: PropertyValues<this>) { if (changed.has('data')) this.pager.reset(this.data.items, this.data.continuations); }
   override render() {
     const buttons = 'musicNavigationButtonRenderer' in (this.data.items[0] ?? {});
     return html`${renderNode(this.data.header)}
-      <div class="grid ${buttons ? 'buttons' : this.data.itemSize?.endsWith('SMALL') ? 'small' : ''}" style="--col:${buttons ? 240 : 146}px">${renderList(this.data.items)}</div>`;
+      <div class="grid ${buttons ? 'buttons' : this.data.itemSize?.endsWith('SMALL') ? 'small' : ''}" style="--col:${buttons ? 240 : 146}px">${renderList(this.pager.items)}</div>${this.pager.end()}`;
   }
 }
 register('gridRenderer', 'ytm-grid', Grid);

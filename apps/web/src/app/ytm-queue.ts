@@ -67,6 +67,11 @@ class Queue extends LitElement {
     super();
     new StoreController(this, player);
   }
+  private end = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) player.loadMore(); }, { rootMargin: '400px' });
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.end.disconnect();
+  }
   static override styles = [shared, css`
     :host { display: block; }
     header { display: flex; align-items: center; gap: 12px; height: 38px; margin-bottom: 16px; }
@@ -89,6 +94,9 @@ class Queue extends LitElement {
     .slot.dragged { opacity: 0.4; }
   `];
   override updated(changed: PropertyValues<this>) {
+    this.end.disconnect();
+    const end = this.renderRoot.querySelector('.end');
+    if (this.active && end) this.end.observe(end);
     if (!this.active || (this.shown === player.current && !changed.has('active'))) return;
     this.shown = player.current;
     // There the queue scrolls together with the artwork, which should stay in view
@@ -123,7 +131,8 @@ class Queue extends LitElement {
       <div role="list" @drop=${this.drop} @dragend=${this.endDrag}>${repeat(queue, (item) => item, (item, i) => html`
         <div role="listitem" draggable="true" class="slot ${item === this.dragged ? 'dragged' : ''} ${this.gap === i ? 'above' : this.gap === queue.length && i === queue.length - 1 ? 'below' : ''}"
           @dragstart=${(e: DragEvent) => { this.dragged = item; e.dataTransfer!.effectAllowed = 'move'; e.dataTransfer!.setData('text/plain', plain(item.title)); }}
-          @dragover=${(e: DragEvent) => this.onDragOver(e, i)}>${renderNode({ playlistPanelVideoRenderer: item })}</div>`)}</div>`;
+          @dragover=${(e: DragEvent) => this.onDragOver(e, i)}>${renderNode({ playlistPanelVideoRenderer: item })}</div>`)}</div>
+      ${player.hasMore ? html`<div class="end" style="height:1px"></div>` : nothing}`;
   }
 }
 customElements.define('ytm-queue', Queue);

@@ -1,7 +1,9 @@
 import { Hono, type Context } from 'hono';
-import type { ApiEndpoint, BrowseResponse, LikeStatus, LikeTarget, PlaylistAction, Source } from '@sdui/innertube-types';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { isSource, type ApiEndpoint, type BrowseResponse, type LikeStatus, type LikeTarget, type PlaylistAction, type Source } from '@sdui/innertube-types';
 import { coverSvg } from './art.ts';
 import { fromFixtures } from './fixtures.ts';
+import { fromLive } from './live.ts';
 import { album, artist, playlist } from './pages/collections.ts';
 import { charts, explore, moodCategory, moodIndex, newReleases } from './pages/explore.ts';
 import { guide } from './pages/guide.ts';
@@ -88,10 +90,10 @@ const catalog: Record<ApiEndpoint, (body: Body, c: Context) => object | undefine
   'share/get_share_panel': (b, c) => sharePanel(str(b.serializedSharedEntity) ?? '', c.req.header('origin') ?? new URL(c.req.url).origin),
 };
 
-const defaultSource: Source = process.env.SOURCE === 'fixtures' ? 'fixtures' : 'catalog';
+const defaultSource: Source = isSource(process.env.SOURCE) ? process.env.SOURCE : 'catalog';
 const sourceOf = (c: Context): Source => {
   const header = c.req.header('x-source');
-  return header === 'catalog' || header === 'fixtures' ? header : defaultSource;
+  return isSource(header) ? header : defaultSource;
 };
 
 export const app = new Hono();
@@ -103,7 +105,12 @@ for (const endpoint of Object.keys(catalog) as ApiEndpoint[]) {
       return c.json({ error: { code: 400, message: 'Request body must be a JSON object.', status: 'INVALID_ARGUMENT' } }, 400);
     }
     const body = parsed as Body;
-    const fixtures = sourceOf(c) === 'fixtures';
+    const source = sourceOf(c);
+    if (source === 'live') {
+      const { status, json } = await fromLive(endpoint, body, c.req.header('user-agent') ?? '');
+      return c.json(json, status as ContentfulStatusCode);
+    }
+    const fixtures = source === 'fixtures';
     const response = fixtures ? fromFixtures(endpoint, body) : catalog[endpoint](body, c);
     if (!response) {
       return c.json({ error: { code: 404, message: fixtures ? 'That was not recorded. Fixtures only replay a few captured pages.' : 'Requested entity was not found.', status: 'NOT_FOUND' } }, 404);

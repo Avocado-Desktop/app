@@ -1,9 +1,10 @@
-import { beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { Parser } from 'youtubei.js';
 import { app } from '../src/app.ts';
 import { albums, artists, playlists, tracks } from '../src/catalog/seed.ts';
 import { resetLibrary } from '../src/library.ts';
 import { findFixture, type Fixture } from '../src/fixtures.ts';
+import { parseSession } from '../src/live.ts';
 import { decodeToken, encodeToken } from '../src/token.ts';
 
 async function post(endpoint: string, body: unknown, source = 'catalog') {
@@ -194,4 +195,32 @@ test('a playlist can be created, filled, renamed, played and deleted', async () 
   expect((await post('browse', { browseId: `VL${playlistId}` })).status).toBe(404);
   expect((await post('playlist/create', { title: '  ' })).status).toBe(404);
   expect((await post('browse/edit_playlist', { playlistId: playlists[0]!.id, actions: [] })).status).toBe(404);
+});
+
+const DEVICE = [...Array(13).fill(null), 'visitor', 'agent', 67, '1.20260102.03.00'];
+const BOOT = `)]}'\n\n${JSON.stringify([['yt.sw.adr', null, [[DEVICE]]]])}`;
+afterEach(() => { vi.unstubAllGlobals(); });
+
+test('live mode finds the client version in the site’s own data', () => {
+  expect(parseSession(BOOT)).toEqual({ version: '1.20260102.03.00', visitorData: 'visitor' });
+  expect(() => parseSession(`)]}'\n[["yt.sw.adr",null,[[[]]]]]`)).toThrow('changed shape');
+});
+
+test('live mode forwards reads as the web client and never sends cookies or writes', async () => {
+  const calls: [string, RequestInit][] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    calls.push([url, init]);
+    return url.endsWith('sw.js_data') ? new Response(BOOT) : Response.json({ contents: 'real' });
+  });
+  const res = await app.request('/youtubei/v1/browse', {
+    method: 'POST', headers: { 'x-source': 'live', cookie: 'SID=secret', 'user-agent': 'UA' }, body: JSON.stringify({ context: { client: { clientName: 'local' } }, browseId: 'VLX' }),
+  });
+  expect(await res.json()).toEqual({ contents: 'real' });
+  const [url, init] = calls.at(-1)!;
+  expect(url).toBe('https://music.youtube.com/youtubei/v1/browse?prettyPrint=false');
+  expect(JSON.parse(init.body as string)).toMatchObject({ browseId: 'VLX', context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20260102.03.00' } } });
+  expect(JSON.stringify(calls)).not.toContain('secret');
+  const sent = calls.length;
+  expect((await post('like/like', { target: { videoId: 'x' } }, 'live')).status).toBe(401);
+  expect(calls.length).toBe(sent);
 });

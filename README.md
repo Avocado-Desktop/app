@@ -31,7 +31,7 @@ up as a dashed box naming the missing key.
 
 ## Data sources
 
-The ⋮ menu in the top bar switches between two sources. It sends an `x-source` header (`SOURCE=fixtures` changes the server's default).
+The ⋮ menu in the top bar switches between three sources. It sends an `x-source` header (`SOURCE=fixtures` or `SOURCE=live` changes the server's default).
 
 - **Catalog**: an invented library in `apps/server/src/catalog/seed.ts`, with generated cover art and original
   lyrics. Likes, subscriptions and playlists are saved in `apps/server/data/library.json`; delete it to start over.
@@ -39,6 +39,9 @@ The ⋮ menu in the top bar switches between two sources. It sends an `x-source`
   An optional `apps/server/fixtures/account.json` in the same format adds signed-in pages, and wins where both have one.
   They are YouTube's content, so `apps/server/fixtures/*.json` is gitignored. Only the recorded pages exist;
   anything else answers with an error saying so, and anything that writes asks you to sign in. Images load from Google's servers.
+- **Live**: the server forwards each request to the real API at `music.youtube.com/youtubei/v1` as the web client
+  (`WEB_REMIX`, id 67), signed out and without cookies. The client version and visitor id are read from the site's
+  `sw.js_data`, so they follow its releases. Anything that writes is refused before it leaves the server.
 
 ## Limits
 

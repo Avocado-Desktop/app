@@ -112,7 +112,7 @@ class PlayerBar extends LitElement {
       class="icon-button ${className}" aria-label=${label} title=${label} ?disabled=${disabled} @click=${run}>${icon(glyph, size)}</button>`;
     const thumb = (wanted: 'LIKE' | 'DISLIKE', label: string) => html`<button type="button" class="icon-button" aria-label=${label} title=${label}
       aria-pressed=${status === wanted ? 'true' : 'false'} @click=${() => press(rating!, wanted)}>${icon(status === wanted ? `${wanted}_ON` : wanted)}</button>`;
-    const play = (size: number) => (player.loading ? html`<div class="icon-button play"><div class="spinner"></div></div>`
+    const play = (size: number) => (player.loading || player.buffering ? html`<div class="icon-button play"><div class="spinner"></div></div>`
       : button(playing ? 'PAUSE' : 'PLAY_ARROW', playing ? 'Pause' : 'Play', () => player.toggle(), { size, className: 'play' }));
     const next = () => button('SKIP_NEXT', 'Next', () => player.next(), { disabled: !player.hasNext });
 

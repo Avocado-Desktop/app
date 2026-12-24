@@ -43,9 +43,19 @@ The ⋮ menu in the top bar switches between three sources. It sends an `x-sourc
   (`WEB_REMIX`, id 67), signed out and without cookies. The client version and visitor id are read from the site's
   `sw.js_data`, so they follow its releases. Anything that writes is refused before it leaves the server.
 
+## Audio
+
+Pressing play posts `player`, which answers with an audio address under `streamingData.adaptiveFormats`, as YouTube's does.
+The page plays it with an `<audio>` element and turns loud songs down by `loudnessDb`.
+
+- **Catalog**: `apps/server/src/audio/synth.ts` composes each song from its id and the artist's moods. Nothing is stored:
+  any byte range of the WAV is rendered when asked for, which is what makes seeking work.
+- **Fixtures and Live**: `apps/server/src/youtube-audio.ts` finds and deciphers the stream with YouTube.js. Signed out and
+  without a proof-of-origin token, YouTube sends about the first minute of a song and refuses the rest, so that is what plays.
+
 ## Limits
 
-- Playback is a clock, with no audio, so volume only moves its slider.
+- Real songs stop after about a minute (see Audio).
 - No accounts, comments, downloads, podcasts or uploads.
 - Layout and behaviour follow YouTube Music's web app; name, logo, accent colour and heading font are Relay's own.
 

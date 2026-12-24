@@ -78,7 +78,7 @@ class Transport extends LitElement {
     return html`
       ${button('MUSIC_SHUFFLE', 'Shuffle', () => player.shuffle())}
       ${button('SKIP_PREVIOUS', 'Previous', () => player.previous(), '', 28)}
-      ${player.loading ? html`<div class="icon-button main"><div class="spinner"></div></div>`
+      ${player.loading || player.buffering ? html`<div class="icon-button main"><div class="spinner"></div></div>`
         : button(playing ? 'PAUSE' : 'PLAY_ARROW', playing ? 'Pause' : 'Play', () => player.toggle(), 'main', 30)}
       ${button('SKIP_NEXT', 'Next', () => player.next(), '', 28, !player.hasNext)}
       ${button(repeat === 'ONE' ? 'REPEAT_ONE' : 'REPEAT', REPEAT_LABELS[repeat], () => player.cycleRepeat(), repeat === 'NONE' ? '' : 'on')}`;

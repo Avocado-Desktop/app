@@ -371,6 +371,22 @@ export interface AddToPlaylistResponse extends Envelope { contents: { addToPlayl
 export interface ShareResponse extends Envelope {
   actions: { openPopupAction: { popup: { unifiedSharePanelRenderer: { contents: { thirdPartyNetworkSection: { copyLinkContainer: { copyLinkRenderer: { shortUrl: string } } } }[] } } } }[];
 }
+export interface AudioFormat {
+  itag: number; mimeType: string; bitrate: number;
+  /** Missing on real responses, which hold a `signatureCipher` only YouTube's player can use. */
+  url?: string;
+  contentLength?: string; approxDurationMs?: string; audioQuality?: string; audioSampleRate?: string; audioChannels?: number;
+  /** How far above the common target this is. Players turn louder songs down by it. */
+  loudnessDb?: number;
+  /** Not YouTube's: how much of the song the stream holds, when that is less than all of it. */
+  servedDurationMs?: string;
+}
+export interface PlayerResponse extends Envelope {
+  playabilityStatus: { status: 'OK' | 'UNPLAYABLE' | 'ERROR' | 'LOGIN_REQUIRED'; reason?: string };
+  streamingData?: { expiresInSeconds: string; adaptiveFormats: AudioFormat[] };
+  playerConfig?: { audioConfig?: { loudnessDb?: number } };
+  videoDetails?: { videoId: string; title?: string; lengthSeconds?: string; author?: string; thumbnail?: ThumbnailList };
+}
 export interface StatusResponse extends Envelope { status?: string }
 export interface ErrorResponse { error: { code: number; message: string; status: string } }
 
@@ -381,6 +397,7 @@ export interface ApiMap {
   browse: { request: { browseId?: string; params?: string; continuation?: string }; response: BrowseResponse };
   search: { request: { query?: string; params?: string; continuation?: string }; response: SearchResponse };
   next: { request: WatchEndpoint & { continuation?: string }; response: NextResponse };
+  player: { request: { videoId: string }; response: PlayerResponse };
   'music/get_search_suggestions': { request: { input: string }; response: SuggestionsResponse };
   'music/get_queue': { request: { videoIds?: string[]; playlistId?: string }; response: QueueResponse };
   'like/like': { request: { target: LikeTarget }; response: StatusResponse };

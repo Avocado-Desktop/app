@@ -5,6 +5,7 @@ import { albums, artists, playlists, tracks } from '../src/catalog/seed.ts';
 import { resetLibrary } from '../src/library.ts';
 import { findFixture, type Fixture } from '../src/fixtures.ts';
 import { parseSession } from '../src/live.ts';
+import { readOpening } from '../src/youtube-audio.ts';
 import { decodeToken, encodeToken } from '../src/token.ts';
 
 async function post(endpoint: string, body: unknown, source = 'catalog') {
@@ -223,4 +224,37 @@ test('live mode forwards reads as the web client and never sends cookies or writ
   const sent = calls.length;
   expect((await post('like/like', { target: { videoId: 'x' } }, 'live')).status).toBe(401);
   expect(calls.length).toBe(sent);
+});
+
+test('a catalog song has audio, and any part of it matches the whole', async () => {
+  const track = tracks[0]!;
+  const { json } = await post('player', { videoId: track.videoId });
+  const format = json.streamingData.adaptiveFormats[0];
+  const size = Number(format.contentLength);
+  const get = (range: string) => app.request(format.url, { headers: { range } });
+  const bytes = async (range: string) => Buffer.from(await (await get(range)).arrayBuffer());
+
+  const start = await bytes('bytes=0-1999999');
+  expect(start.toString('latin1', 0, 4) + start.toString('latin1', 8, 12)).toBe('RIFFWAVE');
+  expect(start.readUInt32LE(40)).toBe(size - 44);
+  expect(start.subarray(44).some((b) => b !== 0)).toBe(true);
+  // Odd offsets, across several bars
+  expect((await bytes('bytes=700001-1500002')).equals(start.subarray(700001, 1500003))).toBe(true);
+  const tail = await get('bytes=-10');
+  expect([tail.status, tail.headers.get('content-range')]).toEqual([206, `bytes ${size - 10}-${size - 1}/${size}`]);
+  expect((await get(`bytes=${size}-`)).status).toBe(416);
+});
+
+test('a real song is read in order up to where YouTube refuses', async () => {
+  const asked: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    const [from, to] = new URL(url).searchParams.get('range')!.split('-').map(Number) as [number, number];
+    asked.push(`${from}-${to}`);
+    return from >= 524288 ? new Response(null, { status: 403 }) : new Response(new Uint8Array(to - from + 1));
+  });
+  expect((await readOpening('https://media.test/a?x=1', 1_000_000)).length).toBe(524288);
+  expect(asked).toEqual(['0-262143', '262144-524287', '524288-786431']);
+  asked.length = 0;
+  expect((await readOpening('https://media.test/a?x=1', 300_000)).length).toBe(300_000);
+  expect(asked).toEqual(['0-262143', '262144-299999']);
 });

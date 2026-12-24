@@ -1,4 +1,4 @@
-import type { Endpoint, NextResponse, Node, PlaylistPanel, RendererMap, RendererNode, WatchEndpoint } from '@sdui/innertube-types';
+import type { AudioFormat, Endpoint, NextResponse, Node, PlaylistPanel, RendererMap, RendererNode, WatchEndpoint } from '@sdui/innertube-types';
 import { post } from './api.ts';
 import { router, watchHref } from './router.ts';
 import { plain } from './text.ts';
@@ -8,7 +8,6 @@ export type QueueItem = RendererMap['playlistPanelVideoRenderer'];
 export type Repeat = 'NONE' | 'ALL' | 'ONE';
 type Tab = RendererMap['tabRenderer'];
 
-const TICK_MS = 250;
 const toSeconds = (length: string) => length.split(':').reduce((total, part) => total * 60 + (Number(part) || 0), 0);
 const stored = <T>(key: string, fallback: T): T => {
   try {
@@ -33,7 +32,7 @@ const nextPage = (panel: PlaylistPanel | undefined) => {
 const message = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);
 
 /**
- * The queue comes from the server's `next` response. Playback itself is a clock: there is no audio.
+ * The queue comes from the server's `next` response, the address of each song's audio from `player`.
  * Fires `change` for state and `tick` for mere progress, so rows needn't re-render four times a second.
  */
 class PlayerStore extends EventTarget {
@@ -41,6 +40,8 @@ class PlayerStore extends EventTarget {
   index = -1;
   playing = false;
   loading = false;
+  /** Wants to play but is waiting for sound. */
+  buffering = false;
   position = 0;
   playlistId: string | undefined;
   header: RendererMap['musicQueueHeaderRenderer'] | undefined;
@@ -58,12 +59,46 @@ class PlayerStore extends EventTarget {
   #continuation: string | undefined;
   #automix: Endpoint | undefined;
   #extending = false;
-  #timer: ReturnType<typeof setInterval> | undefined;
-  #last = 0;
+  #audio = new Audio();
+  /** The song `#audio` holds, and what is known about its stream. */
+  #loaded: QueueItem | undefined;
+  #format: AudioFormat | undefined;
+  #opening = 0;
+  /** Songs in a row that wouldn't play, so a queue of them doesn't race to its end. */
+  #failures = 0;
   #request = 0;
 
+  constructor() {
+    super();
+    const on = (type: keyof HTMLMediaElementEventMap, run: () => void) =>
+      // The element still reports on the last song while the next one is being fetched
+      this.#audio.addEventListener(type, () => { if (this.#loaded) run(); });
+    on('timeupdate', () => {
+      this.position = this.#audio.currentTime;
+      this.dispatchEvent(new Event('tick'));
+    });
+    on('playing', () => {
+      this.#failures = 0;
+      this.playing = true;
+      this.#setBuffering(false);
+    });
+    on('waiting', () => this.#setBuffering(true));
+    // Also paused from outside: media keys, or headphones being unplugged
+    on('pause', () => {
+      if (!this.#audio.paused || this.#audio.ended || !this.playing) return;
+      this.playing = false;
+      this.#setBuffering(false);
+    });
+    on('ended', () => this.#ended());
+    on('error', () => this.#failed('This song could not be played.'));
+    this.#applyVolume();
+    this.#bindMediaKeys();
+  }
+
   get current(): QueueItem | undefined { return this.queue[this.index]; }
-  get duration(): number { return toSeconds(plain(this.current?.lengthText)); }
+  get duration(): number { return Number(this.#format?.approxDurationMs ?? 0) / 1000 || toSeconds(plain(this.current?.lengthText)); }
+  /** Seconds of the song there is audio for. */
+  get #served() { return Number(this.#format?.servedDurationMs ?? Infinity) / 1000; }
   get hasAutomix() { return !!this.#automix; }
 
   /** Replaces the queue and opens the player page, as every play action in YouTube Music does. */
@@ -168,6 +203,7 @@ class PlayerStore extends EventTarget {
     if (!wasCurrent) return this.#changed();
     if (this.queue.length) return this.#start(Math.min(at, this.queue.length - 1), this.playing);
     this.index = -1;
+    this.#unload();
     this.#setPlaying(false);
     router.closeWatch();
   }
@@ -209,6 +245,7 @@ class PlayerStore extends EventTarget {
     this.muted = muted;
     localStorage.setItem('volume', String(this.volume));
     localStorage.setItem('muted', String(muted));
+    this.#applyVolume();
     this.#changed();
   }
 
@@ -226,13 +263,16 @@ class PlayerStore extends EventTarget {
   previous() { this.position > 3 || this.index <= 0 ? this.seek(0) : this.#start(this.index - 1, true); }
   seek(seconds: number) {
     if (!this.current) return;
-    this.position = Math.min(Math.max(0, seconds), this.duration);
+    const to = Math.min(Math.max(0, seconds), this.duration);
+    if (to >= this.#served) return this.#explainCut();
+    this.position = to;
+    if (this.#loaded) this.#audio.currentTime = to;
     this.#changed();
   }
 
   #start(index: number, play: boolean) {
     this.index = index;
-    this.position = 0;
+    this.#unload();
     this.#setPlaying(play);
     if (router.watching && this.current) router.navigate(watchHref(this.current.videoId, this.playlistId), { replace: true });
     void this.#extend();
@@ -263,25 +303,98 @@ class PlayerStore extends EventTarget {
       this.#extending = false;
     }
   }
+  #unload() {
+    this.#opening++;
+    this.#loaded = undefined;
+    this.#format = undefined;
+    this.position = 0;
+    this.#audio.pause();
+    this.#audio.removeAttribute('src');
+    this.#audio.load();
+  }
   #setPlaying(playing: boolean) {
-    clearInterval(this.#timer);
     this.playing = playing;
-    if (playing) {
-      this.#last = performance.now();
-      this.#timer = setInterval(() => this.#tick(), TICK_MS);
-    }
+    this.buffering = playing && !this.#loaded;
+    if (!playing) this.#audio.pause();
+    else if (this.#loaded) this.#play();
+    else void this.#open();
     this.#changed();
   }
-  #tick() {
-    // Measured, not counted: background tabs throttle intervals
-    const now = performance.now();
-    this.position += (now - this.#last) / 1000;
-    this.#last = now;
-    if (this.position < this.duration) return void this.dispatchEvent(new Event('tick'));
-    if (this.repeat === 'ONE') return this.seek(0);
+  #play() {
+    this.#audio.play().catch((error: unknown) => {
+      if (!(error instanceof DOMException) || error.name !== 'NotAllowedError') return; // an `error` event covers the rest
+      this.#setPlaying(false);
+      toast('Your browser blocked the sound. Press play to start.');
+    });
+  }
+  /** Asks the server where the current song's audio is, and starts it unless paused meanwhile. */
+  async #open(): Promise<void> {
+    const opening = ++this.#opening;
+    const item = this.current!;
+    try {
+      const { playabilityStatus, streamingData } = await post('player', { videoId: item.videoId });
+      if (opening !== this.#opening) return;
+      const format = streamingData?.adaptiveFormats.find((f) => f.url && f.mimeType.startsWith('audio/'));
+      if (playabilityStatus.status !== 'OK' || !format) throw new Error(playabilityStatus.reason ?? 'This song is not available.');
+      this.#format = format;
+      this.#audio.src = format.url!;
+      if (this.position >= this.#served) this.position = 0;
+      this.#audio.currentTime = this.position;
+      this.#loaded = item;
+      this.#applyVolume();
+      this.#describe(item);
+      if (this.playing) this.#play();
+      this.#changed();
+    } catch (error) {
+      if (opening === this.#opening) this.#failed(message(error, 'This song could not be played.'));
+    }
+  }
+  #setBuffering(buffering: boolean) {
+    this.buffering = buffering;
+    this.#changed();
+  }
+  #explainCut() {
+    toast(`YouTube only sends the first ${Math.floor(this.#served)} seconds of this song.`);
+  }
+  #ended() {
+    if (this.repeat === 'ONE') {
+      this.seek(0);
+      return this.#play();
+    }
+    if (this.#served < Infinity) this.#explainCut();
     if (this.hasNext) return this.next();
-    this.position = this.duration;
     this.#setPlaying(false);
+  }
+  /** Skips a song that won't play, but gives up after a few. */
+  #failed(reason: string) {
+    const wanted = this.playing;
+    toast(reason);
+    this.#unload();
+    if (wanted && ++this.#failures < 3 && this.index < this.queue.length - 1) return this.next();
+    this.#failures = 0;
+    this.#setPlaying(false);
+  }
+  /** Turns loud songs down to the common level. Quiet ones stay, as on YouTube: there is no headroom to raise them. */
+  #applyVolume() {
+    const gain = 10 ** (-Math.max(0, this.#format?.loudnessDb ?? 0) / 20);
+    this.#audio.volume = (this.volume / 100) * gain;
+    this.#audio.muted = this.muted;
+  }
+  #describe(item: QueueItem) {
+    if (!('mediaSession' in navigator)) return;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: plain(item.title), artist: plain(item.shortBylineText),
+      artwork: item.thumbnail.thumbnails.map((t) => ({ src: new URL(t.url, location.href).href, sizes: `${t.width}x${t.height}` })),
+    });
+  }
+  #bindMediaKeys() {
+    if (!('mediaSession' in navigator)) return;
+    const { mediaSession } = navigator;
+    mediaSession.setActionHandler('play', () => { if (this.current) this.#setPlaying(true); });
+    mediaSession.setActionHandler('pause', () => this.#setPlaying(false));
+    mediaSession.setActionHandler('previoustrack', () => this.previous());
+    mediaSession.setActionHandler('nexttrack', () => this.next());
+    mediaSession.setActionHandler('seekto', ({ seekTime }) => { if (seekTime !== undefined) this.seek(seekTime); });
   }
   #changed() { this.dispatchEvent(new Event('change')); }
 }

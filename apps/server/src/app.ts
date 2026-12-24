@@ -12,9 +12,13 @@ import { createPlaylist, deletePlaylist, editPlaylist, rate, subscribe } from '.
 import { addToPlaylistOptions, sharePanel } from './pages/actions.ts';
 import { LANDING, library } from './pages/library.ts';
 import { getQueue, next, radioContinuation, type RadioToken } from './pages/next.ts';
+import { serveBytes, streamAudio } from './audio/stream.ts';
+import { trackById } from './catalog/seed.ts';
+import { player } from './pages/player.ts';
 import { lyrics, relatedPage } from './pages/watch.ts';
 import { search, suggestions } from './pages/search.ts';
 import { decodeToken } from './token.ts';
+import { openingOf } from './youtube-audio.ts';
 
 type Body = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
@@ -73,6 +77,7 @@ const catalog: Record<ApiEndpoint, (body: Body, c: Context) => object | undefine
   browse,
   search: (b) => search(str(b.query) ?? '', str(b.params)),
   next: (b) => (str(b.continuation) ? continueRadio(str(b.continuation)!) : next({ videoId: str(b.videoId), playlistId: str(b.playlistId), params: str(b.params) })),
+  player: (b) => player(str(b.videoId) ?? ''),
   'music/get_search_suggestions': (b) => suggestions(str(b.input) ?? ''),
   'music/get_queue': (b) => getQueue(strs(b.videoIds), str(b.playlistId)),
   'like/like': rateAs('LIKE'),
@@ -96,6 +101,8 @@ const sourceOf = (c: Context): Source => {
   return isSource(header) ? header : defaultSource;
 };
 
+const VIDEO_ID = /^[\w-]{11}$/;
+
 export const app = new Hono();
 
 for (const endpoint of Object.keys(catalog) as ApiEndpoint[]) {
@@ -106,6 +113,17 @@ for (const endpoint of Object.keys(catalog) as ApiEndpoint[]) {
     }
     const body = parsed as Body;
     const source = sourceOf(c);
+    if (endpoint === 'player' && source !== 'catalog') {
+      const videoId = str(body.videoId) ?? '';
+      if (!VIDEO_ID.test(videoId)) return c.json({ error: { code: 400, message: 'Not a video id.', status: 'INVALID_ARGUMENT' } }, 400);
+      try {
+        const song = await openingOf(videoId);
+        return c.json('bytes' in song ? song.response : song);
+      } catch (error) {
+        console.error('YouTube audio:', error);
+        return c.json({ error: { code: 502, message: 'YouTube could not be reached for this song.', status: 'UNAVAILABLE' } }, 502);
+      }
+    }
     if (source === 'live') {
       const { status, json } = await fromLive(endpoint, body, c.req.header('user-agent') ?? '');
       return c.json(json, status as ContentfulStatusCode);
@@ -119,5 +137,14 @@ for (const endpoint of Object.keys(catalog) as ApiEndpoint[]) {
   });
 }
 
+app.get('/videoplayback', async (c) => {
+  const id = c.req.query('id') ?? '';
+  if (c.req.query('source') === 'youtube') {
+    const song = VIDEO_ID.test(id) ? await openingOf(id).catch(() => undefined) : undefined;
+    return song && 'bytes' in song ? serveBytes(song.bytes, song.mimeType, c.req.header('range')) : c.body(null, 404);
+  }
+  const track = trackById.get(id);
+  return track ? streamAudio(track, c.req.header('range')) : c.body(null, 404);
+});
 app.get('/img/:file{.+\\.svg}', (c) =>
   c.body(coverSvg(c.req.param('file').slice(0, -4)), 200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' }));

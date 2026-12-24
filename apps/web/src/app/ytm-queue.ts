@@ -85,7 +85,7 @@ class Queue extends LitElement {
     .autoplay small { display: block; margin-top: 6px; font-size: 12px; font-weight: 400; }
     .autoplay input { appearance: none; position: relative; width: 36px; height: 14px; margin: 0 4px 0 0; border-radius: 7px; background: var(--fill-strong); cursor: pointer; }
     .autoplay input::after { content: ''; position: absolute; top: -3px; left: 0; width: 20px; height: 20px; border-radius: 50%; background: #bbb; transition: left 0.15s; }
-    .autoplay input:checked { background: rgb(255 178 122 / 0.4); }
+    .autoplay input:checked { background: color-mix(in srgb, var(--accent) 40%, transparent); }
     .autoplay input:checked::after { left: 16px; background: var(--accent); }
     .slot { position: relative; }
     .slot.above::before, .slot.below::after { content: ''; position: absolute; z-index: 1; left: 0; right: 0; height: 2px; background: var(--accent); }

@@ -135,7 +135,7 @@ register('toggleButtonRenderer', 'ytm-toggle-button', ToggleButton);
 class SubscribeButton extends Renderer<'subscribeButtonRenderer'> {
   static override styles = [shared, css`
     button { border: 1px solid var(--accent); color: var(--accent); background: none; }
-    button:hover { background: rgb(255 178 122 / 0.15); }
+    button:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); }
     button[aria-pressed='true'] { border-color: var(--fill-strong); color: var(--muted); }
   `];
   override render() {

@@ -1,0 +1,80 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+avocado-catalog = { path = "crates/catalog" }
+avocado-daemon = { path = "crates/daemon", default-features = false }
+avocado-innertube = { path = "crates/innertube", default-features = false }
+avocado-ui = { path = "crates/ui" }
+
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+# 0.21 and later need icu ~2.x, which can't be resolved next to the icu ^2.4 of gpui-kit 1.1. 0.20 uses icu 1.x.
+boa_engine = "0.20"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+directories = "6"
+flate2 = "1"
+fs4 = "1"
+futures = "0.3"
+gpui-kit = "1.1"
+ksni = "0.4"
+moka = { version = "0.12", features = ["future"] }
+oxc_allocator = "0.164"
+oxc_ast = "0.164"
+oxc_ast_visit = "0.164"
+oxc_parser = "0.164"
+oxc_semantic = "0.164"
+oxc_span = "0.164"
+oxc_syntax = "0.164"
+rand = "0.9"
+reqwest = { version = "0.13", features = ["json", "stream"] }
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+symphonia = { version = "0.6", default-features = false, features = ["mkv", "wav", "pcm", "isomp4", "aac", "opt-simd"] }
+symphonia-adapter-libopus = "0.3"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.30"
+tower-http = { version = "0.7", features = ["trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+wiremock = "0.6"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+
+# Dependencies are slow without optimization: layout and text, JavaScript, audio decoding
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# Song synthesis, and parsing whole pages
+[profile.dev.package.avocado-catalog]
+opt-level = 2
+
+[profile.dev.package.avocado-innertube]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

@@ -5,3 +5,6 @@ dist
 apps/server/fixtures/*.json
 # The listener's likes and playlists
 apps/server/data
+
+# Rust
+/target

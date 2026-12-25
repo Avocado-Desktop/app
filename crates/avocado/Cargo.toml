@@ -1,0 +1,22 @@
+[package]
+name = "avocado"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+driver = ["avocado-ui/driver"]
+
+[dependencies]
+anyhow.workspace = true
+avocado-daemon = { workspace = true, features = ["server"] }
+avocado-ui.workspace = true
+clap.workspace = true
+directories.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

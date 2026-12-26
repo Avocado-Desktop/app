@@ -10,7 +10,7 @@ use gpui_kit::{
 use super::{
     guide::Guide,
     page::{Page, Setting, fetch, waiting},
-    parts::{Pill, pill},
+    parts::{Pill, text_pill},
     player_bar::PlayerBar,
     player_page::PlayerPage,
     top_bar::TopBar,
@@ -216,7 +216,7 @@ impl Shell {
                 .pl(u(metrics.guide + metrics.gutter))
                 .child(div().display(34.).child("That page didn’t load"))
                 .child(div().text_color(cx.theme().muted_foreground).child(reason.clone()))
-                .child(pill("retry", Pill::Filled, cx).child("Try again").on_click(cx.listener(|this, _, _, cx| this.load(false, cx))))
+                .child(text_pill("retry", Pill::Filled, "Try again", cx).on_click(cx.listener(|this, _, _, cx| this.load(false, cx))))
                 .into_any_element();
         }
         let Some((visit, page)) = self.shown.and_then(|visit| Some((visit, self.page(visit)?))) else {
@@ -249,7 +249,7 @@ impl Render for Shell {
             .line_height(relative(1.18));
         if self.lost {
             let text = "The background process stopped. Reopen Avocado to continue.";
-            let quit = pill("quit", Pill::Solid, cx).child("Close").on_click(|_, window, _| window.remove_window());
+            let quit = text_pill("quit", Pill::Solid, "Close", cx).on_click(|_, window, _| window.remove_window());
             return shell.flex().flex_col().items_center().justify_center().gap_4().child(text).child(quit);
         }
         let watching = stores(cx).router.read(cx).watching();

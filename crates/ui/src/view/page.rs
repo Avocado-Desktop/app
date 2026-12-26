@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::{
     items::{RowLook, card, navigation_button, row},
     nodes::{Env, button, more_pill, node},
-    parts::{Pill, Round, disabled, nothing_here, pill, round, spinner},
+    parts::{Pill, Round, disabled, nothing_here, round, spinner, text_pill},
     text::rich,
 };
 use crate::{
@@ -581,7 +581,7 @@ impl Page {
             }
             Body::Button(text, endpoint) => more_pill("more", text, endpoint, cx),
             Body::More(more) if more.state == Loading::Failed => {
-                let retry = pill("retry", Pill::Filled, cx).child("Couldn’t load more. Try again");
+                let retry = text_pill("retry", Pill::Filled, "Couldn’t load more. Try again", cx);
                 let retry = retry.on_click(cx.listener(move |this, _, _, cx| this.load_more(id, cx)));
                 div().flex().pt_6().child(retry).into_any_element()
             }
@@ -620,13 +620,9 @@ impl Page {
             })
             .collect();
 
-        let large = if self.setting == Setting::Panel || !self.side.is_empty() || matches!(self.setting, Setting::Window { search: true }) {
-            24.
-        } else if frame.metrics.narrow() {
-            24.
-        } else {
-            34.
-        };
+        let cramped = !self.side.is_empty() || frame.metrics.narrow();
+        let small = cramped || matches!(self.setting, Setting::Panel | Setting::Window { search: true });
+        let large = if small { 24. } else { 34. };
         let header = data.header.as_deref();
         let strapline = header.and_then(|h| h.strapline.as_ref()).map(|text| rich("strapline", [text]));
         let title = header.map(|h| rich("title", [&h.title]));

@@ -12,7 +12,7 @@ use gpui_kit::{
 use super::{
     menu::{MenuOf, with_context_menu},
     page::{Page, Setting, absent, fetch, waiting},
-    parts::{Corners, Pill, Round, nothing_here, picture, pill, round},
+    parts::{Corners, Pill, Round, nothing_here, picture, round, text_pill},
     queue::Queue,
 };
 use crate::{
@@ -147,7 +147,7 @@ impl PlayerPage {
             Some(Panel::Shown(page)) if !page.read(cx).is_empty() => page.clone().into_any_element(),
             Some(Panel::Loading) => waiting(cx),
             Some(Panel::Failed) => {
-                let retry = pill("retry", Pill::Filled, cx).child("Try again").on_click(cx.listener(|this, _, _, cx| {
+                let retry = text_pill("retry", Pill::Filled, "Try again", cx).on_click(cx.listener(|this, _, _, cx| {
                     this.panels.remove(&this.selected);
                     this.load(cx);
                     cx.notify();

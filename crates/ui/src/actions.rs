@@ -184,7 +184,7 @@ pub fn dispatch(endpoint: &Endpoint, item: Option<ItemId>, window: &mut Window, 
         }
         Endpoint::Modal(modal) => {
             if let Some(prompt) = &modal.modal.modal_with_title_and_button_renderer {
-                dialogs::open(Dialog::Prompt(prompt.clone()), window, cx);
+                dialogs::open(Dialog::Prompt(Box::new(prompt.clone())), window, cx);
             }
         }
         Endpoint::Watch(watch) | Endpoint::WatchPlaylist(watch) => send(Command::Load(watch.clone()), cx),

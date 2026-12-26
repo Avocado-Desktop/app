@@ -7,8 +7,7 @@ use avocado_innertube::{
     ToggleButtonRenderer,
 };
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, Window,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
     component::{ActiveTheme, button::Button, menu::DropdownMenu},
     div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder,
@@ -19,7 +18,7 @@ use super::{
     dialogs::{self, Dialog},
     items::{RowLook, navigation_button, row},
     menu::{MenuOf, menu_button, menu_item},
-    parts::{Corners, Pill, PlayLook, Round, colored, later, picture, pill, play_button, round_with, thumbnail},
+    parts::{Corners, Pill, PlayLook, Round, colored, later, picture, pill, play_button, round_with, text_pill, thumbnail},
     text::{rich, set},
 };
 use crate::{
@@ -335,7 +334,7 @@ fn build_description(id: Id, data: &MusicDescriptionShelfRenderer, window: &mut 
                 .child(body),
         )
         .when(long, |this| {
-            let toggle = pill(("toggle", id.1), Pill::Text, cx).px_0().h_8().child(if folded { "More" } else { "Less" });
+            let toggle = text_pill(("toggle", id.1), Pill::Text, if folded { "More" } else { "Less" }, cx).px_0().h_8();
             let toggle = toggle.aria_expanded(!folded).on_click(move |_, _, cx| set(&open, folded, cx));
             this.child(div().flex().mt_1().child(toggle))
         })
@@ -478,7 +477,7 @@ fn immersive_header(id: Id, data: &MusicImmersiveHeaderRenderer, env: Env, windo
     let about = data.description.as_ref().filter(|text| !text.is_empty());
     let more = about.map(|body| {
         let (title, body) = (data.title.plain(), body.clone());
-        let more = pill("more", Pill::Text, cx).px_0().h_8().child("More");
+        let more = text_pill("more", Pill::Text, "More", cx).px_0().h_8();
         more.on_click(move |_, window, cx| dialogs::open(Dialog::Text { title: title.clone(), body: body.clone() }, window, cx))
     });
     let about = about.map(|text| rich("about", [text]));
@@ -537,6 +536,6 @@ fn immersive_header(id: Id, data: &MusicImmersiveHeaderRenderer, env: Env, windo
 /// A button under a list that opens the rest.
 pub fn more_pill(id: impl Into<ElementId>, text: &Text, endpoint: &Endpoint, cx: &App) -> AnyElement {
     let endpoint = endpoint.clone();
-    let button = pill(id, Pill::Filled, cx).child(SharedString::from(text.plain()));
+    let button = text_pill(id, Pill::Filled, text.plain(), cx);
     div().flex().child(button.on_click(move |_, window, cx| dispatch(&endpoint, None, window, cx))).into_any_element()
 }

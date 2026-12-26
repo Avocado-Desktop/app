@@ -4,6 +4,8 @@ mod assets;
 mod blur;
 mod net;
 mod state;
+#[cfg(test)]
+mod tests;
 mod theme;
 mod view;
 

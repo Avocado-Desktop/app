@@ -1,0 +1,200 @@
+//! The real window against the real background process, which is silent and has a home of its own.
+use std::{
+    fs, thread,
+    time::{Duration, Instant},
+};
+
+use avocado_daemon::{
+    Options,
+    client::Client,
+    instance::{Address, Paths},
+    serve,
+};
+use avocado_innertube::LikeStatus;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Bounds, MouseButton, TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
+    test::{TestEventExt, TestQueryExt, TestWindowExt},
+};
+use tempfile::TempDir;
+use tokio::runtime::Runtime;
+
+use crate::{
+    install,
+    net::Api,
+    state::{Place, stores},
+    view::Shell,
+};
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+struct Session<'a> {
+    cx: &'a mut TestAppContext,
+    window: AnyWindowHandle,
+    // Dropped in this order: the process ends before its home goes
+    _runtime: Runtime,
+    _home: TempDir,
+}
+impl<'a> Session<'a> {
+    async fn start(cx: &'a mut TestAppContext) -> Self {
+        cx.background_executor.allow_parking();
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::inside(home.path());
+        fs::create_dir_all(&paths.config).unwrap();
+        fs::write(paths.config.join("settings.json"), r#"{ "muted": true }"#).unwrap();
+        let runtime = Runtime::new().unwrap();
+        runtime.spawn({
+            let paths = paths.clone();
+            async move { serve(&paths, Options { headless: true, ..Options::default() }).await }
+        });
+        let started = Instant::now();
+        let address = loop {
+            if let Some(address) = Address::read(&paths) {
+                break address;
+            }
+            assert!(started.elapsed() < PATIENCE, "the background process did not start");
+            thread::sleep(Duration::from_millis(10));
+        };
+        let api = Api::new(Client::new(&address).unwrap(), runtime.handle().clone()).unwrap();
+        let prefs = paths.config.join("window.json");
+        let opening = cx.update(|cx| {
+            install(api, prefs, cx);
+            cx.set_reduce_motion(true);
+            let bounds = Bounds::new(Default::default(), size(px(1440.), px(900.)));
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(window, cx)))
+        });
+        let (window, _) = opening.await.unwrap();
+        let mut session = Self { cx, window, _runtime: runtime, _home: home };
+        session.until("the home page", |window, _| shows(window, "Play Kettle"));
+        session
+    }
+
+    fn on_window<T>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> T) -> T {
+        let result = self.cx.update_window(self.window, |_, window, cx| act(window, cx)).unwrap();
+        self.cx.run_until_parked();
+        result
+    }
+    /// Answers come from other threads, in real time.
+    #[track_caller]
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Window, &mut App) -> bool) {
+        let started = Instant::now();
+        loop {
+            self.cx.run_until_parked();
+            let done = self.on_window(|window, cx| {
+                window.render_frame(cx);
+                done(window, cx)
+            });
+            if done {
+                return;
+            }
+            if started.elapsed() > PATIENCE {
+                let labels = self.on_window(|window, _| {
+                    let elements = window.elements().into_iter().filter(|element| element.visible());
+                    elements.filter_map(|element| element.label().map(str::to_owned)).collect::<Vec<_>>()
+                });
+                panic!("waited in vain for {what}; there are {labels:?}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[track_caller]
+    fn click(&mut self, label: &str) {
+        self.until(label, |window, _| shows(window, label));
+        self.on_window(|window, cx| {
+            let at = window.find_all_by_label(label)[0].bounds().center();
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        });
+    }
+    fn press(&mut self, key: &str) {
+        self.on_window(|window, cx| window.press(key, cx));
+    }
+    fn write(&mut self, text: &str) {
+        self.on_window(|window, cx| window.input(text, cx));
+    }
+    fn queue(&mut self) -> Vec<String> {
+        self.on_window(|_, cx| queue(cx))
+    }
+}
+fn shows(window: &mut Window, label: &str) -> bool {
+    window.find_all_by_label(label).first().is_some_and(|found| found.visible())
+}
+fn queue(cx: &App) -> Vec<String> {
+    stores(cx).player.read(cx).queue().iter().map(|item| item.song.title.plain()).collect()
+}
+
+#[gpui_kit::test]
+async fn plays_a_song(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    session.click("Play Kettle");
+    session.until("sound", |_, cx| {
+        let player = stores(cx).player.read(cx);
+        player.is_playing() && player.current().is_some_and(|item| item.song.title.plain() == "Kettle")
+    });
+    // Its own station follows
+    assert!(session.queue().len() > 1);
+    session.click("Pause");
+    session.until("silence", |_, cx| !stores(cx).player.read(cx).is_playing());
+}
+
+#[gpui_kit::test]
+async fn searches(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    session.press("/");
+    session.write("kettle");
+    session.press("enter");
+    session.until("results", |window, cx| stores(cx).router.read(cx).place().is_search() && shows(window, "Songs"));
+    // Letters are shortcuts again, not text
+    session.press("g");
+    session.press("h");
+    session.until("the home page", |window, cx| stores(cx).router.read(cx).place().is_home() && shows(window, "Play Kettle"));
+}
+
+#[gpui_kit::test]
+async fn reorders_the_queue(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    session.click("Play Kettle");
+    session.until("a queue", |_, cx| queue(cx).len() > 5);
+    let mut expected = session.queue();
+    let (moved, target) = (expected[1].clone(), expected[3].clone());
+    session.until("the queue's rows", |window, _| shows(window, &moved) && shows(window, &target));
+    session.on_window(|window, cx| {
+        let (from, to) = (window.find_all_by_label(&moved)[0].bounds(), window.find_all_by_label(&target)[0].bounds());
+        window.drag(from.center(), point(to.center().x, to.bottom() - px(8.)), cx);
+    });
+    let song = expected.remove(1);
+    expected.insert(3, song);
+    session.until("the new order", |_, cx| queue(cx) == expected);
+}
+
+#[gpui_kit::test]
+async fn likes_the_current_song(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    session.click("Play Kettle");
+    session.until("a song", |_, cx| stores(cx).player.read(cx).current().is_some());
+    session.press("+");
+    session.until("the like", |_, cx| {
+        let stores = stores(cx);
+        let song = stores.player.read(cx).current().map(|item| item.song.video_id.clone());
+        stores.library.read(cx).rating(song.as_deref()) == Some(LikeStatus::Like)
+    });
+    // The background process has kept it
+    session.on_window(|_, cx| stores(cx).router.clone().update(cx, |router, cx| router.go(Place::playlist("LM"), cx)));
+    session.until("Liked Music", |window, _| !shows(window, "Focus") && shows(window, "Kettle, Mira Okonedo, Warm Side of the Glass"));
+}
+
+#[gpui_kit::test]
+async fn creates_a_playlist(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    session.click("New playlist");
+    session.until("the dialog", |window, _| shows(window, "Create"));
+    // Nothing to call it yet
+    session.press("enter");
+    assert!(session.on_window(|window, _| shows(window, "Create")));
+    session.write("Night bus");
+    session.press("enter");
+    session.until("its page", |window, cx| {
+        stores(cx).router.read(cx).place().playlist_id().is_some() && shows(window, "Night bus") && shows(window, "Edit")
+    });
+}

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::{
     nodes::button,
     page::waiting,
-    parts::{Corners, Pill, disabled, picture, pill},
+    parts::{Corners, Pill, disabled, picture, pill, text_pill},
     text::rich,
 };
 use crate::{
@@ -32,7 +32,7 @@ use crate::{
 
 pub enum Dialog {
     /// Something the listener has to do elsewhere first, such as signing in.
-    Prompt(Prompt),
+    Prompt(Box<Prompt>),
     Text {
         title: String,
         body: Text,
@@ -132,7 +132,10 @@ impl Content {
             }
             Dialog::Edit { .. } => {
                 let (title, description) = details(&serde_json::from_value(answer)?);
-                self.title.update(cx, |input, cx| input.set_value(title, window, cx));
+                self.title.update(cx, |input, cx| {
+                    input.set_value(title, window, cx);
+                    input.focus(window, cx);
+                });
                 self.description.update(cx, |input, cx| input.set_value(description, window, cx));
             }
             _ => {}
@@ -221,10 +224,7 @@ impl Content {
             .into_any_element()
     }
     fn confirming(&self, name: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        pill("confirm", Pill::Solid, cx)
-            .child(name)
-            .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)))
-            .into_any_element()
+        text_pill("confirm", Pill::Solid, name, cx).on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))).into_any_element()
     }
     fn options(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -262,7 +262,7 @@ fn actions() -> Div {
     div().flex().justify_end().gap_2().mt_6()
 }
 fn close(name: &'static str, cx: &App) -> AnyElement {
-    pill("close", Pill::Text, cx).child(name).on_click(|_, window, cx| window.close_dialog(cx)).into_any_element()
+    text_pill("close", Pill::Text, name, cx).on_click(|_, window, cx| window.close_dialog(cx)).into_any_element()
 }
 
 impl Render for Content {
@@ -278,7 +278,8 @@ impl Render for Content {
                 let text = text.child(rich("text", [body]));
                 div().child(heading(title.clone())).child(text).child(actions().child(close("Close", cx)))
             }
-            Dialog::Prompt(Prompt { title, content, button: action }) => {
+            Dialog::Prompt(prompt) => {
+                let Prompt { title, content, button: action } = &**prompt;
                 let title = title.as_ref().map(|text| heading(rich("title", [text])));
                 let content = content.as_ref().map(|text| div().line_height(relative(1.5)).child(rich("content", [text])));
                 let action = action.as_deref().and_then(|data: &ButtonRenderer| button("action", data, cx));
@@ -289,13 +290,14 @@ impl Render for Content {
             Dialog::Share { .. } => {
                 let link: SharedString = if self.link.is_empty() { "…".into() } else { self.link.clone().into() };
                 let field = div().w_full().p_3().rounded(theme.radius).border_1().border_color(theme.input).bg(theme.secondary).truncate();
-                let copy = disabled(pill("confirm", Pill::Solid, cx), self.link.is_empty()).child("Copy");
+                let copy = disabled(text_pill("confirm", Pill::Solid, "Copy", cx), self.link.is_empty());
                 let copy = copy.on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)));
                 div().child(heading("Share")).child(field.child(link)).child(actions().child(close("Close", cx)).child(copy))
             }
             Dialog::Add { video_ids } => {
                 let ids = video_ids.clone();
-                let create = pill("create", Pill::Solid, cx).child(icon("ADD", 20.)).child("New playlist");
+                let create =
+                    pill("create", Pill::Solid, cx).accessibility_label("New playlist").child(icon("ADD", 20.)).child("New playlist");
                 let create = create.on_click(move |_, window, cx| open(Dialog::Create { video_ids: ids.clone() }, window, cx));
                 let muted = |text: String| div().mb_2().text_color(theme.muted_foreground).child(text);
                 div()

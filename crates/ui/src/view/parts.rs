@@ -100,6 +100,11 @@ pub enum Pill {
     /// Lime, for subscribing.
     Accent,
 }
+/// One that is named by the text on it.
+pub fn text_pill(id: impl Into<ElementId>, look: Pill, text: impl Into<SharedString>, cx: &App) -> Button {
+    let text = text.into();
+    pill(id, look, cx).accessibility_label(text.clone()).child(text)
+}
 pub fn pill(id: impl Into<ElementId>, look: Pill, cx: &App) -> Button {
     let theme = cx.theme();
     let none = gpui_kit::transparent_black();

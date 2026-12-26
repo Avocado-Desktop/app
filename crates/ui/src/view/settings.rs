@@ -117,6 +117,8 @@ fn row(component: &Component, checking: bool, cx: &App) -> AnyElement {
         .gap_4()
         .min_h(u(72.))
         .py_3()
+        // For the focus ring of the menu, which the list would cut off
+        .pr_1()
         .border_t_1()
         .border_color(theme.border)
         .child(

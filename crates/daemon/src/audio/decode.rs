@@ -1,5 +1,6 @@
 //! Turns a file into samples, on a thread of its own so that a slow read never reaches the sound card.
 use std::{
+    io::{Seek, SeekFrom},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
@@ -96,17 +97,8 @@ struct Reader {
 impl Track {
     /// Blocks until the start of the file was read.
     pub fn open(media: Box<dyn MediaSource>, at: f64, speed: f64) -> Result<Self, Error> {
-        let stream = MediaSourceStream::new(media, Default::default());
-        let format = symphonia::default::get_probe().probe(&Hint::new(), stream, Default::default(), Default::default())?;
-        let track = format.default_track(TrackType::Audio).ok_or(Error::Unsupported("no audio in this file"))?;
-        let codec = track.codec_params.as_ref().and_then(|params| params.audio()).ok_or(Error::Unsupported("unknown codec"))?;
-        let mut codecs = CodecRegistry::new();
-        symphonia::default::register_enabled_codecs(&mut codecs);
-        codecs.register_audio_decoder::<symphonia_adapter_libopus::OpusDecoder>();
-        let decoder = codecs.make_audio_decoder(codec, &Default::default())?;
-        let channels = codec.channels.as_ref().map_or(2, |channels| channels.count() as u16).max(1);
-        let rate = codec.sample_rate.filter(|rate| *rate > 0).ok_or(Error::Unsupported("unknown sample rate"))?;
-        let reader = Reader { track: track.id, format, decoder, channels, rate };
+        let reader = Reader::open(MediaSourceStream::new(media, Default::default()))?;
+        let (channels, rate) = (reader.channels, reader.rate);
 
         let shared = Arc::new(Shared::default());
         shared.speed.store(speed.to_bits(), SeqCst);
@@ -190,6 +182,24 @@ impl Feed {
 }
 
 impl Reader {
+    fn open(stream: MediaSourceStream<'static>) -> Result<Self, Error> {
+        let format = symphonia::default::get_probe().probe(&Hint::new(), stream, Default::default(), Default::default())?;
+        let track = format.default_track(TrackType::Audio).ok_or(Error::Unsupported("no audio in this file"))?;
+        let codec = track.codec_params.as_ref().and_then(|params| params.audio()).ok_or(Error::Unsupported("unknown codec"))?;
+        let mut codecs = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut codecs);
+        codecs.register_audio_decoder::<symphonia_adapter_libopus::OpusDecoder>();
+        let decoder = codecs.make_audio_decoder(codec, &Default::default())?;
+        let channels = codec.channels.as_ref().map_or(2, |channels| channels.count() as u16).max(1);
+        let rate = codec.sample_rate.filter(|rate| *rate > 0).ok_or(Error::Unsupported("unknown sample rate"))?;
+        Ok(Self { track: track.id, format, decoder, channels, rate })
+    }
+    /// The same file from its start.
+    fn reopen(self) -> Result<Self, Error> {
+        let mut stream = self.format.into_inner();
+        stream.seek(SeekFrom::Start(0))?;
+        Self::open(stream)
+    }
     fn run(mut self, shared: &Shared, chunks: &SyncSender<Chunk>) {
         let mut epoch = 0;
         let mut stretch = Stretch::new(shared.speed(), self.channels, self.rate);
@@ -220,6 +230,14 @@ impl Reader {
                 while shared.epoch.load(SeqCst) == epoch && !shared.closed.load(SeqCst) {
                     thread::park_timeout(Duration::from_millis(500));
                 }
+                if shared.closed.load(SeqCst) {
+                    return;
+                }
+                // Symphonia can't seek any more once it was at the end
+                self = match self.reopen() {
+                    Ok(reader) => reader,
+                    Err(error) => return tracing::warn!("Opening a song again: {error}"),
+                };
             }
         }
     }
@@ -251,5 +269,45 @@ impl Reader {
     fn seconds(&self, at: symphonia::core::units::Timestamp) -> f64 {
         let base = self.format.tracks().iter().find(|track| track.id == self.track).and_then(|track| track.time_base);
         base.and_then(|base| base.calc_time(at)).map_or(0., |time| time.as_secs_f64())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Cursor, time::Instant};
+
+    use super::*;
+
+    /// Where the first sound is, and how many seconds there are until the end.
+    fn hear(track: &Track) -> (f64, f64) {
+        let (feed, since) = (track.feed(), Instant::now());
+        let (mut first, mut samples) = (None, 0);
+        while !track.shared.has_ended() {
+            assert!(since.elapsed() < Duration::from_secs(10), "it never ends");
+            match feed.next() {
+                Some(chunk) => {
+                    first.get_or_insert(chunk.start);
+                    samples += chunk.samples.len();
+                }
+                None => thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        (first.expect("some sound"), samples as f64 / f64::from(track.channels) / f64::from(track.rate))
+    }
+
+    #[test]
+    fn a_song_that_ended_can_be_played_again() {
+        for file in [include_bytes!("tone.webm").as_slice(), include_bytes!("tone.m4a")] {
+            let track = Track::open(Box::new(Cursor::new(file)), 0., 1.).unwrap();
+            let whole = hear(&track);
+            assert!(whole.0.abs() < 0.1 && (whole.1 - 2.).abs() < 0.2, "{whole:?}");
+            for _ in 0..2 {
+                track.seek(0.);
+                assert_eq!(hear(&track), whole);
+            }
+            track.seek(1.);
+            let (first, length) = hear(&track);
+            assert!((first - 1.).abs() < 0.2 && (length - 1.).abs() < 0.2, "from {first} for {length}");
+        }
     }
 }

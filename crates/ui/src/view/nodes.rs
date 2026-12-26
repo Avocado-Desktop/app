@@ -24,7 +24,7 @@ use super::{
 use crate::{
     actions::dispatch,
     assets::{find_icon, icon},
-    theme::{Metrics, TOP_BAR, Typography, solid, u},
+    theme::{Metrics, Typography, solid, u},
 };
 
 /// Descriptions longer than this start folded.
@@ -460,15 +460,17 @@ fn responsive_header(id: Id, data: &MusicResponsiveHeaderRenderer, env: Env, win
 /// Of an artist: a wide picture that the page fades into. Takes the width of the window.
 fn immersive_header(id: Id, data: &MusicImmersiveHeaderRenderer, env: Env, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
-    let Metrics { width, height, guide, gutter, .. } = env.metrics;
-    let tall = (height * 0.78).min(566.) + TOP_BAR;
+    let Metrics { width, height, guide, gutter, mini, .. } = env.metrics;
+    let tall = (height * 0.78).min(566.);
+    // The narrow guide lies over the picture
+    let left = if mini { 0. } else { guide };
     let art = data.thumbnail.as_deref().map(|data| {
         let list = &data.thumbnail;
         let url = list.at_least(1200.);
         // Shows the upper part of what doesn't fit, where faces are
         let ratio = list.thumbnails.iter().find(|t| Some(t.url.as_str()) == url).and_then(|t| Some(t.height? / t.width?)).unwrap_or(1.);
-        let whole = (width * ratio as f32).max(tall);
-        let placed = div().absolute().left_0().w_full().h(u(whole)).top(u((tall - whole) * 0.2)).opacity(0.75);
+        let whole = ((width - left) * ratio as f32).max(tall);
+        let placed = div().absolute().left(u(left)).right_0().h(u(whole)).top(u((tall - whole) * 0.2)).opacity(0.75);
         placed.child(picture(url, Corners::Radius(0.), false, cx))
     });
     let page = theme.background;

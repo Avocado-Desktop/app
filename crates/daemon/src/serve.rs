@@ -65,9 +65,13 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
     let is_unused = || options.listen.is_none() && !desktop.as_ref().is_some_and(Desktop::has_tray) && server.windows.load(SeqCst) == 0;
     let stop = stop_signal();
     tokio::pin!(stop);
+    let mut stopping = false;
     loop {
         tokio::select! {
-            () = &mut stop => player.send(Command::Quit),
+            () = &mut stop, if !stopping => {
+                stopping = true;
+                player.send(Command::Quit);
+            }
             () = player.on_window_closed() => {
                 sleep(LINGER).await;
                 if is_unused() {

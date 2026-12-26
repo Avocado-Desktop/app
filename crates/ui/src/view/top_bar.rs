@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use avocado_innertube::{Endpoint, Renderer, SearchSuggestionRenderer, SuggestionsResponse};
 use gpui_kit::{
-    Anchor, Animation, AnimationExt, AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window,
+    Anchor, Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, TitleBar,
@@ -15,8 +15,18 @@ use gpui_kit::{
     prelude::FluentBuilder,
     px, relative,
 };
+#[cfg(target_os = "linux")]
+use gpui_kit::{
+    Decorations, WindowButton, WindowButtonLayout,
+    component::{
+        Icon, IconName, Sizable,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+    },
+};
 use serde_json::json;
 
+#[cfg(target_os = "linux")]
+use super::parts::round_with;
 use super::{
     dialogs::{self, Dialog},
     items::{RowLook, row},
@@ -273,7 +283,7 @@ impl Render for TopBar {
 
         let left = if mini { LOGO_END } else { guide };
         // As far left as it can go beside the arrows; over the results on a search page; else where pages start
-        let controls = 160.;
+        let controls = 176.;
         let start = if search {
             guide + metrics.search_gutter()
         } else if mini && width < 1150. {
@@ -332,6 +342,9 @@ impl Render for TopBar {
                     .h(u(TOP_BAR))
                     .bg(if self.solid { theme.title_bar } else { clear })
                     .border_color(if self.solid { theme.title_bar_border } else { clear })
+                    // Its own would be as tall as the bar, but not as wide
+                    .window_controls(!cfg!(target_os = "linux"))
+                    .children(window_controls(Side::Left, window, cx))
                     .child(
                         div()
                             .flex()
@@ -346,8 +359,61 @@ impl Render for TopBar {
                             )
                             .child(div().absolute().left(u(start - INSET)).w(u(field_width)).child(self.field(field_width, window, cx)))
                             .child(self.more(cx)),
-                    ),
+                    )
+                    .children(window_controls(Side::Right, window, cx)),
             )
             .children(progress)
     }
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Left,
+    Right,
+}
+#[cfg(not(target_os = "linux"))]
+fn window_controls(_: Side, _: &Window, _: &App) -> Option<Div> {
+    None
+}
+/// Those that the desktop wants on this side, unless it draws them itself.
+#[cfg(target_os = "linux")]
+fn window_controls(side: Side, window: &Window, cx: &App) -> Option<Div> {
+    if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+        return None;
+    }
+    let layout = cx.button_layout().unwrap_or_else(WindowButtonLayout::linux_default);
+    let buttons = match side {
+        Side::Left => layout.left,
+        Side::Right => layout.right,
+    };
+    let can = window.window_controls();
+    let buttons = buttons.into_iter().flatten().filter(|button| match button {
+        WindowButton::Minimize => can.minimize,
+        WindowButton::Maximize => can.maximize,
+        WindowButton::Close => true,
+    });
+    let buttons: Vec<_> = buttons.map(|button| window_control(button, window, cx)).collect();
+    (!buttons.is_empty()).then(|| div().flex().flex_none().items_center().h_full().pr_2().children(buttons))
+}
+#[cfg(target_os = "linux")]
+fn window_control(button: WindowButton, window: &Window, cx: &App) -> Button {
+    let theme = cx.theme();
+    let (id, glyph, label) = match button {
+        WindowButton::Minimize => ("minimize", IconName::WindowMinimize, "Minimize"),
+        WindowButton::Maximize if window.is_maximized() => ("maximize", IconName::WindowRestore, "Restore"),
+        WindowButton::Maximize => ("maximize", IconName::WindowMaximize, "Maximize"),
+        WindowButton::Close => ("close", IconName::WindowClose, "Close"),
+    };
+    let control = round_with(id, Icon::new(glyph).small(), label, Round::of(36., 16.), cx);
+    let control = if button == WindowButton::Close {
+        let look = ButtonCustomVariant::new(cx).foreground(theme.foreground).hover(theme.danger).active(theme.danger);
+        control.custom(look.hover_foreground(theme.background))
+    } else {
+        control
+    };
+    control.on_click(move |_, window, _| match button {
+        WindowButton::Minimize => window.minimize_window(),
+        WindowButton::Maximize => window.zoom_window(),
+        WindowButton::Close => window.remove_window(),
+    })
 }

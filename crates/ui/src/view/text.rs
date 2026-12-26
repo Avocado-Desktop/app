@@ -1,9 +1,9 @@
-use std::ops::Range;
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use avocado_innertube::{Endpoint, Text};
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement, InteractiveText, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, UnderlineStyle, div, px,
+    AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, UnderlineStyle, div, px,
 };
 
 use super::parts::later;
@@ -41,6 +41,9 @@ pub fn rich<'a>(id: impl Into<ElementId>, texts: impl IntoIterator<Item = &'a Te
     let (id, strong) = (id.into(), strong.collect::<Vec<_>>());
     later(move |window, cx| {
         let hovered = window.use_keyed_state(id.clone(), cx, |_, _| None::<usize>);
+        // The text reports a click of any button, and draws again between press and release
+        let pressed = window.use_keyed_state((id.clone(), "pressed"), cx, |_, _| Rc::new(Cell::new(MouseButton::Left)));
+        let pressed = pressed.read(cx).clone();
         let underline = UnderlineStyle { thickness: px(1.), ..Default::default() };
         let line = hovered.read(cx).and_then(|link| links.get(link)).map(|(range, _)| range.clone());
         let mut highlights: Vec<_> = strong
@@ -52,10 +55,16 @@ pub fn rich<'a>(id: impl Into<ElementId>, texts: impl IntoIterator<Item = &'a Te
         let (ranges, endpoints): (Vec<_>, Vec<_>) = links.into_iter().unzip();
         let under_pointer = ranges.clone();
         let text = InteractiveText::new("text", StyledText::new(joined).with_highlights(highlights))
-            .on_click(ranges, move |link, window, cx| {
-                // Not also a click on the row it is in
-                cx.stop_propagation();
-                dispatch(&endpoints[link], None, window, cx);
+            .on_click(ranges, {
+                let pressed = pressed.clone();
+                move |link, window, cx| {
+                    if pressed.get() != MouseButton::Left {
+                        return;
+                    }
+                    // Not also a click on the row it is in
+                    cx.stop_propagation();
+                    dispatch(&endpoints[link], None, window, cx);
+                }
             })
             .on_hover({
                 let hovered = hovered.clone();
@@ -68,6 +77,7 @@ pub fn rich<'a>(id: impl Into<ElementId>, texts: impl IntoIterator<Item = &'a Te
             .id(id)
             .min_w_0()
             .max_w_full()
+            .capture_any_mouse_down(move |event, _, _| pressed.set(event.button))
             .child(text)
             .on_hover(move |inside, _, cx| {
                 if !inside {

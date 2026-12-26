@@ -35,6 +35,8 @@ use crate::{
 const DEBOUNCE: Duration = Duration::from_millis(150);
 /// Back and forward.
 const HISTORY: f32 = 88.;
+/// Where the logo ends beside the menu button.
+const LOGO_END: f32 = 188.;
 /// What the title bar keeps free on its left.
 const INSET: f32 = 12.;
 
@@ -298,7 +300,7 @@ impl Render for TopBar {
         let (search, back, forward) = (router.place().is_search(), router.can_go_back(), router.can_go_forward());
         let loading = self.loading || stores(cx).player.read(cx).status().loading;
 
-        let left = if mini { if width < 1150. { 148. } else { 172. } } else { guide.max(148.) };
+        let left = if mini { LOGO_END } else { guide };
         // As far left as it can go beside the arrows; over the results on a search page; else where pages start
         let controls = 160.;
         let start = if search {

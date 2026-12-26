@@ -187,7 +187,7 @@ impl Queue {
         });
         let autoplay = player.has_automix().then(|| {
             let hint = div().mt(u(6.)).text_xs().font_weight(FontWeight::NORMAL).text_color(theme.muted_foreground);
-            let text = div().flex_1().child("Autoplay").child(hint.child("Add similar content to the end of the queue"));
+            let text = div().flex_1().min_w_0().child("Autoplay").child(hint.child("Add similar content to the end of the queue"));
             let switch = Switch::new("autoplay").checked(player.status().autoplay).accessibility_label("Autoplay");
             let switch = switch.on_click(|on, _, cx| send(Command::SetAutoplay(*on), cx));
             div().flex().items_center().gap_3().px_2().mb_4().text_sm().font_weight(FontWeight::MEDIUM).child(text).child(switch)

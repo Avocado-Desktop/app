@@ -37,6 +37,8 @@ pub fn failure(status: u16, message: &str, name: &str) -> Reply {
 /// A song ready to be decoded, and what the server said about it.
 pub struct Audio {
     pub media: Box<dyn MediaSource>,
+    /// The same file again, for reading elsewhere in it.
+    pub again: Box<dyn MediaSource>,
     pub seconds: Option<f64>,
     pub loudness_db: f64,
 }
@@ -204,8 +206,9 @@ impl Backend {
         let unavailable = || response.playability_status.reason.clone().unwrap_or_else(|| "This song is not available.".into());
         let format = format.ok_or_else(unavailable)?;
         let media = Box::new(FileReader { file: self.file(video_id).await.ok_or_else(unavailable)?, at: 0 });
+        let again = Box::new(FileReader { file: self.file(video_id).await.ok_or_else(unavailable)?, at: 0 });
         let seconds = |field: Option<String>| field?.parse::<f64>().ok().map(|ms| ms / 1000.);
-        Ok(Audio { media, seconds: seconds(format.approx_duration_ms), loudness_db: format.loudness_db.unwrap_or_default() })
+        Ok(Audio { media, again, seconds: seconds(format.approx_duration_ms), loudness_db: format.loudness_db.unwrap_or_default() })
     }
 }
 

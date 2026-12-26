@@ -658,6 +658,7 @@ impl Player {
         self.output.load(Load {
             id: self.opening,
             media: audio.media,
+            ahead: (self.settings.preferences.crossfade > 0).then_some(audio.again),
             seconds: audio.seconds,
             level: self.level(),
             at: self.start_at,
@@ -707,6 +708,8 @@ impl Player {
         }
         let to = seconds.clamp(0., self.duration());
         self.jump_to(to);
+        // There may be little time left for it
+        self.prepare_next();
     }
     fn jump_to(&mut self, to: f64) {
         self.start_at = to;

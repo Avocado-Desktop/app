@@ -46,6 +46,8 @@ pub enum Event {
 pub struct Load {
     pub id: LoadId,
     pub media: Box<dyn MediaSource>,
+    /// The same again, to find out where the music ends.
+    pub ahead: Option<Box<dyn MediaSource>>,
     /// How long it is, if that is known.
     pub seconds: Option<f64>,
     /// How loud it is to be next to others, from 0 to 1.
@@ -151,7 +153,7 @@ struct Song {
 impl Song {
     /// How long its crossfade may take, and how long it goes on. Both in seconds of listening.
     fn end(&self, crossfade: f64, speed: f64) -> Option<(f64, f64)> {
-        let seconds = self.seconds?;
+        let seconds = self.track.shared.end().or(self.seconds)?;
         Some((crossfade.min(seconds * LONGEST_SHARE / speed), (seconds - self.track.shared.position()) / speed))
     }
 }
@@ -182,7 +184,7 @@ impl Deck {
     }
     fn handle(&mut self, message: Message) {
         match message {
-            Message::Load(Load { id, media, seconds, level, at, play, crossfade }) => {
+            Message::Load(Load { id, media, ahead, seconds, level, at, play, crossfade }) => {
                 let fade = if crossfade { self.let_go() } else { None };
                 if fade.is_none() {
                     self.outgoing = None;
@@ -191,6 +193,9 @@ impl Deck {
                 match Track::open(media, at, self.speed) {
                     Ok(track) => {
                         track.shared.set_volume(self.volume * level);
+                        if let (Some(ahead), Some(seconds)) = (ahead, seconds) {
+                            look_ahead(&track, ahead, seconds);
+                        }
                         track.shared.set_fade(fade.map_or(0., |seconds| 1. / seconds as f32));
                         self.set_song(Some(Song { id, track, seconds, level, reported: None, ending: false }));
                         if self.device.is_some() {
@@ -319,6 +324,21 @@ impl Deck {
             }
             Some(_) => {}
         }
+    }
+}
+
+/// On a thread of its own, since the end of the file may still be on its way.
+fn look_ahead(track: &Track, media: Box<dyn MediaSource>, seconds: f64) {
+    let shared = track.shared.clone();
+    let look = move || {
+        if let Some(end) = decode::end_of_music(media, seconds) {
+            tracing::debug!("The music ends {:.1} s before the file", seconds - end);
+            shared.set_end(end);
+        }
+    };
+    // Without it, the end of the file has to do
+    if let Err(error) = thread::Builder::new().name("look ahead".into()).spawn(look) {
+        tracing::warn!("Looking for the end of a song: {error}");
     }
 }
 

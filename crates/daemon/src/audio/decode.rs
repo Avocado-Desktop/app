@@ -57,6 +57,8 @@ pub struct Shared {
     volume: AtomicU32,
     /// How much of the way from silence to full volume is covered in a second. Negative for the way back, 0 for no fading.
     fade: AtomicU32,
+    /// Where the music ends, in seconds. 0 while that isn't known.
+    end: AtomicU64,
     /// Faded out completely.
     pub faded: AtomicBool,
 }
@@ -78,6 +80,12 @@ impl Shared {
     }
     pub fn set_volume(&self, volume: f32) {
         self.volume.store(volume.to_bits(), SeqCst);
+    }
+    pub fn end(&self) -> Option<f64> {
+        Some(f64::from_bits(self.end.load(SeqCst))).filter(|seconds| *seconds > 0.)
+    }
+    pub fn set_end(&self, seconds: f64) {
+        self.end.store(seconds.to_bits(), SeqCst);
     }
     pub fn fade(&self) -> f32 {
         f32::from_bits(self.fade.load(SeqCst))
@@ -150,6 +158,43 @@ impl Drop for Track {
         }
         self.decoder.unpark();
     }
+}
+
+/// How much of the end is looked at, in seconds.
+const TAIL: f64 = 30.;
+/// No more than this is taken for the end of the music, however quiet it is.
+const LONGEST_REST: f64 = 10.;
+/// Of the loudest part of the tail. Songs fade out themselves, and fading out what is below this (-14 dB) already goes unnoticed.
+const QUIET: f32 = 0.2;
+/// Seconds that are measured together.
+const WINDOW: f64 = 0.5;
+
+/// Where the music ends, in a file of this many seconds. Mostly that is some seconds before the file does. Waits for the end of the
+/// file. None if it can't be read that far.
+pub fn end_of_music(media: Box<dyn MediaSource>, seconds: f64) -> Option<f64> {
+    let mut reader = Reader::open(MediaSourceStream::new(media, Default::default())).ok()?;
+    let from = (seconds - TAIL).max(0.);
+    if from > 0. && !reader.seek(from) {
+        return None;
+    }
+    // Sums of squares, and how many samples they are of
+    let mut windows = vec![(0f32, 0usize); (TAIL / WINDOW) as usize + 1];
+    let mut last = 0.;
+    while let Some((start, samples)) = reader.decode() {
+        last = start;
+        let at = ((start - from).max(0.) / WINDOW) as usize;
+        if let Some((sum, count)) = windows.get_mut(at) {
+            *sum += samples.iter().map(|sample| sample * sample).sum::<f32>();
+            *count += samples.len();
+        }
+    }
+    if last < seconds - 1. {
+        return None;
+    }
+    let levels: Vec<_> = windows.into_iter().map(|(sum, count)| (sum / count.max(1) as f32).sqrt()).collect();
+    let loudest = levels.iter().copied().fold(0., f32::max);
+    let heard = levels.iter().rposition(|level| *level > loudest * QUIET)?;
+    Some((from + (heard + 1) as f64 * WINDOW).clamp(seconds - LONGEST_REST, seconds))
 }
 
 /// Where the sound card's side takes its samples from.
@@ -326,6 +371,32 @@ mod tests {
             assert!(first.is_some_and(|first| (first - 1.).abs() < 0.2) && (length - 1.).abs() < 0.2, "from {first:?} for {length}");
         }
     }
+    #[test]
+    fn the_music_may_end_before_the_file() {
+        // 16 bits, mono, 8000 Hz
+        let wav = |level: &dyn Fn(f64) -> f64| {
+            let samples = (0..40 * 8000u32).map(|n| f64::from(n) / 8000.);
+            let samples = samples.map(|time| (level(time) * 20000. * (time * 440. * std::f64::consts::TAU).sin()) as i16);
+            let data: Vec<u8> = samples.flat_map(i16::to_le_bytes).collect();
+            let size = data.len() as u32;
+            let mut file = [b"RIFF".as_slice(), &(size + 36).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes()].concat();
+            file.extend([1u16, 1].into_iter().flat_map(u16::to_le_bytes));
+            file.extend([8000u32, 16000].into_iter().flat_map(u32::to_le_bytes));
+            file.extend([2u16, 16].into_iter().flat_map(u16::to_le_bytes));
+            file.extend([b"data".as_slice(), &size.to_le_bytes(), &data].concat());
+            Cursor::new(file)
+        };
+        let end = |level: &dyn Fn(f64) -> f64| end_of_music(Box::new(wav(level)), 40.).unwrap();
+        assert_eq!(end(&|_| 1.), 40.);
+        assert_eq!(end(&|time| if time < 36. { 1. } else { 0.001 }), 36.);
+        // Fades out from 30 to 38, and is at a fifth after 6.4 s
+        assert!((36. ..=36.5).contains(&end(&|time| (1. - (time - 30.) / 8.).clamp(0., 1.))));
+        // A quiet part at the end is music too
+        assert_eq!(end(&|time| if time < 20. { 1. } else { 0.05 }), 30.);
+        // Cut short
+        assert_eq!(end_of_music(Box::new(wav(&|_| 1.)), 50.), None);
+    }
+
     #[test]
     fn going_to_the_end_ends_a_song() {
         for file in [include_bytes!("tone.webm").as_slice(), include_bytes!("tone.m4a")] {

@@ -1,0 +1,51 @@
+//! What the whole window shares. Each part is an entity that announces its own changes.
+mod library;
+mod notices;
+mod player;
+mod prefs;
+mod router;
+
+use gpui_kit::{App, AppContext, Entity, Global, SharedString};
+
+pub use library::{Library, LibraryEvent, like_button_of, press};
+pub use notices::Notices;
+pub use player::{Item, Player, PlayerEvent};
+pub use prefs::Prefs;
+pub use router::{EXPLORE, LIBRARY, Place, Router, Visit};
+
+use crate::net::Api;
+
+#[derive(Clone)]
+pub struct Stores {
+    pub api: Api,
+    pub router: Entity<Router>,
+    pub player: Entity<Player>,
+    pub library: Entity<Library>,
+    pub notices: Entity<Notices>,
+    pub prefs: Entity<Prefs>,
+}
+impl Global for Stores {}
+
+impl Stores {
+    pub fn install(api: Api, prefs: Prefs, cx: &mut App) {
+        let stores = Self {
+            router: cx.new(|_| Router::default()),
+            player: cx.new(|cx| Player::new(api.clone(), cx)),
+            library: cx.new(|_| Library::default()),
+            notices: cx.new(|_| Notices::default()),
+            prefs: cx.new(|_| prefs),
+            api,
+        };
+        cx.set_global(stores);
+    }
+}
+
+pub fn stores(cx: &App) -> &Stores {
+    cx.global()
+}
+
+/// Says something at the bottom of the window for a moment.
+pub fn toast(text: impl Into<SharedString>, cx: &mut App) {
+    let text = text.into();
+    stores(cx).notices.clone().update(cx, |notices, cx| notices.show(text, cx));
+}

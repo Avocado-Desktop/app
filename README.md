@@ -40,6 +40,14 @@ playerctl -p avocado open "https://music.youtube.com/playlist?list=<id>"
 
 `open` takes links to songs and playlists: `https://` ones with `live` and `fixtures`, `avocado://` ones with `catalog`.
 
+Lyrics are in `xesam:asText` once the Lyrics tab has shown them for the current song. They aren't fetched otherwise.
+
+## Lyrics
+
+Lyrics follow the song, and a click on a line jumps to it. YouTube Music only sends the times to its phone apps, so lyrics
+are asked for as one of those, as [Pear Desktop](https://github.com/pear-devs/pear-desktop) (MIT) found out. Songs without
+times get the plain text that the web client gets.
+
 ## Where the music comes from
 
 The `AVOCADO_SOURCE` environment variable decides, at startup. There is no switch in the app.

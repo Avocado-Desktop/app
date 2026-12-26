@@ -111,6 +111,17 @@ pub fn node(id: Id, data: &Renderer, env: Env, window: &mut Window, cx: &mut App
             div().mt_2().mb_4().text_color(theme.muted_foreground).child(rich(id, [&data.text])).into_any_element()
         }
         Renderer::MusicDescriptionShelfRenderer(data) => description(id, data),
+        Renderer::ElementRenderer(data) if data.lyrics().is_some() => {
+            let lyrics = data.lyrics()?;
+            let footer = lyrics.source_message.as_deref().map(Into::into);
+            let shelf = MusicDescriptionShelfRenderer {
+                description: lyrics.plain().as_str().into(),
+                footer,
+                max_collapsed_lines: Some(0),
+                ..Default::default()
+            };
+            description(id, &shelf)
+        }
         Renderer::MusicHeaderRenderer(data) => div().display(34.).child(rich(id, [&data.title])).into_any_element(),
         Renderer::GridHeaderRenderer(data) => div().display(34.).child(rich(id, [&data.title])).into_any_element(),
         Renderer::MusicTastebuilderShelfRenderer(data) => tastebuilder(id, data, cx),

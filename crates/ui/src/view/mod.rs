@@ -2,6 +2,7 @@
 pub mod dialogs;
 mod guide;
 mod items;
+mod lyrics;
 mod menu;
 mod nodes;
 mod page;

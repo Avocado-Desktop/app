@@ -8,6 +8,8 @@ use tokio::sync::Mutex;
 
 use super::session::{CLIENT_ID, CLIENT_NAME, Session};
 
+/// YouTube Music for iOS, by its number.
+const PHONE: (&str, &str) = ("26", "7.01.05");
 const MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +81,19 @@ impl Api {
             Ok(json @ (Value::Object(_) | Value::Array(_))) => Ok(Answer { status, json, session }),
             _ => Err(ApiError::NotJson(status.as_u16())),
         }
+    }
+
+    /// As the phone app, which gets some things that the site doesn't. It needs no session.
+    pub async fn post_as_phone(&self, endpoint: &str, mut request: Map<String, Value>) -> Result<Value, ApiError> {
+        let (name, version) = PHONE;
+        request.insert("context".into(), json!({ "client": { "clientName": name, "clientVersion": version, "hl": "en" } }));
+        let url = format!("{}/youtubei/v1/{endpoint}?prettyPrint=false", self.origin);
+        let response = self.http.post(url).json(&request).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(ApiError::Status(status.as_u16()));
+        }
+        response.json().await.map_err(|_| ApiError::NotJson(status.as_u16()))
     }
 
     async fn session(&self) -> Result<Arc<Session>, ApiError> {

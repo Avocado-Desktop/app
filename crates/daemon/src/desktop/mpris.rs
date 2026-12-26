@@ -42,7 +42,7 @@ type Metadata = HashMap<&'static str, OwnedVariant>;
 /// Appears on the bus and follows the player for as long as it runs.
 pub async fn start(bus: Builder<'_>, player: Handle, backend: Arc<Backend>, covers: PathBuf) -> zbus::Result<Connection> {
     let edits = backend.edits();
-    let library = RwLock::new(Library { playlists: playlists(&backend, &covers).await, ratings: HashMap::new() });
+    let library = RwLock::new(Library { playlists: playlists(&backend, &covers).await, ratings: HashMap::new(), lyrics: None });
     let desk = Arc::new(Desk { now: player.now(), player, backend, covers, library });
     let bus = bus
         .serve_at(PATH, Root(desk.clone()))
@@ -83,6 +83,8 @@ struct Library {
     playlists: Vec<Playlist>,
     /// Given since the start; rows of the queue tell what was there before.
     ratings: HashMap<String, LikeStatus>,
+    /// Of the last song whose lyrics were opened, by its id. They aren't asked for otherwise.
+    lyrics: Option<(String, String)>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 struct Playlist {
@@ -130,6 +132,10 @@ impl Desk {
         }
         if let Some(year) = byline.year {
             put("xesam:contentCreated", year.into());
+        }
+        let lyrics = self.library().lyrics.clone().filter(|(video_id, _)| *video_id == song.video_id);
+        if let Some((_, words)) = lyrics {
+            put("xesam:asText", words.into());
         }
         let rating = self.library().ratings.get(&song.video_id).copied().or_else(|| rating_of(song));
         match rating {
@@ -514,6 +520,15 @@ impl Follower {
                     Ok(Edit::Rated { video_id, status }) => {
                         self.desk.library.write().unwrap_or_else(|e| e.into_inner()).ratings.insert(video_id, status);
                     }
+                    Ok(Edit::Lyrics { page, words }) => {
+                        let tabs = self.desk.now().tabs;
+                        let is_it = |tab: &Value| {
+                            tab.pointer("/tabRenderer/endpoint/browseEndpoint/browseId").and_then(Value::as_str) == Some(&page)
+                        };
+                        if let Some(video_id) = tabs.video_id.clone().filter(|_| tabs.tabs.iter().any(is_it)) {
+                            self.desk.library.write().unwrap_or_else(|e| e.into_inner()).lyrics = Some((video_id, words));
+                        }
+                    }
                     Ok(Edit::Playlists) | Err(RecvError::Lagged(_)) => self.reload_playlists().await,
                     Err(RecvError::Closed) => return,
                 },
@@ -723,6 +738,8 @@ mod tests {
 
     const PLAYLIST: &str = "PLinboxzero";
     const SONG: &str = "1hjkiss1nvf";
+    /// One with lyrics.
+    const SUNG: &str = "11rw0k3i5h9";
     const PATIENCE: Duration = Duration::from_secs(20);
 
     /// A silent player on a bus of its own, and a client that hears all its signals.
@@ -834,6 +851,25 @@ mod tests {
         session.backend.post("like/like", like.as_object().unwrap().clone()).await;
         let (id, metadata): (OwnedObjectPath, Answer) = session.heard("TrackMetadataChanged").await;
         assert_eq!((id, f64::try_from(&*metadata["xesam:userRating"]).unwrap()), (track(song.id), 1.));
+
+        // Lyrics are there once somebody opened them
+        session.player.obey(Command::Load(WatchEndpoint { video_id: Some(SUNG.into()), ..WatchEndpoint::default() })).await;
+        let mut now = session.player.now();
+        let is_loaded =
+            |now: &Now| now.tabs.video_id.as_deref() == Some(SUNG) && now.song.as_ref().is_some_and(|song| song.video_id == SUNG);
+        let song = now.wait_for(is_loaded).await.unwrap().song.clone().unwrap();
+        assert!(!player.get_property::<Answer>("Metadata").await.unwrap().contains_key("xesam:asText"));
+        let page = json!({ "browseId": format!("MPLYt_{SUNG}") });
+        session.backend.post("browse", page.as_object().unwrap().clone()).await;
+        let (id, metadata) = loop {
+            // Its length may be news as well
+            let (id, metadata): (OwnedObjectPath, Answer) = session.heard("TrackMetadataChanged").await;
+            if metadata.contains_key("xesam:asText") {
+                break (id, metadata);
+            }
+        };
+        assert_eq!(id, track(song.id));
+        assert!(text(&metadata, "xesam:asText").lines().count() > 3);
     }
 
     #[tokio::test(flavor = "multi_thread")]

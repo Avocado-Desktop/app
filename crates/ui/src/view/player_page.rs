@@ -2,7 +2,7 @@
 use std::{collections::HashMap, rc::Rc};
 
 use avocado_daemon::protocol::Command;
-use avocado_innertube::{Endpoint, Renderer, TabRenderer};
+use avocado_innertube::{Endpoint, LyricsData, Renderer, TabRenderer};
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role,
     SharedString, StatefulInteractiveElement, Styled, Window, base::TestSupportExt, component::ActiveTheme, div, linear_color_stop,
@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use super::{
+    lyrics::Lyrics,
     menu::{MenuOf, with_context_menu},
     page::{Page, Setting, absent, fetch, waiting},
     parts::{Corners, Pill, Round, nothing_here, picture, round, text_pill},
@@ -28,6 +29,7 @@ enum Panel {
     Loading,
     Failed,
     Shown(Entity<Page>),
+    Lyrics(Entity<Lyrics>),
 }
 
 pub struct PlayerPage {
@@ -68,6 +70,16 @@ impl PlayerPage {
                 self.queue.read(cx).center();
             }
             self.follow(cx);
+            self.tell_lyrics(cx);
+        }
+    }
+    /// Whether they can be seen.
+    fn tell_lyrics(&self, cx: &mut Context<Self>) {
+        for (title, panel) in &self.panels {
+            if let Panel::Lyrics(lyrics) = panel {
+                let visible = self.open && *title == self.selected;
+                lyrics.update(cx, |lyrics, cx| lyrics.set_visible(visible, cx));
+            }
         }
     }
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -114,10 +126,17 @@ impl PlayerPage {
                     return; // Another one is on by now
                 }
                 let panel = match answer {
-                    Ok(page) => Panel::Shown(cx.new(|cx| Page::new(Setting::Panel, page, cx))),
+                    Ok(page) => match &page.contents {
+                        Some(Renderer::ElementRenderer(element)) if element.lyrics().is_some_and(LyricsData::is_timed) => {
+                            let element = element.clone();
+                            Panel::Lyrics(cx.new(|cx| Lyrics::new(element.lyrics().unwrap_or(&LyricsData::default()), cx)))
+                        }
+                        _ => Panel::Shown(cx.new(|cx| Page::new(Setting::Panel, page, cx))),
+                    },
                     Err(_) => Panel::Failed,
                 };
                 this.panels.insert(title, panel);
+                this.tell_lyrics(cx);
                 cx.notify();
             });
         })
@@ -126,6 +145,7 @@ impl PlayerPage {
     fn select(&mut self, title: SharedString, cx: &mut Context<Self>) {
         self.selected = title;
         self.load(cx);
+        self.tell_lyrics(cx);
         cx.notify();
     }
     /// The usual two stay in place before the first tabs arrive, or when a recording has none.
@@ -145,6 +165,7 @@ impl PlayerPage {
         }
         match self.panels.get(&self.selected) {
             Some(Panel::Shown(page)) if !page.read(cx).is_empty() => page.clone().into_any_element(),
+            Some(Panel::Lyrics(lyrics)) => lyrics.clone().into_any_element(),
             Some(Panel::Loading) => waiting(cx),
             Some(Panel::Failed) => {
                 let retry = text_pill("retry", Pill::Filled, "Try again", cx).on_click(cx.listener(|this, _, _, cx| {

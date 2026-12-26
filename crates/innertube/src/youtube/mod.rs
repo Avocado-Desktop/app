@@ -13,11 +13,14 @@ use std::time::Duration;
 use moka::future::Cache;
 use moka::policy::EvictionPolicy;
 use reqwest::Client;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use api::{Api, ApiError};
 use player::Players;
 pub use song::{Song, SongError};
+
+use crate::LyricsData;
 
 const MUSIC: &str = "https://music.youtube.com";
 const WWW: &str = "https://www.youtube.com";
@@ -27,6 +30,8 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// Each takes about a megabyte.
 const MAX_SONGS: u64 = 12;
 
+/// What ids of lyrics start with.
+pub const LYRICS: &str = "MPLYt";
 /// Everything that only reads. The rest needs an account.
 const READS: &[&str] = &["guide", "browse", "search", "next", "music/get_search_suggestions", "music/get_queue", "share/get_share_panel"];
 
@@ -75,10 +80,17 @@ impl YouTube {
     }
 
     /// Forwards a reading request as the web client. Others are refused without asking YouTube.
+    /// Lyrics are the exception: they come with times if there are any, which only the phone apps get.
     pub async fn forward(&self, endpoint: &str, body: Map<String, Value>) -> Reply {
         if !READS.contains(&endpoint) {
             let message = "Live is signed out, so it can’t change anything. Switch to Catalog to like, save or subscribe.";
             return Reply::failure(401, message, "UNAUTHENTICATED");
+        }
+        let lyrics = body.get("browseId").and_then(Value::as_str).filter(|id| endpoint == "browse" && id.starts_with(LYRICS));
+        if let Some(id) = lyrics
+            && let Some(json) = self.timed_lyrics(id).await
+        {
+            return Reply { status: 200, json };
         }
         match self.0.api.post(endpoint, body).await {
             Ok(answer) => Reply { status: answer.status.as_u16(), json: answer.json },
@@ -88,6 +100,22 @@ impl YouTube {
                 Reply::failure(502, "YouTube Music could not be reached.", "UNAVAILABLE")
             }
         }
+    }
+
+    /// `None` when the web client's answer is as good, or the phone app's failed.
+    async fn timed_lyrics(&self, id: &str) -> Option<Value> {
+        let request = Map::from_iter([("browseId".to_owned(), id.into())]);
+        let answer = self.0.api.post_as_phone("browse", request).await;
+        let mut answer = answer.inspect_err(|error| tracing::warn!("Timed lyrics: {error}")).ok()?;
+        let data = answer.pointer_mut("/contents/elementRenderer/newElement/type/componentType/model/timedLyricsModel/lyricsData")?;
+        let lines = data.get_mut("timedLyricsData")?.take();
+        if !LyricsData::deserialize(json!({ "timedLyricsData": lines })).ok()?.is_timed() {
+            return None;
+        }
+        // The rest is half a megabyte of switches for experiments
+        let data = json!({ "timedLyricsData": lines, "sourceMessage": data.get("sourceMessage") });
+        let model = json!({ "timedLyricsModel": { "lyricsData": data } });
+        Some(json!({ "contents": { "elementRenderer": { "newElement": { "type": { "componentType": { "model": model } } } } } }))
     }
 
     /// The first minute of a song. Requests for the same song at the same time share one download, and only

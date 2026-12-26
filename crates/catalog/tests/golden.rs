@@ -44,7 +44,17 @@ fn replay(catalog: &Catalog, record: &Value) -> Result<(), String> {
             let envelope = expected.as_object_mut().unwrap();
             envelope.shift_remove("responseContext").unwrap();
             envelope.shift_remove("trackingParams").unwrap();
-            difference("$", &expected, &actual)
+            let lines = "/contents/elementRenderer/newElement/type/componentType/model/timedLyricsModel/lyricsData/timedLyricsData";
+            match actual.pointer(lines).and_then(Value::as_array) {
+                // Lyrics had no times then, but the words are the same
+                Some(lines) => {
+                    let shelf = &expected["contents"]["sectionListRenderer"]["contents"][0]["musicDescriptionShelfRenderer"];
+                    let words = shelf["description"]["runs"][0]["text"].as_str().unwrap().lines().filter(|line| !line.is_empty());
+                    let same = words.eq(lines.iter().map(|line| line["lyricLine"].as_str().unwrap()));
+                    (!same).then(|| "other words".into())
+                }
+                None => difference("$", &expected, &actual),
+            }
         }
         (status, _) => panic!("unexpected status {status} in the recording"),
     };

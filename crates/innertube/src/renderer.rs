@@ -20,6 +20,37 @@ data! {
     ThumbnailList { thumbnails: Vec<Thumbnail> }
     Accessibility { accessibility_data: AccessibilityData }
     AccessibilityData { label: String }
+
+    // What the phone apps get in place of some renderers
+    NewElement { r#type: ElementType }
+    ElementType { component_type: ComponentType }
+    ComponentType { model: ElementModel }
+    ElementModel { timed_lyrics_model: Option<TimedLyricsModel> }
+    TimedLyricsModel { lyrics_data: LyricsData }
+    LyricsData { timed_lyrics_data: Vec<LyricLine>, source_message: Option<String> }
+    LyricLine { lyric_line: String, cue_range: Option<CueRange> }
+    CueRange { start_time_milliseconds: String, end_time_milliseconds: String }
+}
+
+impl LyricsData {
+    pub fn is_timed(&self) -> bool {
+        self.timed_lyrics_data.iter().any(|line| line.start().is_some())
+    }
+    /// Without times. Pauses are empty lines.
+    pub fn plain(&self) -> String {
+        self.timed_lyrics_data.iter().map(LyricLine::words).collect::<Vec<_>>().join("\n")
+    }
+}
+impl LyricLine {
+    /// Seconds into the song.
+    pub fn start(&self) -> Option<f64> {
+        Some(self.cue_range.as_ref()?.start_time_milliseconds.parse::<f64>().ok()? / 1000.)
+    }
+    /// Empty where nobody sings, which the format marks with a note.
+    pub fn words(&self) -> &str {
+        let words = self.lyric_line.trim();
+        if words == "♪" { "" } else { words }
+    }
 }
 
 impl Text {
@@ -47,6 +78,12 @@ impl<'de> Deserialize<'de> for Text {
         }
         let raw = Raw::deserialize(deserializer)?;
         Ok(raw.simple_text.map_or(Self { runs: raw.runs }, |text| text.as_str().into()))
+    }
+}
+
+impl ElementRenderer {
+    pub fn lyrics(&self) -> Option<&LyricsData> {
+        self.new_element.r#type.component_type.model.timed_lyrics_model.as_ref().map(|model| &model.lyrics_data)
     }
 }
 
@@ -196,6 +233,8 @@ renderers! {
         /// 0 means never collapse; lyrics use it.
         max_collapsed_lines: Option<u32>,
     }
+    /// Only its timed lyrics are understood.
+    ElementRenderer = "elementRenderer" { new_element: NewElement }
     MusicTastebuilderShelfRenderer = "musicTastebuilderShelfRenderer" { primary_text: Text, secondary_text: Option<Text>, action_button: Option<Only<ButtonRenderer>> }
     MessageRenderer = "messageRenderer" { text: Option<Text>, subtext: Option<Renderer>, button: Option<Only<ButtonRenderer>> }
     MessageSubtextRenderer = "messageSubtextRenderer" { text: Text }

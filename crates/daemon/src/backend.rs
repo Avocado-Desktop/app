@@ -7,8 +7,8 @@ use std::{
 
 use avocado_catalog::{Catalog, Song};
 use avocado_innertube::{
-    LikeStatus, PlayerResponse,
-    youtube::{Reply, SongError, YouTube},
+    LikeStatus, PageResponse, PlayerResponse,
+    youtube::{LYRICS, Reply, SongError, YouTube},
 };
 use bytes::Bytes;
 use serde::Deserialize;
@@ -34,11 +34,19 @@ pub struct Audio {
     pub served: Option<f64>,
     pub loudness_db: f64,
 }
-/// Something in the library was changed.
+/// Something passed through here that the desktop may show too.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
-    Rated { video_id: String, status: LikeStatus },
+    Rated {
+        video_id: String,
+        status: LikeStatus,
+    },
     Playlists,
+    /// A page of lyrics was read.
+    Lyrics {
+        page: String,
+        words: String,
+    },
 }
 pub enum File {
     Synthesized(Arc<Song>),
@@ -78,10 +86,17 @@ impl Backend {
 
     pub async fn post(&self, endpoint: &str, body: Body) -> Reply {
         let edit = edit_of(endpoint, &body);
+        let page =
+            body.get("browseId").and_then(Value::as_str).filter(|id| endpoint == "browse" && id.starts_with(LYRICS)).map(str::to_owned);
         let reply = self.answer(endpoint, body).await;
         if let Some(edit) = edit.filter(|_| (200..300).contains(&reply.status)) {
             // Fails when nobody wants to know
             let _ = self.edits.send(edit);
+        }
+        if let Some(page) = page
+            && let Some(words) = PageResponse::deserialize(&reply.json).ok().and_then(|response| response.lyrics())
+        {
+            let _ = self.edits.send(Edit::Lyrics { page, words });
         }
         reply
     }

@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use avocado_innertube::youtube::{SongError, YouTube};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use wiremock::matchers::{body_partial_json, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -30,6 +31,40 @@ fn client(server: &MockServer) -> YouTube {
 async fn requests(server: &MockServer, path: &str) -> Vec<Request> {
     let all = server.received_requests().await.unwrap_or_default();
     all.into_iter().filter(|it| it.url.path() == path).collect()
+}
+
+#[tokio::test]
+async fn lyrics_have_times_or_come_from_the_web() {
+    let server = server().await;
+    let phone = |id: &str, line: Value| {
+        let data = json!({ "timedLyricsData": [line], "sourceMessage": "Source: Me", "experiments": "lots" });
+        let model = json!({ "timedLyricsModel": { "lyricsData": data, "context": "lots" } });
+        let element = json!({ "contents": { "elementRenderer": { "newElement": { "type": { "componentType": { "model": model } } } } } });
+        let asked = json!({ "browseId": id, "context": { "client": { "clientName": "26" } } });
+        Mock::given(body_partial_json(asked)).respond_with(ResponseTemplate::new(200).set_body_json(element)).mount(&server)
+    };
+    phone("MPLYt_timed", json!({ "lyricLine": "La", "cueRange": { "startTimeMilliseconds": "1500", "endTimeMilliseconds": "2000" } }))
+        .await;
+    phone("MPLYt_untimed", json!({ "lyricLine": "La" })).await;
+    let web = json!({ "context": { "client": { "clientName": "WEB_REMIX" } } });
+    Mock::given(body_partial_json(web))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "contents": "web" })))
+        .mount(&server)
+        .await;
+
+    let youtube = client(&server);
+    let ask = async |id: &str| youtube.forward("browse", body(json!({ "browseId": id }))).await;
+    let timed = ask("MPLYt_timed").await;
+    assert!(!timed.json.to_string().contains("lots"));
+    let page = avocado_innertube::PageResponse::deserialize(timed.json).unwrap();
+    let Some(avocado_innertube::Renderer::ElementRenderer(element)) = &page.contents else { panic!("{page:?}") };
+    let lyrics = element.lyrics().unwrap();
+    assert_eq!((lyrics.timed_lyrics_data[0].start(), lyrics.source_message.as_deref()), (Some(1.5), Some("Source: Me")));
+    assert_eq!(page.lyrics().as_deref(), Some("La"));
+    // The phone app has no better answer, or none at all
+    for id in ["MPLYt_untimed", "MPLYt_refused"] {
+        assert_eq!(ask(id).await.json, json!({ "contents": "web" }));
+    }
 }
 
 #[tokio::test]

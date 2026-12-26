@@ -55,6 +55,18 @@ impl ListPart {
 }
 
 impl PageResponse {
+    /// The words on a page of lyrics, whichever way they came.
+    pub fn lyrics(&self) -> Option<String> {
+        let words = match self.contents.as_ref()? {
+            Renderer::ElementRenderer(element) => element.lyrics()?.plain(),
+            Renderer::SectionListRenderer(list) => list.contents.iter().find_map(|section| match section {
+                Renderer::MusicDescriptionShelfRenderer(shelf) => Some(shelf.description.plain()),
+                _ => None,
+            })?,
+            _ => return None,
+        };
+        (!words.trim().is_empty()).then_some(words)
+    }
     /// Of a continuation request.
     pub fn into_next_part(self) -> ListPart {
         let part = if let Some(page) = self.continuation_contents.into_values().next() {

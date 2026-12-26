@@ -11,11 +11,12 @@ use avocado_daemon::{
     protocol::Source,
     serve,
 };
-use avocado_innertube::LikeStatus;
+use avocado_innertube::{LikeStatus, PageResponse, Renderer};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, MouseButton, TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
+use serde::Deserialize;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
@@ -95,7 +96,10 @@ impl<'a> Session<'a> {
                 });
                 panic!("waited in vain for {what}; there are {labels:?}");
             }
-            thread::sleep(Duration::from_millis(10));
+            let step = Duration::from_millis(10);
+            thread::sleep(step);
+            // Timers have a clock of their own here
+            self.cx.background_executor.advance_clock(step);
         }
     }
     #[track_caller]
@@ -164,6 +168,27 @@ async fn changes_how_it_plays(cx: &mut TestAppContext) {
     let before = session.on_window(|window, _| window.is_fullscreen());
     session.press("f");
     assert_ne!(session.on_window(|window, _| window.is_fullscreen()), before);
+}
+
+#[gpui_kit::test]
+async fn lyrics_follow_the_song(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    session.click("Play Kettle");
+    session.click("Lyrics");
+    let page = serde_json::json!({ "browseId": "MPLYt_11rw0k3i5h9" });
+    let page = avocado_catalog::Catalog::open(None).respond("browse", page.as_object().unwrap(), "").unwrap();
+    let page = PageResponse::deserialize(page).unwrap();
+    let Some(Renderer::ElementRenderer(element)) = &page.contents else { panic!("{page:?}") };
+    let lines = &element.lyrics().unwrap().timed_lyrics_data;
+    let is_current = |window: &mut Window, line: usize| window.find_all_by_label(lines[line].words())[0].selected() == Some(true);
+
+    session.click(lines[1].words());
+    session.until("the clicked line", |window, _| is_current(window, 1));
+    let next = lines[2].start().unwrap();
+    session.on_window(|_, cx| stores(cx).player.clone().update(cx, |player, cx| player.seek(next - 0.5, cx)));
+    assert!(session.on_window(|window, _| is_current(window, 1)));
+    session.until("the next line", |window, _| is_current(window, 2));
+    assert!(session.on_window(|_, cx| stores(cx).player.read(cx).position()) >= next);
 }
 
 #[gpui_kit::test]

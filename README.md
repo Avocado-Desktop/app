@@ -73,16 +73,15 @@ do it, one after the other until one succeeds. They live in
 [Avocado-Desktop/components](https://github.com/Avocado-Desktop/components), which explains how they work:
 
 1. The YouTube resolver, with YouTube.js and BgUtils, in Deno
-2. yt-dlp, in a Python that uv sets up
+2. yt-dlp, in a Python made of WebAssembly, in Deno too
 
-With the `live` and `fixtures` sources, Avocado downloads them, Deno, uv and Python on its first start (about 330 MB on
-the disk, in `components/` of its data folder). A Deno, uv or Python of your own is neither used nor changed. After that
+With the `live` and `fixtures` sources, Avocado downloads them and Deno on its first start (about 160 MB on the disk, in
+`components/` of its data folder). A Deno of your own is neither used nor changed. After that
 it looks for updates at every start and once a day, and tries each one on a song before it switches over. Settings →
 Components shows them, can go back to the version before, and turns automatic updates off.
 
-Every download is checked against the checksum in the list of components, and that list comes over HTTPS from the latest
-release over there. So whoever can publish there can run code on your computer. Deno only lets its resolver reach
-YouTube and its own folders; yt-dlp has no such limits.
+The list of components comes over HTTPS, and every download has to match the checksum in it. Both resolvers run in Deno's
+sandbox: they reach the YouTube and Google hosts they need and their own folders, and nothing else on your computer.
 
 To try out another list, set `AVOCADO_COMPONENTS` to its address.
 

@@ -31,7 +31,7 @@ pub use run::{Answer, Found};
 pub const MANIFEST: &str = "https://github.com/Avocado-Desktop/components/releases/latest/download/manifest-v1.json";
 
 const ANSWER_LIMIT: Duration = Duration::from_secs(30);
-/// Downloads libraries, and Python.
+/// Downloads libraries.
 const PREPARE_LIMIT: Duration = Duration::from_secs(600);
 /// Between two updates, in seconds.
 const DAY: u64 = 24 * 60 * 60;

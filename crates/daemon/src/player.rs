@@ -1,0 +1,510 @@
+//! Owns the queue and the sound. Everything reaches it as a message, so nothing in here can happen at the same time as something else.
+use std::{sync::Arc, time::Duration};
+
+use avocado_innertube::{LikeTarget, WatchEndpoint, youtube::Reply};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
+
+use crate::{
+    audio::{self, LoadId, Output},
+    backend::{Audio, Backend, Body},
+    protocol::{Command, Event, ItemId, Repeat, Source, Status, Tabs},
+    queue::{More, Page, Queue, Song},
+    settings::Settings,
+};
+
+/// Songs in a row that wouldn't play before giving up, so a queue of them doesn't race to its end.
+const MAX_FAILURES: u32 = 3;
+/// How often the position is told. Windows count in between; the media controls of the desktop do not.
+const RESYNC: Duration = Duration::from_secs(1);
+
+pub enum Message {
+    Command(Command),
+    Audio(LoadId, audio::Event),
+    Loaded { request: u64, wanted: Option<String>, result: Answer },
+    Retuned { request: u64, result: Answer },
+    Extended { request: u64, by_automix: bool, result: Answer },
+    Added { next: bool, result: Answer },
+    Tabs { video_id: String, result: Answer },
+    Opened { opening: LoadId, result: Result<Audio, String> },
+}
+type Answer = Result<Value, String>;
+
+/// What the rest of the process sees of the player.
+#[derive(Clone)]
+pub struct Handle {
+    messages: mpsc::UnboundedSender<Message>,
+    events: broadcast::Sender<Event>,
+    now: watch::Receiver<Now>,
+    window_closed: Arc<Notify>,
+}
+/// Everything a newly connected window has to know, and all that the desktop shows.
+#[derive(Debug, Clone, Default)]
+pub struct Now {
+    pub status: Status,
+    pub queue: Arc<crate::protocol::QueueState>,
+    pub tabs: Arc<Tabs>,
+    pub song: Option<Song>,
+}
+impl Handle {
+    pub fn send(&self, command: Command) {
+        // Fails only while shutting down
+        let _ = self.messages.send(Message::Command(command));
+    }
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+    pub fn now(&self) -> watch::Receiver<Now> {
+        self.now.clone()
+    }
+    pub fn window_closed(&self) {
+        self.window_closed.notify_one();
+    }
+    pub async fn on_window_closed(&self) {
+        self.window_closed.notified().await;
+    }
+}
+
+pub struct Player {
+    backend: Arc<Backend>,
+    settings: Settings,
+    source_locked: bool,
+    output: Output,
+    queue: Queue,
+    messages: mpsc::UnboundedSender<Message>,
+    events: broadcast::Sender<Event>,
+    now: watch::Sender<Now>,
+
+    playing: bool,
+    loading: bool,
+    buffering: bool,
+    /// The current song is in the output.
+    loaded: bool,
+    seconds: Option<f64>,
+    served: Option<f64>,
+    loudness_db: f64,
+    /// Where to start once loaded.
+    start_at: f64,
+    tabs: Arc<Tabs>,
+    failures: u32,
+    extending: bool,
+    /// Each tells late answers from current ones.
+    request: u64,
+    opening: LoadId,
+}
+
+impl Player {
+    pub fn start(backend: Arc<Backend>, settings: Settings, source_locked: bool) -> std::io::Result<Handle> {
+        let (messages, mut received) = mpsc::unbounded_channel();
+        let (events, _) = broadcast::channel(256);
+        let (now, watch) = watch::channel(Now::default());
+        let to_self = messages.clone();
+        let output = Output::new(move |id, event| {
+            let _ = to_self.send(Message::Audio(id, event));
+        })?;
+        let handle = Handle { messages: messages.clone(), events: events.clone(), now: watch, window_closed: Arc::default() };
+        let mut player = Self {
+            backend,
+            settings,
+            source_locked,
+            output,
+            queue: Queue::default(),
+            messages,
+            events,
+            now,
+            playing: false,
+            loading: false,
+            buffering: false,
+            loaded: false,
+            seconds: None,
+            served: None,
+            loudness_db: 0.,
+            start_at: 0.,
+            tabs: Arc::default(),
+            failures: 0,
+            extending: false,
+            request: 0,
+            opening: 0,
+        };
+        player.apply_volume();
+        player.publish();
+        tokio::spawn(async move {
+            let mut resync = tokio::time::interval(RESYNC);
+            loop {
+                tokio::select! {
+                    message = received.recv() => match message {
+                        Some(message) => player.handle(message),
+                        None => return,
+                    },
+                    _ = resync.tick(), if player.playing => player.publish(),
+                }
+            }
+        });
+        Ok(handle)
+    }
+
+    fn handle(&mut self, message: Message) {
+        match message {
+            Message::Command(command) => self.obey(command),
+            Message::Audio(id, event) if id == self.opening && self.loaded => self.hear(event),
+            Message::Opened { opening, result } if opening == self.opening => match result {
+                Ok(audio) => self.play_audio(audio),
+                Err(reason) => self.failed(reason),
+            },
+            Message::Loaded { request, wanted, result } if request == self.request => self.loaded(wanted.as_deref(), result),
+            Message::Retuned { request, result } if request == self.request => match result {
+                Ok(response) => {
+                    self.queue.retune(Page::read(&response));
+                    self.queue_changed();
+                }
+                Err(error) => self.toast(error),
+            },
+            Message::Extended { request, by_automix, result } => {
+                self.extending = false;
+                if request == self.request {
+                    match result {
+                        Ok(response) if by_automix => self.queue.extend(Page::read(&response)),
+                        Ok(response) => self.queue.extend(Page::read_more(&response)),
+                        Err(_) => self.queue.end_here(),
+                    }
+                    self.queue_changed();
+                }
+            }
+            Message::Added { next, result } => self.added(next, result),
+            Message::Tabs { video_id, result } => self.got_tabs(&video_id, result),
+            // About something that was replaced meanwhile
+            Message::Audio(..) | Message::Opened { .. } | Message::Loaded { .. } | Message::Retuned { .. } => {}
+        }
+    }
+
+    fn obey(&mut self, command: Command) {
+        match command {
+            Command::Load(endpoint) => {
+                self.request += 1;
+                self.loading = true;
+                let (request, wanted) = (self.request, endpoint.video_id.clone());
+                self.ask("next", watch_body(&endpoint), move |result| Message::Loaded { request, wanted, result });
+            }
+            Command::Retune(endpoint) if self.queue.current().is_some() => {
+                self.request += 1;
+                let request = self.request;
+                self.ask("next", watch_body(&endpoint), move |result| Message::Retuned { request, result });
+            }
+            Command::Add { target, next } => {
+                self.ask("music/get_queue", queue_body(&target), move |result| Message::Added { next, result });
+            }
+            Command::Remove(id) => self.remove(id),
+            Command::Move { item, to } => {
+                self.queue.move_to(item, to);
+                self.queue_changed();
+            }
+            Command::Jump(id) if self.queue.jump(id) => self.begin(true),
+            Command::Toggle => self.set_playing(!self.playing),
+            Command::Play => self.set_playing(true),
+            Command::Pause => self.set_playing(false),
+            Command::Next if self.queue.next() => self.begin(true),
+            // Like most players: restarts the song unless it has only just begun
+            Command::Previous if self.position() > 3. || !self.queue.previous() => self.seek(0.),
+            Command::Previous => self.begin(true),
+            Command::Seek(seconds) => self.seek(seconds),
+            Command::SeekBy(seconds) => self.seek(self.position() + seconds),
+            Command::Shuffle if self.queue.current().is_some() => {
+                self.queue.shuffle();
+                self.toast("Queue shuffled");
+                self.queue_changed();
+            }
+            Command::CycleRepeat => self.queue.cycle_repeat(),
+            Command::SetAutoplay(on) => {
+                self.settings.autoplay = on;
+                self.settings.save();
+                self.extend(false);
+            }
+            Command::SetVolume { volume, muted } if volume.is_finite() => {
+                self.settings.volume = volume.clamp(0., 100.);
+                self.settings.muted = muted;
+                self.settings.save();
+                self.apply_volume();
+            }
+            Command::LoadMore => self.extend(true),
+            Command::RefreshTabs => self.refresh_tabs(),
+            Command::SetSource(source) => self.set_source(source),
+            // For the rest of the process
+            Command::Show { token } => self.emit(Event::Show { token }),
+            Command::Quit => self.emit(Event::Quit),
+            Command::Retune(_) | Command::Jump(_) | Command::Next | Command::Shuffle | Command::SetVolume { .. } => {}
+        }
+        self.publish();
+    }
+
+    // Asking and telling
+
+    fn ask(&self, endpoint: &'static str, body: Value, message: impl FnOnce(Answer) -> Message + Send + 'static) {
+        let (backend, messages) = (self.backend.clone(), self.messages.clone());
+        let body = if let Value::Object(body) = body { body } else { Body::new() };
+        tokio::spawn(async move {
+            let Reply { status, json } = backend.post(endpoint, body).await;
+            let result = if (200..300).contains(&status) {
+                Ok(json)
+            } else {
+                let reason = json.pointer("/error/message").and_then(Value::as_str);
+                Err(reason.unwrap_or("Could not load the queue.").to_owned())
+            };
+            let _ = messages.send(message(result));
+        });
+    }
+    fn emit(&self, event: Event) {
+        // Fails when no window is open
+        let _ = self.events.send(event);
+    }
+    fn toast(&self, text: impl Into<String>) {
+        self.emit(Event::Toast(text.into()));
+    }
+    fn publish(&self) {
+        let status = self.status();
+        self.now.send_if_modified(|now| {
+            let changed = now.status != status || now.song.as_ref() != self.queue.current();
+            if changed {
+                now.song = self.queue.current().cloned();
+                now.status = status.clone();
+                self.emit(Event::Status(status));
+            }
+            changed
+        });
+    }
+    fn queue_changed(&self) {
+        let queue = Arc::new(self.queue.state());
+        self.now.send_modify(|now| now.queue = queue.clone());
+        // Before the status, which refers to its rows
+        self.emit(Event::Queue(queue));
+        self.publish();
+    }
+    fn set_tabs(&mut self, tabs: Tabs) {
+        self.tabs = Arc::new(tabs);
+        self.now.send_modify(|now| now.tabs = self.tabs.clone());
+        self.emit(Event::Tabs(self.tabs.clone()));
+    }
+    fn status(&self) -> Status {
+        Status {
+            current: self.queue.current().map(|song| song.id),
+            loading: self.loading,
+            playing: self.playing,
+            buffering: self.buffering,
+            position: self.position(),
+            duration: self.duration(),
+            repeat: self.queue.repeat,
+            autoplay: self.settings.autoplay,
+            volume: self.settings.volume,
+            muted: self.settings.muted,
+            has_next: self.queue.has_next(),
+        }
+    }
+    fn position(&self) -> f64 {
+        self.output.position().filter(|_| self.loaded).unwrap_or(self.start_at)
+    }
+    fn duration(&self) -> f64 {
+        self.seconds.or_else(|| self.queue.current().map(Song::seconds)).unwrap_or_default()
+    }
+
+    // The queue
+
+    fn loaded(&mut self, wanted: Option<&str>, result: Answer) {
+        self.loading = false;
+        match result.map(|response| Page::read(&response)) {
+            Ok(mut page) => {
+                let tabs = Tabs { video_id: page.video_id.take(), tabs: std::mem::take(&mut page.tabs) };
+                if self.queue.load(page, wanted) {
+                    self.set_tabs(tabs);
+                    self.begin(true);
+                    self.emit(Event::Loaded);
+                } else {
+                    self.toast("This queue is empty.");
+                }
+            }
+            Err(error) => self.toast(error),
+        }
+        self.publish();
+    }
+    fn added(&mut self, next: bool, result: Answer) {
+        let response = match result {
+            Ok(response) => response,
+            Err(error) => return self.toast(error),
+        };
+        let found = response.get("queueDatas").and_then(Value::as_array).into_iter().flatten();
+        let songs: Vec<_> = found.filter_map(|data| data.pointer("/content/playlistPanelVideoRenderer").cloned()).collect();
+        if songs.is_empty() {
+            return;
+        }
+        let what = if songs.len() == 1 { "Song".into() } else { format!("{} songs", songs.len()) };
+        self.toast(format!("{what} {}", if next { "will play next" } else { "added to queue" }));
+        if self.queue.insert(songs, next) { self.begin(true) } else { self.queue_changed() }
+    }
+    fn remove(&mut self, id: ItemId) {
+        if !self.queue.remove(id) {
+            self.queue_changed();
+        } else if self.queue.current().is_some() {
+            self.begin(self.playing);
+        } else {
+            self.stop();
+            self.queue_changed();
+        }
+    }
+    /// Near the end, asks for more songs.
+    fn extend(&mut self, now: bool) {
+        let Some(more) = self.queue.wants_more(self.settings.autoplay, now).filter(|_| !self.extending) else { return };
+        self.extending = true;
+        let by_automix = matches!(more, More::Automix(_));
+        let body = match more {
+            More::Continuation(continuation) => json!({ "continuation": continuation }),
+            More::Automix(endpoint) => watch_body(&endpoint),
+        };
+        let request = self.request;
+        self.ask("next", body, move |result| Message::Extended { request, by_automix, result });
+    }
+    fn refresh_tabs(&mut self) {
+        let Some(song) = self.queue.current().filter(|song| self.tabs.video_id.as_ref() != Some(&song.video_id)) else { return };
+        let video_id = song.video_id.clone();
+        self.set_tabs(Tabs { video_id: Some(video_id.clone()), tabs: Vec::new() });
+        let body = json!({ "videoId": video_id, "playlistId": self.queue.playlist_id() });
+        self.ask("next", body, move |result| Message::Tabs { video_id, result });
+    }
+    fn got_tabs(&mut self, video_id: &str, result: Answer) {
+        let Ok(page) = result.map(|response| Page::read(&response)) else { return };
+        // A recorded response may be about a different song of the same playlist
+        if page.video_id.as_deref() == Some(video_id) && self.queue.current().is_some_and(|song| song.video_id == video_id) {
+            self.set_tabs(Tabs { video_id: page.video_id, tabs: page.tabs });
+        }
+    }
+    fn set_source(&mut self, source: Source) {
+        if self.source_locked || source == Source::Fixtures || source == self.backend.source() {
+            return;
+        }
+        self.backend.set_source(source);
+        self.settings.source = source;
+        self.settings.save();
+        self.request += 1;
+        self.loading = false;
+        self.stop();
+        self.queue.clear();
+        self.set_tabs(Tabs::default());
+        self.queue_changed();
+        self.emit(Event::Source { source, locked: false });
+    }
+
+    // The sound
+
+    fn unload(&mut self) {
+        self.opening += 1;
+        self.loaded = false;
+        (self.seconds, self.served, self.loudness_db, self.start_at) = (None, None, 0., 0.);
+        self.output.unload();
+    }
+    fn stop(&mut self) {
+        self.unload();
+        (self.playing, self.buffering) = (false, false);
+    }
+    /// Starts the current song.
+    fn begin(&mut self, play: bool) {
+        self.unload();
+        self.queue_changed();
+        self.set_playing(play);
+        self.extend(false);
+    }
+    fn set_playing(&mut self, playing: bool) {
+        let Some(song) = self.queue.current() else { return };
+        let video_id = song.video_id.clone();
+        self.playing = playing;
+        self.buffering = playing && !self.loaded;
+        if self.loaded {
+            self.output.set_playing(playing);
+        } else if playing {
+            self.opening += 1;
+            let (opening, backend, messages) = (self.opening, self.backend.clone(), self.messages.clone());
+            tokio::spawn(async move {
+                let result = backend.audio(&video_id).await;
+                let _ = messages.send(Message::Opened { opening, result });
+            });
+        }
+        self.publish();
+    }
+    fn play_audio(&mut self, audio: Audio) {
+        (self.seconds, self.served, self.loudness_db) = (audio.seconds, audio.served, audio.loudness_db);
+        if self.served.is_some_and(|served| self.start_at >= served) {
+            self.start_at = 0.;
+        }
+        self.loaded = true;
+        self.apply_volume();
+        self.output.load(self.opening, audio.media, self.start_at, self.playing);
+        self.publish();
+    }
+    fn hear(&mut self, event: audio::Event) {
+        match event {
+            audio::Event::Playing => {
+                self.failures = 0;
+                self.buffering = false;
+            }
+            audio::Event::Waiting => self.buffering = self.playing,
+            audio::Event::Ended => self.ended(),
+            audio::Event::Failed(reason) => self.failed(reason),
+        }
+        self.publish();
+    }
+    fn ended(&mut self) {
+        if self.queue.repeat == Repeat::One {
+            return self.output.seek(0.);
+        }
+        if self.served.is_some() {
+            self.explain_cut();
+        }
+        if self.queue.next() {
+            self.begin(true);
+        } else {
+            // Pressing play starts it over
+            self.unload();
+            self.playing = false;
+        }
+    }
+    /// Skips a song that won't play, but gives up after a few.
+    fn failed(&mut self, reason: String) {
+        self.toast(reason);
+        self.failures += 1;
+        if self.playing && self.failures < MAX_FAILURES && self.queue.advance() {
+            return self.begin(true);
+        }
+        self.failures = 0;
+        self.stop();
+        self.publish();
+    }
+    fn seek(&mut self, seconds: f64) {
+        if self.queue.current().is_none() || !seconds.is_finite() {
+            return;
+        }
+        let to = seconds.clamp(0., self.duration());
+        if self.served.is_some_and(|served| to >= served) {
+            return self.explain_cut();
+        }
+        self.start_at = to;
+        if self.loaded {
+            self.output.seek(to);
+        }
+        self.emit(Event::Status(Status { position: to, ..self.status() }));
+    }
+    fn explain_cut(&self) {
+        let served = self.served.unwrap_or_default().floor();
+        self.toast(format!("YouTube only sends the first {served} seconds of this song."));
+    }
+    /// Turns loud songs down to the common level. Quiet ones stay, as on YouTube: there is no headroom to raise them.
+    fn apply_volume(&self) {
+        let gain = 10f64.powf(-self.loudness_db.max(0.) / 20.) as f32;
+        self.output.set_volume(if self.settings.muted { 0. } else { self.settings.volume / 100. * gain });
+    }
+}
+
+fn watch_body(endpoint: &WatchEndpoint) -> Value {
+    serde_json::to_value(endpoint).unwrap_or_default()
+}
+fn queue_body(target: &LikeTarget) -> Value {
+    match (&target.video_id, &target.playlist_id) {
+        (Some(video_id), _) => json!({ "videoIds": [video_id] }),
+        (None, playlist_id) => json!({ "playlistId": playlist_id }),
+    }
+}

@@ -1,0 +1,231 @@
+//! Turns a file into samples, on a thread of its own so that a slow read never reaches the sound card.
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst},
+        mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    },
+    thread,
+    time::Duration,
+};
+
+use symphonia::core::{
+    codecs::{audio::AudioDecoder, registry::CodecRegistry},
+    errors::Error,
+    formats::{FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
+    io::{MediaSource, MediaSourceStream},
+    units::Time,
+};
+
+/// Packets decoded ahead: a second or so.
+const AHEAD: usize = 48;
+
+pub struct Chunk {
+    epoch: u64,
+    /// Seconds into the song.
+    pub start: f64,
+    pub samples: Vec<f32>,
+}
+
+impl Chunk {
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+#[derive(Default)]
+pub struct Shared {
+    /// Raised by every seek; samples from before it are dropped.
+    epoch: AtomicU64,
+    seek_to: Mutex<f64>,
+    closed: AtomicBool,
+    /// 1 + the epoch in which everything was decoded and sent. Tagged, so a seek at that moment can't be mistaken for the end.
+    drained: AtomicU64,
+    pub playing: AtomicBool,
+    /// Has nothing to play although it should.
+    pub starved: AtomicBool,
+    /// 1 + the epoch that was played to its end.
+    ended: AtomicU64,
+    position: AtomicU64,
+    volume: AtomicU32,
+}
+impl Shared {
+    pub fn has_ended(&self) -> bool {
+        self.ended.load(SeqCst) == self.epoch.load(SeqCst) + 1
+    }
+    pub fn position(&self) -> f64 {
+        f64::from_bits(self.position.load(SeqCst))
+    }
+    pub fn set_position(&self, seconds: f64) {
+        self.position.store(seconds.to_bits(), SeqCst);
+    }
+    pub fn volume(&self) -> f32 {
+        f32::from_bits(self.volume.load(SeqCst))
+    }
+    pub fn set_volume(&self, volume: f32) {
+        self.volume.store(volume.to_bits(), SeqCst);
+    }
+}
+
+/// A song being decoded.
+pub struct Track {
+    pub shared: Arc<Shared>,
+    pub channels: u16,
+    pub rate: u32,
+    chunks: Arc<Mutex<Receiver<Chunk>>>,
+    decoder: thread::Thread,
+}
+
+struct Reader {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track: u32,
+}
+
+impl Track {
+    /// Blocks until the start of the file was read.
+    pub fn open(media: Box<dyn MediaSource>, at: f64) -> Result<Self, Error> {
+        let stream = MediaSourceStream::new(media, Default::default());
+        let format = symphonia::default::get_probe().probe(&Hint::new(), stream, Default::default(), Default::default())?;
+        let track = format.default_track(TrackType::Audio).ok_or(Error::Unsupported("no audio in this file"))?;
+        let codec = track.codec_params.as_ref().and_then(|params| params.audio()).ok_or(Error::Unsupported("unknown codec"))?;
+        let mut codecs = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut codecs);
+        codecs.register_audio_decoder::<symphonia_adapter_libopus::OpusDecoder>();
+        let decoder = codecs.make_audio_decoder(codec, &Default::default())?;
+        let channels = codec.channels.as_ref().map_or(2, |channels| channels.count() as u16).max(1);
+        let rate = codec.sample_rate.filter(|rate| *rate > 0).ok_or(Error::Unsupported("unknown sample rate"))?;
+        let reader = Reader { track: track.id, format, decoder };
+
+        let shared = Arc::new(Shared::default());
+        if at > 0. {
+            *shared.seek_to.lock().unwrap_or_else(|e| e.into_inner()) = at;
+            shared.set_position(at);
+            shared.epoch.store(1, SeqCst);
+        }
+        let (send, chunks) = sync_channel(AHEAD);
+        let worker = thread::Builder::new().name("decode".into()).spawn({
+            let shared = shared.clone();
+            move || reader.run(&shared, &send)
+        })?;
+        Ok(Self { shared, channels, rate, chunks: Arc::new(Mutex::new(chunks)), decoder: worker.thread().clone() })
+    }
+    pub fn seek(&self, seconds: f64) {
+        *self.shared.seek_to.lock().unwrap_or_else(|e| e.into_inner()) = seconds;
+        self.shared.set_position(seconds);
+        self.shared.epoch.fetch_add(1, SeqCst);
+        // Makes room, in case the decoder waits for some
+        let chunks = self.chunks.lock().unwrap_or_else(|e| e.into_inner());
+        while chunks.try_recv().is_ok() {}
+        self.decoder.unpark();
+    }
+    pub fn feed(&self) -> Feed {
+        Feed { shared: self.shared.clone(), chunks: self.chunks.clone() }
+    }
+}
+impl Drop for Track {
+    fn drop(&mut self) {
+        self.shared.closed.store(true, SeqCst);
+        if let Ok(chunks) = self.chunks.lock() {
+            while chunks.try_recv().is_ok() {}
+        }
+        self.decoder.unpark();
+    }
+}
+
+/// Where the sound card's side takes its samples from.
+pub struct Feed {
+    pub shared: Arc<Shared>,
+    chunks: Arc<Mutex<Receiver<Chunk>>>,
+}
+impl Feed {
+    pub fn is_closed(&self) -> bool {
+        self.shared.closed.load(SeqCst)
+    }
+    pub fn epoch(&self) -> u64 {
+        self.shared.epoch.load(SeqCst)
+    }
+    /// Never waits.
+    pub fn next(&self) -> Option<Chunk> {
+        // Held only while seeking or closing
+        let chunks = self.chunks.try_lock().ok()?;
+        let epoch = self.shared.epoch.load(SeqCst);
+        loop {
+            // Read first: what was sent before it was set is still in the channel
+            let drained = self.shared.drained.load(SeqCst) == epoch + 1;
+            match chunks.try_recv() {
+                Ok(chunk) if chunk.epoch == epoch => {
+                    self.shared.starved.store(false, SeqCst);
+                    return Some(chunk);
+                }
+                Ok(_) => {}
+                Err(TryRecvError::Empty) if !drained => {
+                    self.shared.starved.store(true, SeqCst);
+                    return None;
+                }
+                Err(_) => {
+                    self.shared.ended.store(epoch + 1, SeqCst);
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+impl Reader {
+    fn run(mut self, shared: &Shared, chunks: &SyncSender<Chunk>) {
+        let mut epoch = 0;
+        while !shared.closed.load(SeqCst) {
+            let wanted = shared.epoch.load(SeqCst);
+            if wanted != epoch {
+                epoch = wanted;
+                let to = *shared.seek_to.lock().unwrap_or_else(|e| e.into_inner());
+                self.seek(to);
+            }
+            match self.decode(epoch) {
+                Some(chunk) => {
+                    // Fails when the song was closed
+                    if chunks.send(chunk).is_err() {
+                        return;
+                    }
+                }
+                None => {
+                    shared.drained.store(epoch + 1, SeqCst);
+                    // Until a seek, for repeating the song
+                    while shared.epoch.load(SeqCst) == epoch && !shared.closed.load(SeqCst) {
+                        thread::park_timeout(Duration::from_millis(500));
+                    }
+                }
+            }
+        }
+    }
+    fn seek(&mut self, seconds: f64) {
+        let Some(time) = Time::try_from_secs_f64(seconds) else { return };
+        let to = SeekTo::Time { time, track_id: Some(self.track) };
+        if let Err(error) = self.format.seek(SeekMode::Accurate, to) {
+            tracing::warn!("Seeking to {seconds:.1} s: {error}");
+        }
+        self.decoder.reset();
+    }
+    /// The next packet with sound in it. A file that was cut short ends with an error, which is as good as its end.
+    fn decode(&mut self, epoch: u64) -> Option<Chunk> {
+        loop {
+            let packet = self.format.next_packet().ok()??;
+            if packet.track_id != self.track {
+                continue;
+            }
+            let start = self.seconds(packet.pts);
+            let Ok(audio) = self.decoder.decode(&packet) else { continue };
+            if audio.samples_interleaved() == 0 {
+                continue;
+            }
+            let mut samples = vec![0.; audio.samples_interleaved()];
+            audio.copy_to_slice_interleaved(&mut samples);
+            return Some(Chunk { epoch, start, samples });
+        }
+    }
+    fn seconds(&self, at: symphonia::core::units::Timestamp) -> f64 {
+        let base = self.format.tracks().iter().find(|track| track.id == self.track).and_then(|track| track.time_base);
+        base.and_then(|base| base.calc_time(at)).map_or(0., |time| time.as_secs_f64())
+    }
+}

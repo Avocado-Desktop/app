@@ -1,0 +1,177 @@
+//! Answers requests in the InnerTube format from whichever source is chosen. Everything above it is unaware of the difference.
+use std::{
+    io::{self, Cursor, Read, Seek, SeekFrom},
+    path::PathBuf,
+    sync::{Arc, Mutex, RwLock},
+};
+
+use avocado_catalog::{Catalog, Song};
+use avocado_innertube::{
+    PlayerResponse,
+    youtube::{Reply, SongError, YouTube},
+};
+use bytes::Bytes;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::{audio::MediaSource, fixtures::Fixtures, instance::Paths, protocol::Source};
+
+/// Links of the catalog lead nowhere outside this app, so they get a scheme of their own.
+const SHARE_ORIGIN: &str = "avocado:/";
+
+pub type Body = Map<String, Value>;
+
+pub fn failure(status: u16, message: &str, name: &str) -> Reply {
+    Reply { status, json: json!({ "error": { "code": status, "message": message, "status": name } }) }
+}
+
+/// A song ready to be decoded, and what the server said about it.
+pub struct Audio {
+    pub media: Box<dyn MediaSource>,
+    pub seconds: Option<f64>,
+    /// Seconds there is audio for, when that is not the whole song.
+    pub served: Option<f64>,
+    pub loudness_db: f64,
+}
+pub enum File {
+    Synthesized(Arc<Song>),
+    Fetched(Bytes, String),
+}
+
+pub struct Backend {
+    catalog: Arc<Catalog>,
+    fixtures: Mutex<Fixtures>,
+    fixtures_folder: PathBuf,
+    youtube: YouTube,
+    source: RwLock<Source>,
+}
+impl Backend {
+    pub fn new(paths: &Paths, source: Source, youtube: YouTube) -> Self {
+        Self {
+            catalog: Arc::new(Catalog::open(Some(paths.data.join("library.json")))),
+            fixtures: Mutex::default(),
+            fixtures_folder: paths.fixtures(),
+            youtube,
+            source: RwLock::new(source),
+        }
+    }
+    pub fn source(&self) -> Source {
+        *self.source.read().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn set_source(&self, source: Source) {
+        *self.source.write().unwrap_or_else(|e| e.into_inner()) = source;
+    }
+
+    pub async fn post(&self, endpoint: &str, body: Body) -> Reply {
+        if !avocado_catalog::ENDPOINTS.contains(&endpoint) {
+            return failure(404, "There is no such endpoint.", "NOT_FOUND");
+        }
+        match self.source() {
+            Source::Catalog => self.ask_catalog(endpoint, body).await,
+            _ if endpoint == "player" => self.real_song(body.get("videoId").and_then(Value::as_str).unwrap_or_default()).await,
+            Source::Live => self.youtube.forward(endpoint, body).await,
+            Source::Fixtures => {
+                let mut fixtures = self.fixtures.lock().unwrap_or_else(|e| e.into_inner());
+                fixtures.refresh(&self.fixtures_folder);
+                let missing = || failure(404, "That was not recorded. Fixtures only replay a few captured pages.", "NOT_FOUND");
+                fixtures.respond(endpoint, &body).map_or_else(missing, |json| Reply { status: 200, json })
+            }
+        }
+    }
+    async fn ask_catalog(&self, endpoint: &str, body: Body) -> Reply {
+        let (catalog, endpoint) = (self.catalog.clone(), endpoint.to_owned());
+        // Quick, except for the first `player` of a song, which composes it
+        let response = tokio::task::spawn_blocking(move || catalog.respond(&endpoint, &body, SHARE_ORIGIN)).await.ok().flatten();
+        let Some(Value::Object(response)) = response else {
+            return failure(404, "Requested entity was not found.", "NOT_FOUND");
+        };
+        let mut json = json!({ "responseContext": { "serviceTrackingParams": [] }, "trackingParams": "" });
+        if let Some(envelope) = json.as_object_mut() {
+            envelope.extend(response);
+        }
+        Reply { status: 200, json }
+    }
+    async fn real_song(&self, video_id: &str) -> Reply {
+        if !is_video_id(video_id) {
+            return failure(400, "Not a video id.", "INVALID_ARGUMENT");
+        }
+        match self.youtube.opening(video_id).await {
+            Ok(song) => Reply { status: 200, json: song.player_response.clone() },
+            Err(SongError::Refused(reason)) => {
+                Reply { status: 200, json: json!({ "playabilityStatus": { "status": "UNPLAYABLE", "reason": reason } }) }
+            }
+            Err(error) => {
+                tracing::warn!("Audio of {video_id}: {error}");
+                failure(502, "YouTube could not be reached for this song.", "UNAVAILABLE")
+            }
+        }
+    }
+
+    /// The file behind the address in a `player` response.
+    pub async fn file(&self, video_id: &str) -> Option<File> {
+        if self.source() == Source::Catalog {
+            return self.catalog.song(video_id).map(File::Synthesized);
+        }
+        let song = self.youtube.opening(video_id).await.ok().filter(|_| is_video_id(video_id))?;
+        Some(File::Fetched(song.bytes.clone(), song.mime_type.clone()))
+    }
+    /// Errors are fit to be shown.
+    pub async fn audio(&self, video_id: &str) -> Result<Audio, String> {
+        let Reply { json, .. } = self.post("player", Body::from_iter([("videoId".into(), video_id.into())])).await;
+        if let Some(message) = json.pointer("/error/message").and_then(Value::as_str) {
+            return Err(message.into());
+        }
+        let response = PlayerResponse::deserialize(json).unwrap_or_default();
+        let format = response.streaming_data.unwrap_or_default().adaptive_formats.into_iter();
+        let format = format.filter(|_| response.playability_status.status == "OK").find(|f| f.url.is_some());
+        let unavailable = || response.playability_status.reason.clone().unwrap_or_else(|| "This song is not available.".into());
+        let format = format.ok_or_else(unavailable)?;
+        let media: Box<dyn MediaSource> = match self.file(video_id).await.ok_or_else(unavailable)? {
+            File::Synthesized(song) => Box::new(SongReader { song, at: 0 }),
+            File::Fetched(bytes, _) => Box::new(Cursor::new(bytes)),
+        };
+        let seconds = |field: Option<String>| field?.parse::<f64>().ok().map(|ms| ms / 1000.);
+        Ok(Audio {
+            media,
+            seconds: seconds(format.approx_duration_ms),
+            served: seconds(format.served_duration_ms),
+            loudness_db: format.loudness_db.unwrap_or_default(),
+        })
+    }
+}
+
+fn is_video_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+struct SongReader {
+    song: Arc<Song>,
+    at: u64,
+}
+impl Read for SongReader {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let bytes = self.song.read(self.at, into.len());
+        into[..bytes.len()].copy_from_slice(&bytes);
+        self.at += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+}
+impl Seek for SongReader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::End(by) => self.song.len().checked_add_signed(by),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+        };
+        self.at = at.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+impl MediaSource for SongReader {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.song.len())
+    }
+}

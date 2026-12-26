@@ -1,0 +1,112 @@
+//! The window's side of the connection.
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use futures::{SinkExt, StreamExt};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+use url::Url;
+
+use crate::{
+    instance::Address,
+    protocol::{Command, Event, Health},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(40);
+
+/// Cheap to clone. Its methods need a tokio runtime.
+#[derive(Debug, Clone)]
+pub struct Client {
+    http: reqwest::Client,
+    base: Url,
+    authorization: HeaderValue,
+}
+impl Client {
+    pub fn new(address: &Address) -> Result<Self> {
+        let mut authorization = HeaderValue::from_str(&format!("Bearer {}", address.token))?;
+        authorization.set_sensitive(true);
+        let headers = HeaderMap::from_iter([(AUTHORIZATION, authorization.clone())]);
+        // Never through a proxy, and never on to somewhere else: the token goes with every request
+        let http = reqwest::Client::builder().default_headers(headers).no_proxy().redirect(reqwest::redirect::Policy::none());
+        Ok(Self { http: http.timeout(TIMEOUT).build()?, base: address.url.parse()?, authorization })
+    }
+    fn url(&self, path: &str) -> Result<Url> {
+        let url = self.base.join(path)?;
+        if url.origin() != self.base.origin() {
+            bail!("not an address of the background process: {path}");
+        }
+        Ok(url)
+    }
+
+    pub async fn health(&self) -> Result<Health> {
+        let request = self.http.get(self.url("/health")?).timeout(Duration::from_secs(2));
+        Ok(request.send().await?.error_for_status()?.json().await?)
+    }
+    /// For when there is no [`connect`](Self::connect)ion.
+    pub async fn send(&self, command: &Command) -> Result<()> {
+        self.http.post(self.url("/command")?).json(command).send().await?.error_for_status()?;
+        Ok(())
+    }
+    /// A call in the InnerTube format. Errors are fit to be shown.
+    pub async fn post(&self, endpoint: &str, body: Value) -> Result<Value> {
+        let context = json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": env!("CARGO_PKG_VERSION"), "hl": "en" } });
+        let mut request = json!({ "context": context });
+        if let (Some(request), Value::Object(body)) = (request.as_object_mut(), body) {
+            request.extend(body.into_iter().filter(|(_, value)| !value.is_null()));
+        }
+        let sent = self.http.post(self.url(&format!("/youtubei/v1/{endpoint}"))?).json(&request).send().await;
+        let response = sent.map_err(|error| {
+            tracing::warn!("{endpoint}: {error}");
+            anyhow!("Avocado’s background process is not responding.")
+        })?;
+        let ok = response.status().is_success();
+        let json: Option<Value> = response.json().await.ok();
+        match json {
+            Some(json) if ok => Ok(json),
+            json => {
+                let message = json.as_ref().and_then(|json| json.pointer("/error/message")?.as_str());
+                Err(anyhow!("{}", message.unwrap_or("That didn’t work.")))
+            }
+        }
+    }
+    /// A file, such as a cover, by its path.
+    pub async fn file(&self, path: &str) -> Result<(u16, Vec<u8>)> {
+        let response = self.http.get(self.url(path)?).send().await?;
+        Ok((response.status().as_u16(), response.bytes().await?.into()))
+    }
+
+    /// Commands to send, and events until the connection ends. The first events describe the current state.
+    pub async fn connect(&self) -> Result<(mpsc::UnboundedSender<Command>, mpsc::UnboundedReceiver<Event>)> {
+        let mut url = self.url("/events")?;
+        url.set_scheme("ws").map_err(|()| anyhow!("the address has no host"))?;
+        let mut request = url.as_str().into_client_request()?;
+        request.headers_mut().insert(AUTHORIZATION, self.authorization.clone());
+        let (socket, _) = tokio_tungstenite::connect_async(request).await.context("connecting to the background process")?;
+        let (mut sink, mut stream) = socket.split();
+        let (commands, mut to_send) = mpsc::unbounded_channel::<Command>();
+        let (received, events) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    command = to_send.recv() => {
+                        let Some(command) = command else { break };
+                        let Ok(json) = serde_json::to_string(&command) else { continue };
+                        if sink.send(Message::text(json)).await.is_err() { break }
+                    }
+                    message = stream.next() => match message {
+                        Some(Ok(Message::Text(json))) => match serde_json::from_str(&json) {
+                            Ok(event) => if received.send(event).is_err() { break },
+                            Err(error) => tracing::warn!("Not an event: {error}"),
+                        },
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                        Some(Ok(_)) => {}
+                    }
+                }
+            }
+            let _ = sink.close().await;
+        });
+        Ok((commands, events))
+    }
+}

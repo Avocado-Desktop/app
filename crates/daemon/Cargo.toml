@@ -12,7 +12,7 @@ workspace = true
 default = ["server"]
 # Without it only the protocol and its client are built, which is all the window needs.
 server = [
-    "avocado-innertube/youtube", "dep:avocado-catalog", "dep:axum", "dep:bytes", "dep:fs4", "dep:ksni", "dep:rand", "dep:rodio",
+    "avocado-innertube/youtube", "dep:avocado-catalog", "dep:axum", "dep:bytes", "dep:ksni", "dep:rand", "dep:resvg", "dep:rodio",
     "dep:souvlaki", "dep:symphonia", "dep:symphonia-adapter-libopus", "dep:tower-http",
 ]
 
@@ -24,7 +24,6 @@ futures.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
@@ -32,14 +31,16 @@ url.workspace = true
 avocado-catalog = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
-fs4 = { workspace = true, optional = true }
-ksni = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
+resvg = { workspace = true, optional = true }
 rodio = { workspace = true, optional = true }
-souvlaki = { workspace = true, optional = true }
 symphonia = { workspace = true, optional = true }
 symphonia-adapter-libopus = { workspace = true, optional = true }
 tower-http = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { workspace = true, optional = true }
+souvlaki = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

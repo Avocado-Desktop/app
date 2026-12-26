@@ -3,11 +3,14 @@ use std::{fs, path::PathBuf};
 use gpui_kit::{AppContext, Context};
 use serde::{Deserialize, Serialize};
 
-/// How this window was left. The background process keeps its own settings.
+use super::{EXPLORE, LIBRARY, Place};
+
+/// What concerns only the window. The background process keeps its own settings.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub mini_guide: bool,
+    pub start: StartPage,
     #[serde(skip)]
     file: Option<PathBuf>,
 }
@@ -16,8 +19,8 @@ impl Prefs {
         let saved = fs::read(&file).ok().and_then(|json| serde_json::from_slice(&json).ok());
         Self { file: Some(file), ..saved.unwrap_or_default() }
     }
-    pub fn toggle_guide(&mut self, cx: &mut Context<Self>) {
-        self.mini_guide = !self.mini_guide;
+    pub fn change(&mut self, change: impl FnOnce(&mut Self), cx: &mut Context<Self>) {
+        change(self);
         cx.notify();
         let (Some(file), Ok(json)) = (self.file.clone(), serde_json::to_vec(self)) else { return };
         let written = cx.background_spawn(async move { avocado_daemon::instance::write_atomically(&file, &json) });
@@ -27,5 +30,32 @@ impl Prefs {
             }
         })
         .detach();
+    }
+}
+
+/// The page that a new window shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartPage {
+    #[default]
+    Home,
+    Explore,
+    Library,
+}
+impl StartPage {
+    pub const ALL: [Self; 3] = [Self::Home, Self::Explore, Self::Library];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Explore => "Explore",
+            Self::Library => "Library",
+        }
+    }
+    pub fn place(self) -> Place {
+        match self {
+            Self::Home => Place::home(),
+            Self::Explore => Place::browse(EXPLORE),
+            Self::Library => Place::browse(LIBRARY),
+        }
     }
 }

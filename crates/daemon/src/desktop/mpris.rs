@@ -664,7 +664,7 @@ fn rating_of(song: &Song) -> Option<LikeStatus> {
 }
 
 /// An address that the rest of the desktop can open.
-async fn cover(url: Option<&str>, folder: &Path) -> Option<String> {
+pub async fn cover(url: Option<&str>, folder: &Path) -> Option<String> {
     let url = url?;
     let Some(id) = url.strip_prefix("/img/").and_then(|file| file.strip_suffix(".svg")) else { return Some(url.into()) };
     let (id, folder) = (id.to_owned(), folder.to_owned());
@@ -775,7 +775,7 @@ mod tests {
             let backend = Arc::new(Backend::new(&paths, Source::Catalog, Components::open(paths.components(), None)));
             let mut settings = Settings::default();
             settings.muted = true;
-            let player = crate::player::Player::start(backend.clone(), settings).unwrap();
+            let player = crate::player::Player::start(backend.clone(), settings, paths.data.join("queue.json")).unwrap();
             let served =
                 start(Builder::address(address.as_str()), player.clone(), backend.clone(), paths.cache.join("covers")).await.unwrap();
             let client = Builder::address(address.as_str()).build().await.unwrap();
@@ -1026,5 +1026,53 @@ mod tests {
         let expected = Byline { artists: vec!["A".into(), "B".into()], album: Some("C".into()), year: Some("1999".into()) };
         assert_eq!(Byline::of(&all), expected);
         assert_eq!(Byline::of(&song(json!([{ "text": "Nobody" }, dot, { "text": "2.6B views" }]))).artists, ["Nobody"]);
+    }
+
+    /// Stands in for the desktop's notifications.
+    struct Shown(tokio::sync::mpsc::UnboundedSender<(u32, String, String, HashMap<String, OwnedVariant>)>);
+    #[zbus::interface(name = "org.freedesktop.Notifications")]
+    impl Shown {
+        #[expect(clippy::too_many_arguments, reason = "the specification has them")]
+        fn notify(
+            &self,
+            _app_name: String,
+            replaces: u32,
+            _icon: String,
+            title: String,
+            body: String,
+            _actions: Vec<String>,
+            hints: HashMap<String, OwnedVariant>,
+            _timeout: i32,
+        ) -> u32 {
+            self.0.send((replaces, title, body, hints)).unwrap();
+            7
+        }
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tells_about_songs_only_when_asked_to() {
+        let session = Session::start().await;
+        let (shown, mut notifications) = tokio::sync::mpsc::unbounded_channel();
+        let desktop = Builder::address(session.address.as_str()).name("org.freedesktop.Notifications");
+        let _desktop = desktop.serve_at("/org/freedesktop/Notifications", Shown(shown)).build().await.unwrap();
+        let covers = session._home.path().join("covers");
+        tokio::spawn(super::super::notify::run(session._served.clone(), session.player.now(), covers));
+        let mut now = session.player.now();
+        let mut hear = async |command| {
+            let before = now.borrow().status.current;
+            session.player.obey(command).await;
+            let heard = |now: &Now| now.status.current != before && now.status.playing && !now.status.buffering;
+            timeout(PATIENCE, now.wait_for(heard)).await.expect("sound").unwrap().song.clone().unwrap()
+        };
+
+        hear(Command::Load(WatchEndpoint { playlist_id: Some(PLAYLIST.into()), ..WatchEndpoint::default() })).await;
+        session.player.obey(Command::Prefer(crate::protocol::Preference::Notify(true))).await;
+        for replaces in [0, 7] {
+            let song = hear(Command::Next).await;
+            let (replaced, title, body, hints) = timeout(PATIENCE, notifications.recv()).await.expect("a notification").unwrap();
+            // Nothing came for the first song, nor twice for this one
+            assert_eq!((replaced, title), (replaces, song.text("title")));
+            assert!(!body.is_empty());
+            assert!(String::try_from(hints["image-path"].clone()).unwrap().starts_with("file:"));
+        }
     }
 }

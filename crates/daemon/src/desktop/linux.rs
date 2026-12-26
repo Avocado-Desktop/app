@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use ksni::{Icon, MenuItem, ToolTip, Tray, TrayMethods, menu::StandardItem};
 use resvg::{tiny_skia::Pixmap, usvg};
 
-use super::mpris;
+use super::{mpris, notify};
 use crate::{
     backend::Backend,
     player::{Handle, Now},
@@ -33,8 +33,9 @@ impl Desktop {
         let tray = AppTray { player: player.clone(), available: has_tray.clone(), icons: icons.collect(), title: None, playing: false };
         let tray = tray.spawn().await.inspect_err(|error| tracing::warn!("There will be no tray icon: {error}")).ok();
         has_tray.store(tray.is_some(), SeqCst);
-        if let Err(error) = mpris::start(zbus::connection::Builder::session(), player.clone(), backend, covers).await {
-            tracing::warn!("Media keys and controls won't work: {error}");
+        match mpris::start(zbus::connection::Builder::session(), player.clone(), backend, covers.clone()).await {
+            Ok(bus) => drop(tokio::spawn(notify::run(bus, player.now(), covers))),
+            Err(error) => tracing::warn!("Media keys, controls and notifications won't work: {error}"),
         }
 
         let Some(tray) = tray else { return Self { has_tray } };

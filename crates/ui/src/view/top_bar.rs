@@ -1,4 +1,4 @@
-//! The logo, search and settings. Also what the window is moved by.
+//! The logo, search and the menu. Also what the window is moved by.
 use std::time::Duration;
 
 use avocado_innertube::{Endpoint, Renderer, SearchSuggestionRenderer, SuggestionsResponse};
@@ -299,8 +299,9 @@ impl Render for TopBar {
             .on_click(|_, _, cx| go(Place::home(), cx))
             .child(img("avocado/icon.svg").size_6())
             .child(div().font_family(DISPLAY).font_weight(FontWeight::EXTRA_BOLD).text_size(u(18.)).child("Avocado"));
-        let toggle = round("guide", "MENU", "Toggle guide", Round::default(), cx)
-            .on_click(|_, _, cx| stores(cx).prefs.clone().update(cx, |prefs, cx| prefs.toggle_guide(cx)));
+        let toggle = round("guide", "MENU", "Toggle guide", Round::default(), cx).on_click(|_, _, cx| {
+            stores(cx).prefs.clone().update(cx, |prefs, cx| prefs.change(|prefs| prefs.mini_guide = !prefs.mini_guide, cx))
+        });
         let step = Round::of(36., 24.);
         let step_back = disabled(round("back", "CHEVRON_LEFT", "Back", step, cx).tooltip("Back"), !back)
             .on_click(|_, _, cx| stores(cx).router.clone().update(cx, |router, cx| router.back(cx)));

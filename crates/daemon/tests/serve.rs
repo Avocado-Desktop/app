@@ -8,7 +8,7 @@ use avocado_daemon::{
     Options,
     client::Client,
     instance::{Address, Paths},
-    protocol::{Command, Event, QueueState, Repeat, Source, Status},
+    protocol::{Command, Event, Preference, Preferences, QueueState, Repeat, Source, Status},
     serve,
 };
 use avocado_innertube::{LikeTarget, WatchEndpoint};
@@ -29,6 +29,7 @@ struct Running {
     address: Address,
     paths: Paths,
     process: JoinHandle<anyhow::Result<()>>,
+    source: Source,
     _home: TempDir,
 }
 async fn start(source: Source) -> Running {
@@ -36,20 +37,34 @@ async fn start(source: Source) -> Running {
     let paths = Paths::inside(home.path());
     fs::create_dir_all(&paths.config).unwrap();
     fs::write(paths.config.join("settings.json"), json!({ "muted": true }).to_string()).unwrap();
+    let (address, process) = launch(&paths, source).await;
+    Running { client: Client::new(&address).unwrap(), address, paths, process, source, _home: home }
+}
+async fn launch(paths: &Paths, source: Source) -> (Address, JoinHandle<anyhow::Result<()>>) {
     let process = tokio::spawn({
         let paths = paths.clone();
         async move { serve(&paths, Options { headless: true, source: Some(source), ..Options::default() }).await }
     });
     let address = timeout(PATIENCE, async {
         loop {
-            if let Some(address) = Address::read(&paths) {
+            if let Some(address) = Address::read(paths) {
                 return address;
             }
             sleep(Duration::from_millis(10)).await;
         }
     });
-    let address = address.await.unwrap();
-    Running { client: Client::new(&address).unwrap(), address, paths, process, _home: home }
+    (address.await.unwrap(), process)
+}
+impl Running {
+    async fn ended(&mut self) {
+        timeout(PATIENCE, &mut self.process).await.expect("it ends").unwrap().unwrap();
+        self.process = tokio::spawn(async { Ok(()) });
+    }
+    async fn restart(&mut self) {
+        self.ended().await;
+        (self.address, self.process) = launch(&self.paths, self.source).await;
+        self.client = Client::new(&self.address).unwrap();
+    }
 }
 
 /// A connected window that keeps what it was told.
@@ -61,6 +76,7 @@ struct Window {
     toasts: Vec<String>,
     loaded: bool,
     fullscreen: bool,
+    preferences: Preferences,
 }
 impl Window {
     async fn open(running: &Running) -> Self {
@@ -73,9 +89,12 @@ impl Window {
             toasts: vec![],
             loaded: false,
             fullscreen: false,
+            preferences: Preferences::default(),
         };
         // Zero until the first status
         window.until("the first status", |window| window.status.volume > 0.).await;
+        // The last of what a new window is told
+        while !matches!(window.events.recv().await, Some(Event::Preferences(preferences)) if { window.preferences = preferences; true }) {}
         window
     }
     fn send(&self, command: Command) {
@@ -90,6 +109,7 @@ impl Window {
                     Event::Toast(text) => self.toasts.push(text),
                     Event::Loaded => self.loaded = true,
                     Event::Fullscreen(on) => self.fullscreen = on,
+                    Event::Preferences(preferences) => self.preferences = preferences,
                     Event::Tabs(_) | Event::Components(_) | Event::Show { .. } | Event::Quit => {}
                 }
             }
@@ -272,4 +292,39 @@ async fn it_ends_when_told_to_or_when_nobody_is_left() {
     let running = start(Source::Catalog).await;
     running.client.send(&Command::Quit).await.unwrap();
     timeout(PATIENCE, running.process).await.expect("it quits").unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_queue_is_there_again_after_a_restart() {
+    let mut running = start(Source::Catalog).await;
+    let mut window = Window::open(&running).await;
+    window.send(playlist());
+    window.until("a queue", |window| window.loaded && window.queue.items.len() > 2).await;
+    let third = window.queue.items[2].id;
+    window.send(Command::Jump(third));
+    window.send(Command::Pause);
+    window.send(Command::Seek(30.));
+    window.until("the place", |window| window.status.current == Some(third) && window.status.position == 30.).await;
+    let order: Vec<_> = window.order().iter().map(|id| id.to_string()).collect();
+
+    window.send(Command::Quit);
+    running.restart().await;
+    let mut window = Window::open(&running).await;
+    window.until("the old queue", |window| !window.queue.items.is_empty() && window.status.current == Some(third)).await;
+    assert_eq!(window.order(), order);
+    assert_eq!((window.status.position, window.status.playing), (30., false));
+
+    // Not if that isn't wanted
+    window.send(Command::Prefer(Preference::Resume(false)));
+    window.send(Command::Quit);
+    running.restart().await;
+    let window = Window::open(&running).await;
+    assert!(window.queue.items.is_empty() && !window.preferences.resume);
+    // A damaged file is no obstacle
+    window.send(Command::Prefer(Preference::Resume(true)));
+    window.send(Command::Quit);
+    running.ended().await;
+    fs::write(running.paths.data.join("queue-catalog.json"), r#"{ "position": 1, "queue": { "songs": [] } }"#).unwrap();
+    running.restart().await;
+    assert!(Window::open(&running).await.queue.items.is_empty());
 }

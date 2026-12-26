@@ -1,6 +1,6 @@
 use std::{collections::HashMap, rc::Rc, time::Instant};
 
-use avocado_daemon::protocol::{Command, Event, ItemId, QueueState, Status, Tabs};
+use avocado_daemon::protocol::{Command, Event, ItemId, Preferences, QueueState, Status, Tabs};
 use avocado_innertube::{ChipCloudRenderer, Endpoint, MusicQueueHeaderRenderer, PlaylistPanelVideoRenderer, TabRenderer};
 use gpui_kit::{Context, EventEmitter, SharedString};
 use serde::de::DeserializeOwned;
@@ -31,6 +31,7 @@ pub enum PlayerEvent {
 
 /// Mirrors the background process, which owns the queue and the sound.
 pub struct Player {
+    preferences: Preferences,
     commands: Option<UnboundedSender<Command>>,
     queue: Vec<Rc<Item>>,
     playlist_id: Option<String>,
@@ -71,6 +72,7 @@ impl Player {
         .detach();
         Self {
             commands: None,
+            preferences: Preferences::default(),
             queue: vec![],
             playlist_id: None,
             has_automix: false,
@@ -157,6 +159,10 @@ impl Player {
         cx.notify();
     }
 
+    pub fn preferences(&self) -> Preferences {
+        self.preferences
+    }
+
     fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
             Event::Queue(queue) => self.receive_queue(&queue, cx),
@@ -177,6 +183,10 @@ impl Player {
                 cx.notify();
             }
             Event::Components(state) => stores(cx).components.clone().update(cx, |components, cx| components.receive(&state, cx)),
+            Event::Preferences(preferences) => {
+                self.preferences = preferences;
+                cx.notify();
+            }
             Event::Loaded => cx.emit(PlayerEvent::Loaded),
             Event::Toast(text) => cx.emit(PlayerEvent::Toast(text.into())),
             Event::Show { .. } => cx.emit(PlayerEvent::Show),

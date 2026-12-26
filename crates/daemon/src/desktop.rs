@@ -4,6 +4,8 @@ mod linux;
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(target_os = "linux")]
+mod notify;
+#[cfg(target_os = "linux")]
 pub use linux::Desktop;
 
 #[cfg(not(target_os = "linux"))]

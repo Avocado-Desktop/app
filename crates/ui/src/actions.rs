@@ -9,7 +9,10 @@ use serde_json::json;
 
 use crate::{
     state::{Place, like_button_of, press, stores, toast},
-    view::dialogs::{self, Dialog},
+    view::{
+        dialogs::{self, Dialog},
+        settings,
+    },
 };
 
 actions!(
@@ -156,7 +159,7 @@ pub fn handle<E: InteractiveElement>(element: E, resting: &FocusHandle) -> E {
         .on_action(|_: &TogglePlayerPage, _, cx| toggle_player_page(cx))
         .on_action(|_: &ClosePlayerPage, _, cx| stores(cx).router.clone().update(cx, |router, cx| router.close_watch(cx)))
         .on_action(|_: &ShowShortcuts, window, cx| dialogs::open(Dialog::Shortcuts, window, cx))
-        .on_action(|_: &ShowSettings, window, cx| dialogs::open(Dialog::Settings, window, cx))
+        .on_action(|_: &ShowSettings, window, cx| settings::open(window, cx))
         .on_action(|_: &GoHome, _, cx| go(Place::home(), cx))
         .on_action(|_: &GoExplore, _, cx| go(Place::browse(crate::state::EXPLORE), cx))
         .on_action(|_: &GoLibrary, _, cx| go(Place::browse(crate::state::LIBRARY), cx))

@@ -69,12 +69,10 @@ pub struct Router {
     at: usize,
     last: Visit,
 }
-impl Default for Router {
-    fn default() -> Self {
-        Self { entries: vec![Entry { visit: 0, place: Place::home(), watching: false }], at: 0, last: 0 }
-    }
-}
 impl Router {
+    pub fn at(place: Place) -> Self {
+        Self { entries: vec![Entry { visit: 0, place, watching: false }], at: 0, last: 0 }
+    }
     fn current(&self) -> &Entry {
         &self.entries[self.at]
     }
@@ -141,7 +139,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_player_page_is_a_step_over_the_page(cx: &mut TestAppContext) {
-        let router = cx.new(|_| Router::default());
+        let router = cx.new(|_| Router::at(Place::home()));
         router.update(cx, |router, cx| {
             router.go(Place::browse(EXPLORE), cx);
             let visit = router.visit();
@@ -159,7 +157,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_link_on_the_player_page_leaves_it(cx: &mut TestAppContext) {
-        let router = cx.new(|_| Router::default());
+        let router = cx.new(|_| Router::at(Place::home()));
         router.update(cx, |router, cx| {
             router.watch(cx);
             router.go(Place::home(), cx);
@@ -171,7 +169,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn going_somewhere_new_forgets_what_was_ahead(cx: &mut TestAppContext) {
-        let router = cx.new(|_| Router::default());
+        let router = cx.new(|_| Router::at(Place::home()));
         router.update(cx, |router, cx| {
             router.go(Place::browse(EXPLORE), cx);
             router.back(cx);

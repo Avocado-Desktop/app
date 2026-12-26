@@ -3,18 +3,21 @@ use std::{fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::protocol::Preferences;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub volume: f32,
     pub muted: bool,
     pub autoplay: bool,
+    pub preferences: Preferences,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 100., muted: false, autoplay: true, path: None }
+        Self { volume: 100., muted: false, autoplay: true, preferences: Preferences::default(), path: None }
     }
 }
 impl Settings {

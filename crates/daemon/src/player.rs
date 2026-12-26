@@ -1,17 +1,21 @@
 //! Owns the queue and the sound. Everything reaches it as a message, so nothing in here can happen at the same time as something else.
 use std::{
+    fs,
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use avocado_innertube::{LikeTarget, WatchEndpoint, youtube::Reply};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
 use crate::{
     audio::{self, LoadId, Output},
     backend::{Audio, Backend, Body},
-    protocol::{Command, Event, ItemId, Repeat, SPEEDS, Status, Tabs},
+    instance::write_atomically,
+    protocol::{Command, Event, ItemId, Preference, Preferences, Repeat, SPEEDS, Status, Tabs},
     queue::{More, Page, Queue, Song},
     settings::Settings,
 };
@@ -22,6 +26,8 @@ const MAX_FAILURES: u32 = 3;
 const RESYNC: Duration = Duration::from_secs(1);
 /// Seconds into a song when the next one is fetched. Not sooner, for those who skip through a list.
 const SETTLED: f64 = 5.;
+/// How often the place in the song is written down while it plays, in case this process has no time to say goodbye.
+const KEEP: Duration = Duration::from_secs(30);
 
 pub enum Message {
     Command(Command),
@@ -86,11 +92,12 @@ pub struct Now {
     pub seeks: u64,
     /// None without a window.
     pub fullscreen: Option<bool>,
+    pub preferences: Preferences,
 }
 impl Default for Now {
     fn default() -> Self {
         let (status, queue, tabs) = Default::default();
-        Self { status, queue, tabs, song: None, at: Instant::now(), seeks: 0, fullscreen: None }
+        Self { status, queue, tabs, song: None, at: Instant::now(), seeks: 0, fullscreen: None, preferences: Preferences::default() }
     }
 }
 impl Now {
@@ -155,10 +162,21 @@ pub struct Player {
     opening: LoadId,
     /// The song that was fetched ahead of its turn.
     prepared: Option<String>,
+    /// Keeps the queue over a restart.
+    file: PathBuf,
+    kept: Instant,
+}
+
+/// What that file holds.
+#[derive(Default, Serialize, Deserialize)]
+struct Kept<Q> {
+    position: f64,
+    queue: Q,
 }
 
 impl Player {
-    pub fn start(backend: Arc<Backend>, settings: Settings) -> std::io::Result<Handle> {
+    /// `file`: where the queue is kept.
+    pub fn start(backend: Arc<Backend>, settings: Settings, file: PathBuf) -> std::io::Result<Handle> {
         let (messages, mut received) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(256);
         let (now, watch) = watch::channel(Now::default());
@@ -190,9 +208,13 @@ impl Player {
             request: 0,
             opening: 0,
             prepared: None,
+            file,
+            kept: Instant::now(),
         };
         player.apply_volume();
-        player.publish();
+        player.now.send_modify(|now| now.preferences = player.settings.preferences);
+        player.restore();
+        player.queue_changed();
         tokio::spawn({
             let (events, mut components) = (player.events.clone(), player.backend.components().state());
             async move {
@@ -214,6 +236,9 @@ impl Player {
                     _ = resync.tick(), if player.playing => {
                         player.publish();
                         player.prepare_next();
+                        if player.kept.elapsed() > KEEP {
+                            player.keep();
+                        }
                     }
                 }
             }
@@ -229,7 +254,10 @@ impl Player {
                 // Fails when nobody waits any more
                 let _ = done.send(());
             }
-            Message::NoWindow => self.set_fullscreen(None),
+            Message::NoWindow => {
+                self.set_fullscreen(None);
+                self.keep();
+            }
             Message::Audio(id, event) if id == self.opening && self.loaded => self.hear(event),
             Message::Opened { opening, result } if opening == self.opening => match result {
                 Ok(audio) => self.play_audio(audio),
@@ -327,11 +355,15 @@ impl Player {
             Command::LoadMore => self.extend(true),
             Command::RefreshTabs => self.refresh_tabs(),
             Command::Components(command) => self.backend.components().obey(command),
+            Command::Prefer(preference) => self.prefer(preference),
             // For the rest of the process
             Command::Show { token } => self.emit(Event::Show { token }),
             Command::SetFullscreen(on) => self.emit(Event::Fullscreen(on)),
             Command::WindowIsFullscreen(on) => self.set_fullscreen(Some(on)),
-            Command::Quit => self.emit(Event::Quit),
+            Command::Quit => {
+                self.keep();
+                self.emit(Event::Quit);
+            }
             Command::Retune(_)
             | Command::Jump(_)
             | Command::Next
@@ -340,6 +372,52 @@ impl Player {
             | Command::SetSpeed(_) => {}
         }
         self.publish();
+    }
+
+    fn prefer(&mut self, preference: Preference) {
+        let chosen = &mut self.settings.preferences;
+        match preference {
+            Preference::Resume(on) => chosen.resume = on,
+            Preference::KeepPlaying(on) => chosen.keep_playing = on,
+            Preference::Notify(on) => chosen.notify = on,
+            Preference::EvenLoudness(on) => chosen.even_loudness = on,
+        }
+        let chosen = *chosen;
+        self.settings.save();
+        self.now.send_modify(|now| now.preferences = chosen);
+        self.emit(Event::Preferences(chosen));
+        self.apply_volume();
+        self.keep();
+    }
+
+    // Over a restart
+
+    /// Writes the queue down, or forgets it if that isn't wanted.
+    fn keep(&mut self) {
+        self.kept = Instant::now();
+        if !self.settings.preferences.resume || self.queue.current().is_none() {
+            // Mostly there is none
+            let _ = fs::remove_file(&self.file);
+            return;
+        }
+        let json = serde_json::to_vec(&Kept { position: self.position(), queue: &self.queue }).unwrap_or_default();
+        if let Err(error) = write_atomically(&self.file, &json) {
+            tracing::warn!("The queue could not be kept: {error}");
+        }
+    }
+    /// Paused, where it was left.
+    fn restore(&mut self) {
+        if !self.settings.preferences.resume {
+            return;
+        }
+        let Ok(json) = fs::read(&self.file) else { return };
+        match serde_json::from_slice::<Kept<Queue>>(&json) {
+            Ok(Kept { position, queue }) if queue.is_sound() && position.is_finite() => {
+                (self.queue, self.start_at, self.stopped) = (queue, position.max(0.), false);
+            }
+            Ok(_) => tracing::warn!("The queue that was kept is damaged"),
+            Err(error) => tracing::warn!("The queue that was kept is unreadable: {error}"),
+        }
     }
 
     // Asking and telling
@@ -615,7 +693,8 @@ impl Player {
     }
     /// Turns loud songs down to the common level. Quiet ones stay, as on YouTube: there is no headroom to raise them.
     fn apply_volume(&self) {
-        let gain = 10f64.powf(-self.loudness_db.max(0.) / 20.) as f32;
+        let excess = if self.settings.preferences.even_loudness { self.loudness_db.max(0.) } else { 0. };
+        let gain = 10f64.powf(-excess / 20.) as f32;
         self.output.set_volume(if self.settings.muted { 0. } else { self.settings.volume / 100. * gain });
     }
 }

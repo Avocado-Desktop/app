@@ -50,7 +50,8 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
         components.start();
         Arc::new(Backend::new(paths, source, components))
     };
-    let player = Player::start(backend.clone(), settings).context("starting the audio thread")?;
+    let queue = paths.data.join(format!("queue-{source}.json"));
+    let player = Player::start(backend.clone(), settings, queue).context("starting the audio thread")?;
     let desktop =
         if options.headless { None } else { Some(Desktop::start(player.clone(), backend.clone(), paths.cache.join("covers")).await) };
 
@@ -71,7 +72,9 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
     address.write(paths).context("writing down the address")?;
     tracing::info!("Listening on {} with {source}", address.url);
 
-    let is_unused = || options.listen.is_none() && !desktop.as_ref().is_some_and(Desktop::has_tray) && server.windows.load(SeqCst) == 0;
+    // Without a tray icon, nothing could bring the window back
+    let goes_on = || player.now().borrow().preferences.keep_playing && desktop.as_ref().is_some_and(Desktop::has_tray);
+    let is_unused = || options.listen.is_none() && server.windows.load(SeqCst) == 0 && !goes_on();
     let stop = stop_signal();
     tokio::pin!(stop);
     let mut stopping = false;
@@ -84,7 +87,7 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
             () = player.on_window_closed() => {
                 sleep(LINGER).await;
                 if is_unused() {
-                    tracing::info!("No window and no tray icon: nothing could reach this process any more");
+                    tracing::info!("The window is closed");
                     player.send(Command::Quit);
                 }
             }

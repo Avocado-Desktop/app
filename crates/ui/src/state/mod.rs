@@ -12,7 +12,7 @@ pub use components::Components;
 pub use library::{Library, LibraryEvent, like_button_of, press};
 pub use notices::Notices;
 pub use player::{Item, Player, PlayerEvent};
-pub use prefs::Prefs;
+pub use prefs::{Prefs, StartPage};
 pub use router::{EXPLORE, LIBRARY, Place, Router, Visit};
 
 use crate::net::Api;
@@ -32,7 +32,7 @@ impl Global for Stores {}
 impl Stores {
     pub fn install(api: Api, prefs: Prefs, cx: &mut App) {
         let stores = Self {
-            router: cx.new(|_| Router::default()),
+            router: cx.new(|_| Router::at(prefs.start.place())),
             player: cx.new(|cx| Player::new(api.clone(), cx)),
             library: cx.new(|_| Library::default()),
             components: cx.new(|_| Components::default()),

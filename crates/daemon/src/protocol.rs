@@ -100,6 +100,7 @@ pub enum Command {
     /// The end of the queue is in view.
     LoadMore,
     Components(ComponentsCommand),
+    Prefer(Preference),
     /// Lyrics, Related and so on are wanted for the current song.
     RefreshTabs,
     /// Brings the window forward, or opens it. The token allows that on Wayland.
@@ -118,6 +119,7 @@ pub enum Event {
     Status(Status),
     Tabs(Arc<Tabs>),
     Components(Arc<ComponentsState>),
+    Preferences(Preferences),
     /// A new queue was loaded on request.
     Loaded,
     Toast(String),
@@ -182,6 +184,33 @@ impl Status {
 pub struct Tabs {
     pub video_id: Option<String>,
     pub tabs: Vec<Value>,
+}
+
+/// What the listener chose in the settings, apart from what the player's own buttons change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    /// The queue is there again after a restart.
+    pub resume: bool,
+    /// Without a window too.
+    pub keep_playing: bool,
+    /// A notification for each song.
+    pub notify: bool,
+    /// Loud songs are turned down.
+    pub even_loudness: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self { resume: true, keep_playing: true, notify: false, even_loudness: true }
+    }
+}
+/// A change to one of the [`Preferences`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Preference {
+    Resume(bool),
+    KeepPlaying(bool),
+    Notify(bool),
+    EvenLoudness(bool),
 }
 
 /// About the programs that find songs, which are installed apart from this one. They are told apart by their ids.

@@ -24,7 +24,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 use crate::{
     install,
     net::Api,
-    state::{Place, stores},
+    state::{Place, StartPage, stores},
     view::Shell,
 };
 
@@ -276,6 +276,7 @@ async fn manages_components(cx: &mut TestAppContext) {
     let options = Options { source: Some(Source::Fixtures), components: Some(format!("{}/manifest", site.uri())), ..Options::default() };
     let mut session = Session::start_with(options, runtime, cx).await;
     session.click("Settings");
+    session.click("Components");
     // Why it isn't there, and a way out
     session.until("the failure", |window, cx| {
         let state = stores(cx).components.read(cx).state();
@@ -296,5 +297,34 @@ async fn manages_components(cx: &mut TestAppContext) {
     session.press("escape");
     session.until("the window", |window, _| !shows(window, "Check for updates"));
     session.press("ctrl-,");
-    session.until("the dialog", |window, _| shows(window, "Check for updates"));
+    session.until("the dialog", |window, _| shows(window, "Search settings"));
+}
+
+#[gpui_kit::test]
+async fn changes_settings(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    session.click("Settings");
+    session.click("Keep playing when the window closes");
+    session.until("the switch", |_, cx| !stores(cx).player.read(cx).preferences().keep_playing);
+    session.click("Playback");
+    session.until("the other section", |window, _| !shows(window, "Resume the last queue") && shows(window, "Autoplay"));
+    session.click("Even out loudness");
+    session.until("the switch", |_, cx| !stores(cx).player.read(cx).preferences().even_loudness);
+
+    // Finds what is in any section
+    session.click("Search settings");
+    session.write("QUEUE");
+    session.until("the results", |window, _| {
+        shows(window, "Resume the last queue") && shows(window, "Autoplay") && !shows(window, "Even out loudness")
+    });
+    // Which leaves the search
+    session.click("General");
+    session.until("the section", |window, _| shows(window, "Song notifications") && !shows(window, "Autoplay"));
+
+    session.click("Starting page");
+    session.press("down");
+    session.press("enter");
+    session.until("the choice", |_, cx| stores(cx).prefs.read(cx).start == StartPage::Explore);
+    session.click("Close settings");
+    session.until("the window", |window, _| !shows(window, "Search settings"));
 }

@@ -8,9 +8,9 @@ use gpui_kit::{
 use serde_json::json;
 
 use super::{
-    dialogs::{self, Dialog},
     nodes::button,
     parts::{Round, badges, has_badges, round},
+    settings,
     text::rich,
 };
 use crate::{
@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// A picture and a name, which are beside each other or, on the rail, on top of each other.
-fn entry_row(
+pub fn entry_row(
     id: ElementId,
     picture: Option<AnyElement>,
     name: String,
@@ -270,7 +270,7 @@ impl Render for Guide {
                 )
                 .my_2()
                 .role(Role::Button)
-                .on_click(|_, window, cx| dialogs::open(Dialog::Settings, window, cx)),
+                .on_click(|_, window, cx| settings::open(window, cx)),
             )
     }
 }

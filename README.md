@@ -13,7 +13,7 @@ cargo run -p avocado --release
 ```
 
 This opens the window and starts a background process, if none is running. Music lives in the background process, so it
-goes on when the window is closed. The tray icon opens the window again, controls playback, and quits. Without a tray,
+goes on when the window is closed, unless Settings say otherwise. The tray icon opens the window again, controls playback, and quits. Without a tray,
 closing the window ends both.
 
 | Command | Does |
@@ -73,8 +73,8 @@ do it, one after the other until one succeeds. They live in
 
 With the `live` and `fixtures` sources, Avocado downloads them, Deno, uv and Python on its first start (about 330 MB on
 the disk, in `components/` of its data folder). A Deno, uv or Python of your own is neither used nor changed. After that
-it looks for updates at every start and once a day, and tries each one on a song before it switches over. Settings, at
-the bottom of the sidebar, shows the components, can go back to the version before, and turns automatic updates off.
+it looks for updates at every start and once a day, and tries each one on a song before it switches over. Settings →
+Components shows them, can go back to the version before, and turns automatic updates off.
 
 Every download is checked against the checksum in the list of components, and that list comes over HTTPS from the latest
 release over there. So whoever can publish there can run code on your computer. Deno only lets its resolver reach
@@ -96,7 +96,7 @@ To see the point of it, reorder the shelves in `crates/catalog/src/pages` and ru
 renderer the app doesn't know shows up as a dashed box with its name; to support it, add its type in
 `crates/innertube/src/renderer.rs` and draw it in `crates/ui/src/view/nodes.rs`.
 
-On Linux, files are in `~/.local/share/avocado` (`library.json`, `fixtures/`, `components/`), `~/.config/avocado` and
+On Linux, files are in `~/.local/share/avocado` (`library.json`, `queue-*.json`, `fixtures/`, `components/`), `~/.config/avocado` and
 `~/.cache/avocado`. Recordings are YouTube's content, and an optional `fixtures/account.json` is personal: keep both out
 of the repository. `AVOCADO_HOME` puts everything in one folder instead.
 
@@ -120,6 +120,7 @@ The MVP is what the earlier web version could do: browse, search, play, queue, l
 - Signing in. Resolvers can already be given more than the song's id, but only those that say they accept it
 - A custom backend on another machine
 - Downloads
+- Plugins
 - macOS and Windows. The code is meant to be portable, but nothing is tested there, and the tray icon and media
   controls are Linux only
 

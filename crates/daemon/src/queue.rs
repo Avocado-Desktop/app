@@ -3,7 +3,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use avocado_innertube::WatchEndpoint;
 use rand::seq::SliceRandom;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::protocol::{ItemId, QueueItem, QueueState, Repeat};
@@ -27,7 +27,7 @@ pub struct Page {
     pub video_id: Option<String>,
 }
 /// Where a queue comes from, and so how it goes on.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Origin {
     playlist_id: Option<String>,
     is_infinite: bool,
@@ -85,7 +85,7 @@ impl Page {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Song {
     pub id: ItemId,
     pub video_id: String,
@@ -116,7 +116,7 @@ pub enum More {
     Automix(WatchEndpoint),
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Queue {
     songs: Vec<Song>,
     index: Option<usize>,
@@ -135,6 +135,11 @@ impl Queue {
     }
     pub fn playlist_id(&self) -> Option<&str> {
         self.origin.playlist_id.as_deref()
+    }
+    /// For one that was read from a file.
+    pub fn is_sound(&self) -> bool {
+        let unique: HashSet<_> = self.songs.iter().map(|song| song.id).collect();
+        self.current().is_some() && unique.len() == self.songs.len() && unique.iter().all(|id| (1..=self.last_id).contains(id))
     }
     pub fn is_empty(&self) -> bool {
         self.songs.is_empty()

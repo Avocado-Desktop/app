@@ -21,7 +21,6 @@ use super::{
     nodes::button,
     page::waiting,
     parts::{Corners, Pill, disabled, picture, pill, text_pill},
-    settings,
     text::rich,
 };
 use crate::{
@@ -54,19 +53,17 @@ pub enum Dialog {
         playlist_id: String,
     },
     Shortcuts,
-    Settings,
 }
 
 pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) {
     // One at a time: a step to another one replaces the first
     window.close_all_dialogs(cx);
-    let width = px(if matches!(dialog, Dialog::Settings) { 640. } else { 480. });
     let content = cx.new(|cx| Content::new(dialog, window, cx));
     window.open_dialog(cx, move |frame, _, cx| {
         let confirm = content.clone();
         frame
-            .w(width)
-            .max_w(width)
+            .w(px(480.))
+            .max_w(px(480.))
             .p_6()
             .bg(cx.theme().status_bar)
             .close_button(false)
@@ -107,11 +104,6 @@ impl Content {
                 ("playlist/get_add_to_playlist", body)
             }
             Dialog::Edit { playlist_id } => Place::playlist(playlist_id).request(),
-            Dialog::Settings => {
-                let components = stores(cx).components.clone();
-                cx.observe(&components, |_, _, cx| cx.notify()).detach();
-                return;
-            }
             Dialog::Prompt(_) | Dialog::Text { .. } | Dialog::Create { .. } | Dialog::Delete { .. } | Dialog::Shortcuts => return,
         };
         self.ready = false;
@@ -157,7 +149,7 @@ impl Content {
         }
         match &self.dialog {
             Dialog::Prompt(_) | Dialog::Text { .. } | Dialog::Shortcuts => window.close_dialog(cx),
-            Dialog::Add { .. } | Dialog::Settings => {}
+            Dialog::Add { .. } => {}
             Dialog::Share { .. } => {
                 if !self.link.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(self.link.clone()));
@@ -321,9 +313,6 @@ impl Render for Content {
                 .child(heading("Delete playlist"))
                 .child(div().line_height(relative(1.5)).child("This removes the playlist for good. The songs in it stay in the catalog."))
                 .child(actions().child(close("Cancel", cx)).child(self.confirming("Delete", cx))),
-            Dialog::Settings => {
-                div().child(heading("Settings")).child(settings::body(window, cx)).child(actions().child(close("Close", cx)))
-            }
             Dialog::Shortcuts => {
                 let rows = SHORTCUTS.iter().map(|(keys, does)| {
                     let keys = div().w(u(120.)).flex_none().font_weight(FontWeight::MEDIUM).child(*keys);

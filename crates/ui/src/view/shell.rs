@@ -90,14 +90,6 @@ impl Shell {
         match event {
             PlayerEvent::Loaded => stores.router.update(cx, |router, cx| router.watch(cx)),
             PlayerEvent::Toast(text) => toast(text.clone(), cx),
-            PlayerEvent::SourceChanged => {
-                // Ids and ratings mean nothing in the other source
-                self.pages.clear();
-                self.shown = None;
-                stores.library.update(cx, |library, cx| library.forget(cx));
-                stores.router.update(cx, |router, cx| router.restart(cx));
-                self.guide.update(cx, |guide, cx| guide.load(cx));
-            }
             PlayerEvent::Show => window.activate_window(),
             PlayerEvent::Quit => cx.quit(),
             PlayerEvent::Lost => {

@@ -7,6 +7,9 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 /// A music player for YouTube Music, or anything that speaks its format.
+///
+/// AVOCADO_SOURCE chooses where the music comes from: live (YouTube Music, the default), catalog (invented) or fixtures
+/// (recorded).
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -40,7 +43,7 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("starting the async runtime")?;
     match cli.command {
         Some(Task::Serve { listen, headless }) => {
-            runtime.block_on(avocado_daemon::serve(&paths, avocado_daemon::Options { listen, headless }))
+            runtime.block_on(avocado_daemon::serve(&paths, avocado_daemon::Options { listen, headless, source: None }))
         }
         Some(Task::Capture { query }) => runtime.block_on(avocado_daemon::capture::capture(&paths, &query.join(" "))).map(drop),
         None => {

@@ -3,12 +3,9 @@ use std::{fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::Source;
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub source: Source,
     pub volume: f32,
     pub muted: bool,
     pub autoplay: bool,
@@ -17,7 +14,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { source: Source::Catalog, volume: 100., muted: false, autoplay: true, path: None }
+        Self { volume: 100., muted: false, autoplay: true, path: None }
     }
 }
 impl Settings {

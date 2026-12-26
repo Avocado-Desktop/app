@@ -8,7 +8,7 @@ use tokio::sync::{Notify, broadcast, mpsc, watch};
 use crate::{
     audio::{self, LoadId, Output},
     backend::{Audio, Backend, Body},
-    protocol::{Command, Event, ItemId, Repeat, Source, Status, Tabs},
+    protocol::{Command, Event, ItemId, Repeat, Status, Tabs},
     queue::{More, Page, Queue, Song},
     settings::Settings,
 };
@@ -68,7 +68,6 @@ impl Handle {
 pub struct Player {
     backend: Arc<Backend>,
     settings: Settings,
-    source_locked: bool,
     output: Output,
     queue: Queue,
     messages: mpsc::UnboundedSender<Message>,
@@ -94,7 +93,7 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn start(backend: Arc<Backend>, settings: Settings, source_locked: bool) -> std::io::Result<Handle> {
+    pub fn start(backend: Arc<Backend>, settings: Settings) -> std::io::Result<Handle> {
         let (messages, mut received) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(256);
         let (now, watch) = watch::channel(Now::default());
@@ -106,7 +105,6 @@ impl Player {
         let mut player = Self {
             backend,
             settings,
-            source_locked,
             output,
             queue: Queue::default(),
             messages,
@@ -227,7 +225,6 @@ impl Player {
             }
             Command::LoadMore => self.extend(true),
             Command::RefreshTabs => self.refresh_tabs(),
-            Command::SetSource(source) => self.set_source(source),
             // For the rest of the process
             Command::Show { token } => self.emit(Event::Show { token }),
             Command::Quit => self.emit(Event::Quit),
@@ -373,21 +370,6 @@ impl Player {
         if page.video_id.as_deref() == Some(video_id) && self.queue.current().is_some_and(|song| song.video_id == video_id) {
             self.set_tabs(Tabs { video_id: page.video_id, tabs: page.tabs });
         }
-    }
-    fn set_source(&mut self, source: Source) {
-        if self.source_locked || source == Source::Fixtures || source == self.backend.source() {
-            return;
-        }
-        self.backend.set_source(source);
-        self.settings.source = source;
-        self.settings.save();
-        self.request += 1;
-        self.loading = false;
-        self.stop();
-        self.queue.clear();
-        self.set_tabs(Tabs::default());
-        self.queue_changed();
-        self.emit(Event::Source { source, locked: false });
     }
 
     // The sound

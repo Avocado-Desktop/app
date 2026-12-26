@@ -1,8 +1,8 @@
-//! Answers requests in the InnerTube format from whichever source is chosen. Everything above it is unaware of the difference.
+//! Answers requests in the InnerTube format from whichever source it was started with. Everything above it is unaware of the difference.
 use std::{
     io::{self, Cursor, Read, Seek, SeekFrom},
     path::PathBuf,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex},
 };
 
 use avocado_catalog::{Catalog, Song};
@@ -43,7 +43,7 @@ pub struct Backend {
     fixtures: Mutex<Fixtures>,
     fixtures_folder: PathBuf,
     youtube: YouTube,
-    source: RwLock<Source>,
+    source: Source,
 }
 impl Backend {
     pub fn new(paths: &Paths, source: Source, youtube: YouTube) -> Self {
@@ -52,21 +52,15 @@ impl Backend {
             fixtures: Mutex::default(),
             fixtures_folder: paths.fixtures(),
             youtube,
-            source: RwLock::new(source),
+            source,
         }
-    }
-    pub fn source(&self) -> Source {
-        *self.source.read().unwrap_or_else(|e| e.into_inner())
-    }
-    pub fn set_source(&self, source: Source) {
-        *self.source.write().unwrap_or_else(|e| e.into_inner()) = source;
     }
 
     pub async fn post(&self, endpoint: &str, body: Body) -> Reply {
         if !avocado_catalog::ENDPOINTS.contains(&endpoint) {
             return failure(404, "There is no such endpoint.", "NOT_FOUND");
         }
-        match self.source() {
+        match self.source {
             Source::Catalog => self.ask_catalog(endpoint, body).await,
             _ if endpoint == "player" => self.real_song(body.get("videoId").and_then(Value::as_str).unwrap_or_default()).await,
             Source::Live => self.youtube.forward(endpoint, body).await,
@@ -109,7 +103,7 @@ impl Backend {
 
     /// The file behind the address in a `player` response.
     pub async fn file(&self, video_id: &str) -> Option<File> {
-        if self.source() == Source::Catalog {
+        if self.source == Source::Catalog {
             return self.catalog.song(video_id).map(File::Synthesized);
         }
         let song = self.youtube.opening(video_id).await.ok().filter(|_| is_video_id(video_id))?;

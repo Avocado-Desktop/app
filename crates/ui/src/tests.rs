@@ -8,6 +8,7 @@ use avocado_daemon::{
     Options,
     client::Client,
     instance::{Address, Paths},
+    protocol::Source,
     serve,
 };
 use avocado_innertube::LikeStatus;
@@ -44,7 +45,7 @@ impl<'a> Session<'a> {
         let runtime = Runtime::new().unwrap();
         runtime.spawn({
             let paths = paths.clone();
-            async move { serve(&paths, Options { headless: true, ..Options::default() }).await }
+            async move { serve(&paths, Options { headless: true, source: Some(Source::Catalog), ..Options::default() }).await }
         });
         let started = Instant::now();
         let address = loop {

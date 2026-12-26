@@ -28,14 +28,14 @@ struct Running {
     process: JoinHandle<anyhow::Result<()>>,
     _home: TempDir,
 }
-async fn start(settings: serde_json::Value) -> Running {
+async fn start(source: Source) -> Running {
     let home = tempfile::tempdir().unwrap();
     let paths = Paths::inside(home.path());
     fs::create_dir_all(&paths.config).unwrap();
-    fs::write(paths.config.join("settings.json"), settings.to_string()).unwrap();
+    fs::write(paths.config.join("settings.json"), json!({ "muted": true }).to_string()).unwrap();
     let process = tokio::spawn({
         let paths = paths.clone();
-        async move { serve(&paths, Options { headless: true, ..Options::default() }).await }
+        async move { serve(&paths, Options { headless: true, source: Some(source), ..Options::default() }).await }
     });
     let address = timeout(PATIENCE, async {
         loop {
@@ -48,9 +48,6 @@ async fn start(settings: serde_json::Value) -> Running {
     let address = address.await.unwrap();
     Running { client: Client::new(&address).unwrap(), address, paths, process, _home: home }
 }
-fn muted() -> serde_json::Value {
-    json!({ "muted": true })
-}
 
 /// A connected window that keeps what it was told.
 struct Window {
@@ -58,22 +55,13 @@ struct Window {
     events: UnboundedReceiver<Event>,
     queue: std::sync::Arc<QueueState>,
     status: Status,
-    source: Source,
     toasts: Vec<String>,
     loaded: bool,
 }
 impl Window {
     async fn open(running: &Running) -> Self {
         let (commands, events) = running.client.connect().await.unwrap();
-        let mut window = Self {
-            commands,
-            events,
-            queue: Default::default(),
-            status: Status::default(),
-            source: Source::Catalog,
-            toasts: vec![],
-            loaded: false,
-        };
+        let mut window = Self { commands, events, queue: Default::default(), status: Status::default(), toasts: vec![], loaded: false };
         // Zero until the first status
         window.until("the first status", |window| window.status.volume > 0.).await;
         window
@@ -87,7 +75,6 @@ impl Window {
                 match self.events.recv().await.expect("still connected") {
                     Event::Queue(queue) => self.queue = queue,
                     Event::Status(status) => self.status = status,
-                    Event::Source { source, .. } => self.source = source,
                     Event::Toast(text) => self.toasts.push(text),
                     Event::Loaded => self.loaded = true,
                     Event::Tabs(_) | Event::Show { .. } | Event::Quit => {}
@@ -108,7 +95,7 @@ fn playlist() -> Command {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_who_knows_the_token_gets_an_answer() {
-    let running = start(muted()).await;
+    let running = start(Source::Catalog).await;
     let stranger = Client::new(&Address { token: "guess".into(), ..running.address.clone() }).unwrap();
     assert!(stranger.health().await.is_err());
     assert!(stranger.connect().await.is_err());
@@ -125,7 +112,7 @@ async fn only_who_knows_the_token_gets_an_answer() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pages_covers_and_errors() {
-    let running = start(muted()).await;
+    let running = start(Source::Catalog).await;
     let home = running.client.post("browse", json!({ "browseId": "FEmusic_home" })).await.unwrap();
     assert!(home.get("contents").is_some() && home.get("responseContext").is_some());
     let missing = running.client.post("browse", json!({ "browseId": "VLnope" })).await.unwrap_err();
@@ -155,7 +142,7 @@ async fn pages_covers_and_errors() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_queue_is_loaded_and_changed() {
-    let running = start(muted()).await;
+    let running = start(Source::Catalog).await;
     let mut window = Window::open(&running).await;
     window.send(playlist());
     window.until("loading", |window| window.loaded).await;
@@ -184,7 +171,7 @@ async fn a_queue_is_loaded_and_changed() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a sound device"]
 async fn a_song_plays_seeks_and_goes_on_to_the_next() {
-    let running = start(muted()).await;
+    let running = start(Source::Catalog).await;
     let mut window = Window::open(&running).await;
     window.send(playlist());
     window.until("sound", |window| window.status.playing && !window.status.buffering && window.status.position > 0.).await;
@@ -206,7 +193,7 @@ async fn a_song_plays_seeks_and_goes_on_to_the_next() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a sound device and YouTube"]
 async fn a_real_song_plays_and_the_cut_is_explained() {
-    let running = start(json!({ "muted": true, "source": "live" })).await;
+    let running = start(Source::Live).await;
     let mut window = Window::open(&running).await;
     window.send(Command::Load(WatchEndpoint { video_id: Some("hLQl3WQQoQ0".into()), ..WatchEndpoint::default() }));
     window.until("sound", |window| window.status.playing && !window.status.buffering && window.status.position > 0.).await;
@@ -219,28 +206,14 @@ async fn a_real_song_plays_and_the_cut_is_explained() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_source_can_be_changed_and_is_remembered() {
-    let running = start(muted()).await;
-    let mut window = Window::open(&running).await;
-    window.send(playlist());
-    window.until("loading", |window| window.loaded).await;
-    window.send(Command::SetSource(Source::Fixtures));
-    window.send(Command::SetSource(Source::Live));
-    window.until("the other source", |window| window.source != Source::Catalog && window.queue.items.is_empty()).await;
-    assert_eq!(window.source, Source::Live, "fixtures can't be chosen in the app");
-    let saved = fs::read_to_string(running.paths.config.join("settings.json")).unwrap();
-    assert!(saved.contains(r#""source": "live""#), "{saved}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn it_ends_when_told_to_or_when_nobody_is_left() {
-    let running = start(muted()).await;
+    let running = start(Source::Catalog).await;
     // Without a tray icon, the last window takes the process with it
     drop(Window::open(&running).await);
     timeout(PATIENCE, running.process).await.expect("it ends by itself").unwrap().unwrap();
     assert!(Address::read(&running.paths).is_none());
 
-    let running = start(muted()).await;
+    let running = start(Source::Catalog).await;
     running.client.send(&Command::Quit).await.unwrap();
     timeout(PATIENCE, running.process).await.expect("it quits").unwrap().unwrap();
 }

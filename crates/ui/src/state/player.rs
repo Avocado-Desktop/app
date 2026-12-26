@@ -1,6 +1,6 @@
 use std::{collections::HashMap, rc::Rc, time::Instant};
 
-use avocado_daemon::protocol::{Command, Event, ItemId, QueueState, Source, Status, Tabs};
+use avocado_daemon::protocol::{Command, Event, ItemId, QueueState, Status, Tabs};
 use avocado_innertube::{ChipCloudRenderer, Endpoint, MusicQueueHeaderRenderer, PlaylistPanelVideoRenderer, TabRenderer};
 use gpui_kit::{Context, EventEmitter, SharedString};
 use serde::de::DeserializeOwned;
@@ -19,8 +19,6 @@ pub enum PlayerEvent {
     /// A queue was asked for and is there.
     Loaded,
     Toast(SharedString),
-    /// Everything on screen is from somewhere else now.
-    SourceChanged,
     /// The window should come forward.
     Show,
     Quit,
@@ -42,8 +40,6 @@ pub struct Player {
     at: Instant,
     tabs: Vec<Rc<TabRenderer>>,
     tabs_of: Option<String>,
-    source: Option<Source>,
-    source_locked: bool,
 }
 impl EventEmitter<PlayerEvent> for Player {}
 
@@ -82,8 +78,6 @@ impl Player {
             at: Instant::now(),
             tabs: vec![],
             tabs_of: None,
-            source: None,
-            source_locked: false,
         }
     }
 
@@ -117,13 +111,6 @@ impl Player {
     }
     pub fn chips(&self) -> Option<&Rc<ChipCloudRenderer>> {
         self.chips.as_ref()
-    }
-    pub fn source(&self) -> Option<Source> {
-        self.source
-    }
-    /// `AVOCADO_SOURCE` decides.
-    pub fn is_source_locked(&self) -> bool {
-        self.source_locked
     }
     /// Of the current song, without the queue's own.
     pub fn tabs(&self) -> &[Rc<TabRenderer>] {
@@ -187,14 +174,6 @@ impl Player {
             }
             Event::Loaded => cx.emit(PlayerEvent::Loaded),
             Event::Toast(text) => cx.emit(PlayerEvent::Toast(text.into())),
-            Event::Source { source, locked } => {
-                let changed = self.source.is_some_and(|before| before != source);
-                (self.source, self.source_locked) = (Some(source), locked);
-                if changed {
-                    cx.emit(PlayerEvent::SourceChanged);
-                }
-                cx.notify();
-            }
             Event::Show { .. } => cx.emit(PlayerEvent::Show),
             Event::Quit => cx.emit(PlayerEvent::Quit),
         }

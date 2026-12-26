@@ -1,7 +1,6 @@
 //! The logo, search and settings. Also what the window is moved by.
 use std::time::Duration;
 
-use avocado_daemon::protocol::{Command, Source};
 use avocado_innertube::{Endpoint, Renderer, SearchSuggestionRenderer, SuggestionsResponse};
 use gpui_kit::{
     Anchor, Animation, AnimationExt, AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
@@ -10,7 +9,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, TitleBar,
         input::{Input, InputEvent, InputState},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::DropdownMenu,
     },
     deferred, div, img,
     prelude::FluentBuilder,
@@ -26,7 +25,7 @@ use super::{
     text::rich,
 };
 use crate::{
-    actions::{dispatch, go, send},
+    actions::{dispatch, go},
     assets::icon,
     state::{Place, stores},
     theme::{DISPLAY, Metrics, RAIL, TOP_BAR, u},
@@ -254,38 +253,10 @@ impl TopBar {
     }
 
     fn settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let player = stores(cx).player.read(cx);
-        let (source, locked) = (player.source(), player.is_source_locked());
         round("settings", "MORE_VERT", "Settings", Round::default(), cx)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                let muted = cx.theme().muted_foreground;
-                let option = |value: Source, name: &'static str, hint: &'static str| {
-                    let on = source == Some(value);
-                    let item = PopupMenuItem::element(move |_, _| {
-                        let text = div().flex_1().child(name).child(div().mt_1().text_xs().text_color(muted).child(hint));
-                        let mark = div().size_5().when(on, |this| this.child(icon("CHECK", 20.)));
-                        div().flex().items_center().gap_4().w_full().py_2().px_2().child(icon("SOURCE", 20.)).child(text).child(mark)
-                    });
-                    item.accessibility_label(name).disabled(locked && !on).on_click(move |_, _, cx| {
-                        if !on {
-                            send(Command::SetSource(value), cx);
-                        }
-                    })
-                };
-                let mut menu = menu.min_w(px(300.)).label("Where responses come from");
-                menu = menu.item(option(Source::Catalog, "Catalog", "Built from the local library")).item(option(
-                    Source::Live,
-                    "Live",
-                    "The real YouTube Music API, signed out",
-                ));
-                if source == Some(Source::Fixtures) {
-                    menu = menu.item(option(Source::Fixtures, "Fixtures", "Recorded YouTube Music responses"));
-                }
-                if locked {
-                    menu = menu.label("Set by AVOCADO_SOURCE");
-                }
+            .dropdown_menu_with_anchor(Anchor::TopRight, |menu, _, _| {
                 let shortcuts = menu_item("Keyboard shortcuts", Some("KEYBOARD"));
-                menu.separator().item(shortcuts.on_click(|_, window, cx| dialogs::open(Dialog::Shortcuts, window, cx)))
+                menu.item(shortcuts.on_click(|_, window, cx| dialogs::open(Dialog::Shortcuts, window, cx)))
             })
             .into_any_element()
     }

@@ -15,7 +15,7 @@ use crate::{
     http::{self, Server},
     instance::{self, Address, Paths},
     player::Player,
-    protocol::{Command, Event},
+    protocol::{Command, Event, Source},
     settings::Settings,
 };
 
@@ -30,6 +30,8 @@ pub struct Options {
     pub listen: Option<SocketAddr>,
     /// Stay out of the tray and the desktop's media controls.
     pub headless: bool,
+    /// Instead of what `AVOCADO_SOURCE` says.
+    pub source: Option<Source>,
 }
 
 /// Runs until it is told to quit.
@@ -38,11 +40,10 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
         tracing::info!("Already running");
         return Ok(());
     };
-    let forced_source = instance::forced_source()?;
+    let source = options.source.map_or_else(instance::source, Ok)?;
     let settings = Settings::load(paths.config.join("settings.json"));
-    let source = forced_source.unwrap_or(settings.source);
     let backend = Arc::new(Backend::new(paths, source, YouTube::new(Some(paths.cache.clone()))));
-    let player = Player::start(backend.clone(), settings, forced_source.is_some()).context("starting the audio thread")?;
+    let player = Player::start(backend.clone(), settings).context("starting the audio thread")?;
     let desktop = if options.headless { None } else { Some(Desktop::start(player.clone(), paths.cache.join("covers")).await) };
 
     let listener = TcpListener::bind(options.listen.unwrap_or((Ipv4Addr::LOCALHOST, 0).into())).await.context("opening a port")?;
@@ -52,7 +53,7 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
         player: player.clone(),
         token: address.token.clone(),
         build: instance::build_id(),
-        forced_source,
+        source,
         windows: Default::default(),
     });
     let mut events = player.subscribe();

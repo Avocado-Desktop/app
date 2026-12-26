@@ -5,16 +5,16 @@ use avocado_innertube::{LikeTarget, WatchEndpoint};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Where pages and songs come from.
+/// Where pages and songs come from. `AVOCADO_SOURCE` decides, when the process starts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     /// The invented one.
-    #[default]
     Catalog,
-    /// Recorded responses. Only through `AVOCADO_SOURCE`.
+    /// Recorded responses.
     Fixtures,
     /// YouTube Music itself, signed out.
+    #[default]
     Live,
 }
 impl FromStr for Source {
@@ -83,7 +83,6 @@ pub enum Command {
     LoadMore,
     /// Lyrics, Related and so on are wanted for the current song.
     RefreshTabs,
-    SetSource(Source),
     /// Brings the window forward, or opens it. The token allows that on Wayland.
     Show {
         token: Option<String>,
@@ -99,11 +98,6 @@ pub enum Event {
     /// A new queue was loaded on request.
     Loaded,
     Toast(String),
-    /// Everything on screen is from another source now.
-    Source {
-        source: Source,
-        locked: bool,
-    },
     Show {
         token: Option<String>,
     },
@@ -155,7 +149,6 @@ pub struct Tabs {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     pub build: String,
-    /// From `AVOCADO_SOURCE`.
-    pub forced_source: Option<Source>,
+    pub source: Source,
     pub windows: usize,
 }

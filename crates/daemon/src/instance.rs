@@ -74,11 +74,11 @@ pub fn build_id() -> String {
     format!("{} {seconds}", env!("CARGO_PKG_VERSION"))
 }
 
-/// What `AVOCADO_SOURCE` asks for.
-pub fn forced_source() -> Result<Option<Source>> {
+/// What `AVOCADO_SOURCE` asks for: YouTube Music, unless it says otherwise.
+pub fn source() -> Result<Source> {
     match env::var(SOURCE_VAR) {
-        Ok(name) if !name.trim().is_empty() => name.parse().map(Some).map_err(|error| anyhow::anyhow!("{SOURCE_VAR}: {error}")),
-        _ => Ok(None),
+        Ok(name) if !name.trim().is_empty() => name.parse().map_err(|error| anyhow::anyhow!("{SOURCE_VAR}: {error}")),
+        _ => Ok(Source::default()),
     }
 }
 
@@ -127,9 +127,9 @@ async fn running(paths: &Paths) -> Option<(Client, Health)> {
 
 /// The running process, started or replaced if need be.
 pub async fn connect(paths: &Paths) -> Result<(Client, Health)> {
-    let forced_source = forced_source()?;
+    let source = source()?;
     if let Some((client, health)) = running(paths).await {
-        if health.build == build_id() && health.forced_source == forced_source {
+        if health.build == build_id() && health.source == source {
             return Ok((client, health));
         }
         tracing::info!("Replacing the background process: it is from another build, or has another source");

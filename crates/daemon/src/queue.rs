@@ -174,9 +174,6 @@ impl Queue {
         self.chips = page.chips;
         true
     }
-    pub fn clear(&mut self) {
-        *self = Self { repeat: self.repeat, last_id: self.last_id, ..Self::default() };
-    }
     pub fn retune(&mut self, page: Page) {
         let Some(index) = self.index else { return };
         let current = self.songs[index].video_id.clone();

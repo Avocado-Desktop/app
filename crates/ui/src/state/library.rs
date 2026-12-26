@@ -27,10 +27,6 @@ impl Library {
     pub fn rating(&self, video_id: Option<&str>) -> Option<LikeStatus> {
         self.ratings.get(video_id?).copied()
     }
-    pub fn forget(&mut self, cx: &mut Context<Self>) {
-        self.ratings.clear();
-        cx.notify();
-    }
     fn set(&mut self, video_id: &str, status: Option<LikeStatus>, cx: &mut Context<Self>) {
         match status {
             Some(status) => self.ratings.insert(video_id.into(), status),

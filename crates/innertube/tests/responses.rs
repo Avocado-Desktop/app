@@ -37,11 +37,12 @@ fn the_catalog_is_understood() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
-/// The recordings aren't in the repository, so this passes without them.
+/// `avocado capture` makes the recordings. They aren't in the repository, so this passes without them.
 #[test]
 fn recorded_responses_are_understood() {
-    let found: Vec<_> = ["apps/server/fixtures", "fixtures"].iter().map(|dir| Path::new(ROOT).join(dir).join("captured.json")).collect();
-    let Some(path) = found.iter().find(|path| path.exists()) else {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    let path = Path::new(&home).join(".local/share/avocado/fixtures/captured.json");
+    if !path.exists() {
         return eprintln!("skipped: no recordings");
     };
     let fixtures: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();

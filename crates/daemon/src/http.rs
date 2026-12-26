@@ -38,7 +38,7 @@ pub struct Server {
     pub player: Handle,
     pub token: String,
     pub build: String,
-    pub forced_source: Option<Source>,
+    pub source: Source,
     /// How many windows are connected.
     pub windows: AtomicUsize,
 }
@@ -63,7 +63,7 @@ async fn authorize(State(server): Shared, request: Request, next: Next) -> Respo
 }
 
 async fn health(State(server): Shared) -> Json<Health> {
-    Json(Health { build: server.build.clone(), forced_source: server.forced_source, windows: server.windows.load(SeqCst) })
+    Json(Health { build: server.build.clone(), source: server.source, windows: server.windows.load(SeqCst) })
 }
 async fn command(State(server): Shared, Json(command): Json<Command>) -> StatusCode {
     server.player.send(command);
@@ -175,8 +175,7 @@ async fn talk(server: &Server, mut socket: WebSocket) {
 }
 async fn snapshot(server: &Server, socket: &mut WebSocket) -> Result<(), axum::Error> {
     let now = server.player.now().borrow().clone();
-    let source = Event::Source { source: server.backend.source(), locked: server.forced_source.is_some() };
-    for event in [source, Event::Queue(now.queue), Event::Tabs(now.tabs), Event::Status(now.status)] {
+    for event in [Event::Queue(now.queue), Event::Tabs(now.tabs), Event::Status(now.status)] {
         send(socket, &event).await?;
     }
     Ok(())

@@ -131,12 +131,6 @@ impl Router {
             self.back(cx);
         }
     }
-    /// Another source: nothing visited so far exists there.
-    pub fn restart(&mut self, cx: &mut Context<Self>) {
-        self.last += 1;
-        *self = Self { entries: vec![Entry { visit: self.last, place: Place::home(), watching: false }], at: 0, last: self.last };
-        cx.notify();
-    }
 }
 
 #[cfg(test)]

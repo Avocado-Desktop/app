@@ -1,6 +1,10 @@
 //! The background process as the window sees it: over its socket, muted, in a home of its own.
 use std::{
     fs,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
     time::{Duration, Instant},
 };
 
@@ -8,11 +12,15 @@ use avocado_daemon::{
     Options,
     client::Client,
     instance::{Address, Paths},
-    protocol::{Command, Event, Preference, Preferences, QueueState, Repeat, Source, Status},
+    protocol::{Command, Event, Preference, Preferences, QueueState, Repeat, Status},
     serve,
 };
-use avocado_innertube::{LikeTarget, WatchEndpoint};
-use serde_json::json;
+use avocado_innertube::{
+    LikeTarget, WatchEndpoint,
+    server::{Answer, Body, File, Reply, Server},
+};
+use avocado_testkit::Catalog;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender},
@@ -29,21 +37,25 @@ struct Running {
     address: Address,
     paths: Paths,
     process: JoinHandle<anyhow::Result<()>>,
-    source: Source,
+    server: Option<Arc<dyn Server>>,
     _home: TempDir,
 }
-async fn start(source: Source) -> Running {
+async fn start() -> Running {
+    start_with(Some(Arc::new(Catalog::new()))).await
+}
+/// None: YouTube Music.
+async fn start_with(server: Option<Arc<dyn Server>>) -> Running {
     let home = tempfile::tempdir().unwrap();
     let paths = Paths::inside(home.path());
     fs::create_dir_all(&paths.config).unwrap();
     fs::write(paths.config.join("settings.json"), json!({ "muted": true }).to_string()).unwrap();
-    let (address, process) = launch(&paths, source).await;
-    Running { client: Client::new(&address).unwrap(), address, paths, process, source, _home: home }
+    let (address, process) = launch(&paths, server.clone()).await;
+    Running { client: Client::new(&address).unwrap(), address, paths, process, server, _home: home }
 }
-async fn launch(paths: &Paths, source: Source) -> (Address, JoinHandle<anyhow::Result<()>>) {
+async fn launch(paths: &Paths, server: Option<Arc<dyn Server>>) -> (Address, JoinHandle<anyhow::Result<()>>) {
     let process = tokio::spawn({
         let paths = paths.clone();
-        async move { serve(&paths, Options { headless: true, source: Some(source), ..Options::default() }).await }
+        async move { serve(&paths, Options { headless: true, server, ..Options::default() }).await }
     });
     let address = timeout(PATIENCE, async {
         loop {
@@ -62,7 +74,7 @@ impl Running {
     }
     async fn restart(&mut self) {
         self.ended().await;
-        (self.address, self.process) = launch(&self.paths, self.source).await;
+        (self.address, self.process) = launch(&self.paths, self.server.clone()).await;
         self.client = Client::new(&self.address).unwrap();
     }
 }
@@ -71,7 +83,7 @@ impl Running {
 struct Window {
     commands: UnboundedSender<Command>,
     events: UnboundedReceiver<Event>,
-    queue: std::sync::Arc<QueueState>,
+    queue: Arc<QueueState>,
     status: Status,
     toasts: Vec<String>,
     loaded: bool,
@@ -128,7 +140,7 @@ fn playlist() -> Command {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_who_knows_the_token_gets_an_answer() {
-    let running = start(Source::Catalog).await;
+    let running = start().await;
     let stranger = Client::new(&Address { token: "guess".into(), ..running.address.clone() }).unwrap();
     assert!(stranger.health().await.is_err());
     assert!(stranger.connect().await.is_err());
@@ -145,7 +157,7 @@ async fn only_who_knows_the_token_gets_an_answer() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pages_covers_and_errors() {
-    let running = start(Source::Catalog).await;
+    let running = start().await;
     let home = running.client.post("browse", json!({ "browseId": "FEmusic_home" })).await.unwrap();
     assert!(home.get("contents").is_some() && home.get("responseContext").is_some());
     let missing = running.client.post("browse", json!({ "browseId": "VLnope" })).await.unwrap_err();
@@ -175,7 +187,7 @@ async fn pages_covers_and_errors() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_queue_is_loaded_and_changed() {
-    let running = start(Source::Catalog).await;
+    let running = start().await;
     let mut window = Window::open(&running).await;
     window.send(playlist());
     window.until("loading", |window| window.loaded).await;
@@ -202,7 +214,7 @@ async fn a_queue_is_loaded_and_changed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn modes_apply_to_every_window() {
-    let running = start(Source::Catalog).await;
+    let running = start().await;
     let mut window = Window::open(&running).await;
     let mut other = Window::open(&running).await;
     window.send(playlist());
@@ -229,7 +241,7 @@ async fn modes_apply_to_every_window() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a sound device"]
 async fn a_song_plays_seeks_and_goes_on_to_the_next() {
-    let running = start(Source::Catalog).await;
+    let running = start().await;
     let mut window = Window::open(&running).await;
     window.send(playlist());
     window.until("sound", |window| window.status.playing && !window.status.buffering && window.status.position > 0.).await;
@@ -257,7 +269,7 @@ async fn a_song_plays_seeks_and_goes_on_to_the_next() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a sound device"]
 async fn the_next_song_starts_before_the_end() {
-    let running = start(Source::Catalog).await;
+    let running = start().await;
     let mut window = Window::open(&running).await;
     window.send(Command::Prefer(Preference::Crossfade(4)));
     window.send(playlist());
@@ -285,7 +297,7 @@ async fn the_next_song_starts_before_the_end() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a sound device and YouTube"]
 async fn a_real_song_plays_to_its_end() {
-    let running = start(Source::Live).await;
+    let running = start_with(None).await;
     let mut window = Window::open(&running).await;
     window.send(Command::Load(WatchEndpoint { video_id: Some("hLQl3WQQoQ0".into()), ..WatchEndpoint::default() }));
     // The components are installed first
@@ -310,20 +322,20 @@ async fn a_real_song_plays_to_its_end() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn it_ends_when_told_to_or_when_nobody_is_left() {
-    let running = start(Source::Catalog).await;
+    let running = start().await;
     // Without a tray icon, the last window takes the process with it
     drop(Window::open(&running).await);
     timeout(PATIENCE, running.process).await.expect("it ends by itself").unwrap().unwrap();
     assert!(Address::read(&running.paths).is_none());
 
-    let running = start(Source::Catalog).await;
+    let running = start().await;
     running.client.send(&Command::Quit).await.unwrap();
     timeout(PATIENCE, running.process).await.expect("it quits").unwrap().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_queue_is_there_again_after_a_restart() {
-    let mut running = start(Source::Catalog).await;
+    let mut running = start().await;
     let mut window = Window::open(&running).await;
     window.send(playlist());
     window.until("a queue", |window| window.loaded && window.queue.items.len() > 2).await;
@@ -347,11 +359,83 @@ async fn the_queue_is_there_again_after_a_restart() {
     running.restart().await;
     let window = Window::open(&running).await;
     assert!(window.queue.items.is_empty() && !window.preferences.resume);
-    // A damaged file is no obstacle
-    window.send(Command::Prefer(Preference::Resume(true)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queue_from_before_profiles_is_taken_over() {
+    let mut running = start().await;
+    let mut window = Window::open(&running).await;
+    // One that can't be read is no obstacle
+    let file = running.paths.data.join("queue-live.json");
     window.send(Command::Quit);
     running.ended().await;
-    fs::write(running.paths.data.join("queue-catalog.json"), r#"{ "position": 1, "queue": { "songs": [] } }"#).unwrap();
+    fs::write(&file, r#"{ "position": 1, "queue": { "songs": [] } }"#).unwrap();
     running.restart().await;
-    assert!(Window::open(&running).await.queue.items.is_empty());
+    window = Window::open(&running).await;
+    assert!(window.queue.items.is_empty() && !file.exists());
+}
+
+/// The catalog, with a cable that can be pulled.
+struct Far {
+    catalog: Catalog,
+    gone: AtomicBool,
+}
+impl Server for Far {
+    fn id(&self) -> &str {
+        "far"
+    }
+    fn origin(&self) -> &str {
+        self.catalog.origin()
+    }
+    fn post<'a>(&'a self, endpoint: &'a str, body: Body) -> Answer<'a, Reply> {
+        if self.gone.load(SeqCst) {
+            return Box::pin(async { Reply::failure(502, "It can’t be reached.", "UNAVAILABLE") });
+        }
+        self.catalog.post(endpoint, body)
+    }
+    fn file<'a>(&'a self, video_id: &'a str) -> Answer<'a, Option<Arc<dyn File>>> {
+        self.catalog.file(video_id)
+    }
+    fn prepare<'a>(&'a self, video_id: &'a str) -> Answer<'a, ()> {
+        self.catalog.prepare(video_id)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_library_is_kept_here_and_works_offline() {
+    let far = Arc::new(Far { catalog: Catalog::new(), gone: AtomicBool::default() });
+    let mut running = start_with(Some(far.clone())).await;
+    let window = Window::open(&running).await;
+    let post = async |running: &Running, endpoint: &str, body: Value| running.client.post(endpoint, body).await;
+    let album = json!({ "browseId": "MPREb_lobbymusic" });
+    let seen = post(&running, "browse", album.clone()).await.unwrap().to_string();
+    assert!(seen.contains("Key Card") && !seen.contains(r#""likeStatus":"LIKE""#));
+
+    post(&running, "like/like", json!({ "target": { "videoId": SONG } })).await.unwrap();
+    post(&running, "like/like", json!({ "target": { "playlistId": "OLAK5uy_lobbymusic" } })).await.unwrap();
+    post(&running, "subscription/subscribe", json!({ "channelIds": ["UCgantry"] })).await.unwrap();
+    let made = post(&running, "playlist/create", json!({ "title": "Night bus", "videoIds": [SONG] })).await.unwrap();
+    let made = format!("VL{}", made["playlistId"].as_str().unwrap());
+    let liked = json!({ "browseId": "VLLM" });
+    let page = post(&running, "browse", liked.clone()).await.unwrap().to_string();
+    assert!(page.contains(SONG) && page.contains("1 song") && !page.contains("Unknown song"), "{page}");
+
+    window.send(Command::Quit);
+    running.ended().await;
+    far.gone.store(true, SeqCst);
+    running.restart().await;
+    let mut window = Window::open(&running).await;
+    // All of it was kept, and none of it needs the server
+    assert!(post(&running, "browse", liked).await.unwrap().to_string().contains(SONG));
+    let list = post(&running, "browse", json!({ "browseId": made })).await.unwrap().to_string();
+    assert!(list.contains(SONG) && list.contains("Night bus"));
+    let library = post(&running, "browse", json!({ "browseId": "FEmusic_liked_albums" })).await.unwrap().to_string();
+    assert!(library.contains("Lobby Music"), "{library}");
+    assert!(post(&running, "guide", json!({})).await.unwrap().to_string().contains("Night bus"));
+    // A page that was open is still there, one that wasn't isn't
+    assert!(post(&running, "browse", album).await.unwrap().to_string().contains("Key Card"));
+    assert!(post(&running, "browse", json!({ "browseId": "MPREb_continental" })).await.is_err());
+    // It plays, too
+    window.send(Command::Load(WatchEndpoint { playlist_id: Some("LM".into()), ..WatchEndpoint::default() }));
+    window.until("the liked songs", |window| window.loaded && window.order() == [SONG]).await;
 }

@@ -14,7 +14,7 @@ const SOFTNESS: f32 = 9.;
 pub fn blurred(bytes: &[u8], svg: &SvgRenderer) -> Result<Arc<RenderImage>> {
     let picture = match image::load_from_memory(bytes) {
         Ok(picture) => picture.into_rgba8(),
-        // A catalog cover. Drawn pictures are BGRA already.
+        // A generated cover. Drawn pictures are BGRA already.
         Err(_) => {
             let drawn = svg.render_single_frame(bytes, 0.5)?;
             let size = drawn.size(0);

@@ -14,8 +14,9 @@ const MAX_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
+    /// Without its address, since these are logged.
     #[error(transparent)]
-    Http(#[from] reqwest::Error),
+    Http(reqwest::Error),
     #[error("sw.js_data answered {0}")]
     NoSession(StatusCode),
     #[error("sw.js_data has changed shape")]
@@ -24,6 +25,11 @@ pub enum ApiError {
     NotJson(u16),
     #[error("YouTube Music answered {0}")]
     Status(u16),
+}
+impl From<reqwest::Error> for ApiError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Http(error.without_url())
+    }
 }
 
 pub struct Answer {

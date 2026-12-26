@@ -7,9 +7,6 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 /// A music player for YouTube Music, or anything that speaks its format.
-///
-/// AVOCADO_SOURCE chooses where the music comes from: live (YouTube Music, the default), catalog (invented) or fixtures
-/// (recorded).
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -27,12 +24,6 @@ enum Task {
         #[arg(long)]
         headless: bool,
     },
-    /// Records signed-out responses of YouTube Music, to be replayed with AVOCADO_SOURCE=fixtures.
-    Capture {
-        /// What to search for.
-        #[arg(default_value = "daft punk")]
-        query: Vec<String>,
-    },
 }
 
 fn main() -> Result<()> {
@@ -45,7 +36,6 @@ fn main() -> Result<()> {
         Some(Task::Serve { listen, headless }) => {
             runtime.block_on(avocado_daemon::serve(&paths, avocado_daemon::Options { listen, headless, ..Default::default() }))
         }
-        Some(Task::Capture { query }) => runtime.block_on(avocado_daemon::capture::capture(&paths, &query.join(" "))).map(drop),
         None => {
             let (client, health) = runtime.block_on(instance::connect(&paths))?;
             if health.windows > 0 {

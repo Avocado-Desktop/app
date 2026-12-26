@@ -36,11 +36,11 @@ impl Client {
         let http = reqwest::Client::builder().default_headers(headers).no_proxy().redirect(reqwest::redirect::Policy::none());
         Ok(Self { http: http.timeout(TIMEOUT).build()?, base: address.url.parse()?, authorization })
     }
-    /// Whether this address is the background process's own, such as a catalog cover.
+    /// Whether this address is the background process's own, such as a generated cover.
     pub fn owns(&self, url: &str) -> bool {
         Url::parse(url).is_ok_and(|url| url.origin() == self.base.origin())
     }
-    /// The full address of something in a response. Catalog covers come without the part that changes at every start.
+    /// The full address of something in a response. Generated covers come without the part that changes at every start.
     pub fn absolute(&self, url: &str) -> String {
         if url.starts_with('/') { self.base.join(url).map(String::from).unwrap_or_default() } else { url.to_owned() }
     }

@@ -311,7 +311,7 @@ impl Render for Content {
             Dialog::Edit { .. } => div().child(self.form("Edit playlist", "Save", cx)),
             Dialog::Delete { .. } => div()
                 .child(heading("Delete playlist"))
-                .child(div().line_height(relative(1.5)).child("This removes the playlist for good. The songs in it stay in the catalog."))
+                .child(div().line_height(relative(1.5)).child("This removes the playlist for good. The songs in it aren’t deleted."))
                 .child(actions().child(close("Cancel", cx)).child(self.confirming("Delete", cx))),
             Dialog::Shortcuts => {
                 let rows = SHORTCUTS.iter().map(|(keys, does)| {

@@ -7,7 +7,7 @@ use std::{
     time::SystemTime,
 };
 
-use avocado_innertube::youtube::Reply;
+use avocado_innertube::server::Reply;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -28,9 +28,9 @@ use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
-    backend::{Backend, failure},
+    backend::Backend,
     player::Handle,
-    protocol::{Command, Event, Health, Source, View},
+    protocol::{Command, Event, Health, View},
     views::{self, For, Views},
 };
 
@@ -42,7 +42,6 @@ pub struct Server {
     pub player: Handle,
     pub token: String,
     pub build: String,
-    pub source: Source,
     /// How many windows are connected.
     pub windows: AtomicUsize,
     pub views: Mutex<Views>,
@@ -75,7 +74,7 @@ async fn authorize(State(server): Shared, request: Request, next: Next) -> Respo
 }
 
 async fn health(State(server): Shared) -> Json<Health> {
-    Json(Health { build: server.build.clone(), source: server.source, windows: server.windows.load(SeqCst) })
+    Json(Health { build: server.build.clone(), windows: server.windows.load(SeqCst) })
 }
 async fn command(State(server): Shared, Json(command): Json<Command>) -> StatusCode {
     server.player.send(command);
@@ -89,7 +88,7 @@ async fn innertube(State(server): Shared, Path(endpoint): Path<String>, Query(pa
             continuation = body.get("continuation").and_then(Value::as_str).map(str::to_owned);
             server.backend.post(&endpoint, body).await
         }
-        _ => failure(400, "Request body must be a JSON object.", "INVALID_ARGUMENT"),
+        _ => Reply::failure(400, "Request body must be a JSON object.", "INVALID_ARGUMENT"),
     };
     let json = Bytes::from(json.to_string());
     if let Some(visit) = page.visit.filter(|_| status == 200) {
@@ -116,7 +115,7 @@ async fn kept_page(State(server): Shared, Path(visit): Path<u64>) -> Response {
 async fn cover(Path(file): Path<String>) -> Response {
     let Some(id) = file.strip_suffix(".svg") else { return StatusCode::NOT_FOUND.into_response() };
     let headers = [(CONTENT_TYPE, "image/svg+xml"), (CACHE_CONTROL, "public, max-age=86400")];
-    (headers, avocado_catalog::cover_svg(id)).into_response()
+    (headers, avocado_library::cover_svg(id)).into_response()
 }
 
 #[derive(Deserialize)]

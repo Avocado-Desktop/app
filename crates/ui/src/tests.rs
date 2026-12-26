@@ -1,6 +1,8 @@
 //! The real window against the real background process, which is silent and has a home of its own.
 use std::{
-    fs, thread,
+    fs,
+    sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -8,10 +10,11 @@ use avocado_daemon::{
     Options,
     client::Client,
     instance::{Address, Paths},
-    protocol::{Component, ComponentState, Source},
+    protocol::{Component, ComponentState},
     serve,
 };
 use avocado_innertube::{LikeStatus, PageResponse, Renderer};
+use avocado_testkit::Catalog;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, MouseButton, ScrollDelta, TestAppContext, Window, WindowBounds, WindowOptions, point, px,
     size,
@@ -41,7 +44,7 @@ struct Session<'a> {
 }
 impl<'a> Session<'a> {
     async fn start(cx: &'a mut TestAppContext) -> Self {
-        let options = Options { source: Some(Source::Catalog), ..Options::default() };
+        let options = Options { server: Some(Arc::new(Catalog::new())), ..Options::default() };
         let mut session = Self::start_with(options, Runtime::new().unwrap(), cx).await;
         session.until("the home page", |window, _| shows(window, "Play Kettle"));
         session
@@ -195,7 +198,7 @@ async fn lyrics_follow_the_song(cx: &mut TestAppContext) {
     session.click("Play Kettle");
     session.click("Lyrics");
     let page = serde_json::json!({ "browseId": "MPLYt_11rw0k3i5h9" });
-    let page = avocado_catalog::Catalog::open(None).respond("browse", page.as_object().unwrap(), "").unwrap();
+    let page = Catalog::new().respond("browse", page.as_object().unwrap(), "").unwrap();
     let page = PageResponse::deserialize(page).unwrap();
     let Some(Renderer::ElementRenderer(element)) = &page.contents else { panic!("{page:?}") };
     let lines = &element.lyrics().unwrap().timed_lyrics_data;
@@ -288,7 +291,8 @@ async fn manages_components(cx: &mut TestAppContext) {
         let requests = session.runtime.block_on(site.received_requests()).unwrap();
         requests.iter().filter(|request| request.url.path() == "/manifest").count()
     };
-    let options = Options { source: Some(Source::Fixtures), components: Some(format!("{}/manifest", site.uri())), ..Options::default() };
+    let options =
+        Options { server: Some(Arc::new(Catalog::new())), components: Some(format!("{}/manifest", site.uri())), ..Options::default() };
     let mut session = Session::start_with(options, runtime, cx).await;
     session.click("Settings");
     session.click("Components");

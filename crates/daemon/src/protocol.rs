@@ -1,42 +1,9 @@
 //! What goes over the WebSocket: commands one way, events the other. Pages go over HTTP, in the InnerTube format.
-use std::{fmt, str::FromStr, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use avocado_innertube::{LikeTarget, WatchEndpoint};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-/// Where pages and songs come from. `AVOCADO_SOURCE` decides, when the process starts.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Source {
-    /// The invented one.
-    Catalog,
-    /// Recorded responses.
-    Fixtures,
-    /// YouTube Music itself, signed out.
-    #[default]
-    Live,
-}
-impl FromStr for Source {
-    type Err = String;
-    fn from_str(name: &str) -> Result<Self, String> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "catalog" => Ok(Self::Catalog),
-            "fixtures" => Ok(Self::Fixtures),
-            "live" => Ok(Self::Live),
-            _ => Err(format!("unknown source “{name}”: use catalog, fixtures or live")),
-        }
-    }
-}
-impl fmt::Display for Source {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Catalog => "catalog",
-            Self::Fixtures => "fixtures",
-            Self::Live => "live",
-        })
-    }
-}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Repeat {
@@ -285,6 +252,5 @@ pub enum ComponentState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     pub build: String,
-    pub source: Source,
     pub windows: usize,
 }

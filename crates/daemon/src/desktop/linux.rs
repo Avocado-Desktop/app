@@ -58,12 +58,12 @@ impl Desktop {
     }
 }
 
-/// Covers of the catalog are drawn by this process and need the token; the desktop gets a file instead.
+/// Some covers are drawn by this process and need the token; the desktop gets a file instead.
 pub fn cover_file(id: &str, folder: &Path) -> Result<String> {
     let name: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
     let path = folder.join(format!("{name}.png"));
     if !path.exists() {
-        let png = render(&avocado_catalog::cover_svg(id), COVER_SIZE)?.encode_png()?;
+        let png = render(&avocado_library::cover_svg(id), COVER_SIZE)?.encode_png()?;
         crate::instance::write_atomically(&path, &png)?;
     }
     let url = url::Url::from_file_path(fs::canonicalize(&path)?).map_err(|()| io::Error::other("not an absolute path"))?;

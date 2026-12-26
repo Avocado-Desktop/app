@@ -55,9 +55,6 @@ impl Songs {
         let cache = Cache::builder().weigher(megabytes).max_capacity(MAX_MEGABYTES).eviction_policy(EvictionPolicy::lru()).build();
         Self { components, http, cache }
     }
-    pub fn components(&self) -> &Components {
-        &self.components
-    }
     /// Requests for the same song at the same time share one download, and only successes are kept, since refusals may pass.
     pub async fn get(&self, video_id: &str) -> Result<Arc<Song>, SongError> {
         let key = Key { video_id: video_id.into() };

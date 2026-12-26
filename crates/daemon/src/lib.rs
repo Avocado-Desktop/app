@@ -8,15 +8,17 @@ mod audio;
 #[cfg(feature = "server")]
 mod backend;
 #[cfg(feature = "server")]
-pub mod capture;
-#[cfg(feature = "server")]
 mod components;
 #[cfg(feature = "server")]
 mod desktop;
 #[cfg(feature = "server")]
-mod fixtures;
+mod harvest;
 #[cfg(feature = "server")]
 mod http;
+#[cfg(feature = "server")]
+mod local;
+#[cfg(feature = "server")]
+mod overlay;
 #[cfg(feature = "server")]
 mod player;
 #[cfg(feature = "server")]
@@ -24,9 +26,13 @@ mod queue;
 #[cfg(feature = "server")]
 mod serve;
 #[cfg(feature = "server")]
+mod server;
+#[cfg(feature = "server")]
 mod settings;
 #[cfg(feature = "server")]
 mod songs;
+#[cfg(feature = "server")]
+mod store;
 #[cfg(feature = "server")]
 mod stream;
 #[cfg(feature = "server")]

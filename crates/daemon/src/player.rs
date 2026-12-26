@@ -1,20 +1,21 @@
 //! Owns the queue and the sound. Everything reaches it as a message, so nothing in here can happen at the same time as something else.
 use std::{
-    fs,
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use avocado_innertube::{LikeTarget, WatchEndpoint, youtube::Reply};
+use avocado_innertube::{LikeTarget, WatchEndpoint, server::Body};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{
+    Notify,
+    broadcast::{self, error::RecvError},
+    mpsc, oneshot, watch,
+};
 
 use crate::{
     audio::{self, Load, LoadId, Output},
-    backend::{Audio, Backend, Body},
-    instance::write_atomically,
+    backend::{Audio, Backend, Edit},
     protocol::{Command, Event, ItemId, LONGEST_CROSSFADE, Preference, Preferences, Repeat, SPEEDS, Status, Tabs},
     queue::{More, Page, Queue, Song},
     settings::Settings,
@@ -28,6 +29,10 @@ const RESYNC: Duration = Duration::from_secs(1);
 const SETTLED: f64 = 5.;
 /// How often the place in the song is written down while it plays, in case this process has no time to say goodbye.
 const KEEP: Duration = Duration::from_secs(30);
+/// Its name in the profile.
+pub const QUEUE: &str = "queue";
+/// A song counts as played after half of it, or after this many seconds.
+const LONG_ENOUGH: f64 = 240.;
 
 pub enum Message {
     Command(Command),
@@ -164,12 +169,13 @@ pub struct Player {
     opening: LoadId,
     /// The song that was fetched ahead of its turn.
     prepared: Option<String>,
-    /// Keeps the queue over a restart.
-    file: PathBuf,
+    /// How much of the current song was heard, in its seconds. None once it counted as played.
+    heard: Option<f64>,
+    /// When the queue was last written down.
     kept: Instant,
 }
 
-/// What that file holds.
+/// What is written down of the queue.
 #[derive(Default, Serialize, Deserialize)]
 struct Kept<Q> {
     position: f64,
@@ -177,8 +183,7 @@ struct Kept<Q> {
 }
 
 impl Player {
-    /// `file`: where the queue is kept.
-    pub fn start(backend: Arc<Backend>, settings: Settings, file: PathBuf) -> std::io::Result<Handle> {
+    pub fn start(backend: Arc<Backend>, settings: Settings) -> std::io::Result<Handle> {
         let (messages, mut received) = mpsc::unbounded_channel();
         let (events, _) = broadcast::channel(256);
         let (now, watch) = watch::channel(Now::default());
@@ -211,7 +216,7 @@ impl Player {
             request: 0,
             opening: 0,
             prepared: None,
-            file,
+            heard: Some(0.),
             kept: Instant::now(),
         };
         player.apply_volume();
@@ -229,6 +234,20 @@ impl Player {
                 }
             }
         });
+        tokio::spawn({
+            let (events, mut edits) = (player.events.clone(), player.backend.edits());
+            async move {
+                loop {
+                    match edits.recv().await {
+                        Ok(Edit::Offline) => {
+                            let _ = events.send(Event::Toast("You’re offline. This page may be out of date.".into()));
+                        }
+                        Ok(_) | Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => return,
+                    }
+                }
+            }
+        });
         tokio::spawn(async move {
             let mut resync = tokio::time::interval(RESYNC);
             loop {
@@ -240,6 +259,7 @@ impl Player {
                     _ = resync.tick(), if player.playing => {
                         player.publish();
                         player.prepare_next();
+                        player.count();
                         if player.kept.elapsed() > KEEP {
                             player.keep();
                         }
@@ -402,21 +422,17 @@ impl Player {
     fn keep(&mut self) {
         self.kept = Instant::now();
         if !self.settings.preferences.resume || self.queue.current().is_none() {
-            // Mostly there is none
-            let _ = fs::remove_file(&self.file);
-            return;
+            return self.backend.store().keep(QUEUE, None);
         }
         let json = serde_json::to_vec(&Kept { position: self.position(), queue: &self.queue }).unwrap_or_default();
-        if let Err(error) = write_atomically(&self.file, &json) {
-            tracing::warn!("The queue could not be kept: {error}");
-        }
+        self.backend.store().keep(QUEUE, Some(&json));
     }
     /// Paused, where it was left.
     fn restore(&mut self) {
         if !self.settings.preferences.resume {
             return;
         }
-        let Ok(json) = fs::read(&self.file) else { return };
+        let Some(json) = self.backend.store().kept(QUEUE) else { return };
         match serde_json::from_slice::<Kept<Queue>>(&json) {
             Ok(Kept { position, queue }) if queue.is_sound() && position.is_finite() => {
                 (self.queue, self.start_at, self.stopped) = (queue, position.max(0.), false);
@@ -432,11 +448,11 @@ impl Player {
         let (backend, messages) = (self.backend.clone(), self.messages.clone());
         let body = if let Value::Object(body) = body { body } else { Body::new() };
         tokio::spawn(async move {
-            let Reply { status, json } = backend.post(endpoint, body).await;
-            let result = if (200..300).contains(&status) {
-                Ok(json)
+            let reply = backend.post(endpoint, body).await;
+            let result = if reply.is_ok() {
+                Ok(reply.json)
             } else {
-                let reason = json.pointer("/error/message").and_then(Value::as_str);
+                let reason = reply.json.pointer("/error/message").and_then(Value::as_str);
                 Err(reason.unwrap_or("Could not load the queue.").to_owned())
             };
             let _ = messages.send(message(result));
@@ -594,7 +610,7 @@ impl Player {
     fn let_go(&mut self) {
         self.opening += 1;
         self.loaded = false;
-        (self.seconds, self.loudness_db, self.start_at) = (None, 0., 0.);
+        (self.seconds, self.loudness_db, self.start_at, self.heard) = (None, 0., 0., Some(0.));
     }
     fn stop(&mut self) {
         self.unload();
@@ -652,6 +668,17 @@ impl Player {
             tokio::spawn(async move { backend.prepare(&next).await });
         }
     }
+    /// Called once a second while something plays.
+    fn count(&mut self) {
+        let Some(heard) = self.heard.as_mut().filter(|_| self.loaded && !self.buffering) else { return };
+        *heard += RESYNC.as_secs_f64() * self.speed;
+        if *heard >= (self.duration() / 2.).min(LONG_ENOUGH)
+            && let Some(song) = self.queue.current()
+        {
+            self.backend.store().played(&song.video_id);
+            self.heard = None;
+        }
+    }
     fn play_audio(&mut self, audio: Audio) {
         (self.seconds, self.loudness_db) = (audio.seconds, audio.loudness_db);
         self.loaded = true;
@@ -682,6 +709,7 @@ impl Player {
     }
     fn ended(&mut self) {
         if self.queue.repeat == Repeat::One {
+            self.heard = Some(0.);
             return self.jump_to(0.);
         }
         if self.queue.next() {

@@ -1,9 +1,9 @@
 //! Every response we know of is understood: nothing unknown, nothing of an unexpected shape.
-use std::{collections::BTreeSet, fs, io::Read, path::Path};
+use std::{collections::BTreeSet, fs, io::Read};
 
 use avocado_innertube::*;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -24,7 +24,7 @@ fn problems(endpoint: &str, json: Value) -> Vec<String> {
 fn the_catalog_is_understood() {
     let mut found = BTreeSet::new();
     for file in ["pages", "session"] {
-        let path = format!("{ROOT}/crates/catalog/tests/golden/{file}.jsonl.gz");
+        let path = format!("{ROOT}/crates/testkit/tests/golden/{file}.jsonl.gz");
         let mut lines = String::new();
         flate2::read::GzDecoder::new(fs::File::open(path).unwrap()).read_to_string(&mut lines).unwrap();
         for line in lines.lines() {
@@ -37,26 +37,27 @@ fn the_catalog_is_understood() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
-/// `avocado capture` makes the recordings. They aren't in the repository, so this passes without them.
-#[test]
-fn recorded_responses_are_understood() {
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    let path = Path::new(&home).join(".local/share/avocado/fixtures/captured.json");
-    if !path.exists() {
-        return eprintln!("skipped: no recordings");
-    };
-    let fixtures: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+#[tokio::test]
+#[ignore = "needs YouTube"]
+async fn real_answers_are_understood() {
+    let youtube = youtube::YouTube::new();
     let mut found = BTreeSet::new();
-    for mut fixture in fixtures {
-        let endpoint = fixture["endpoint"].as_str().unwrap().to_owned();
-        found.extend(problems(&endpoint, fixture["response"].take()).into_iter().map(|p| format!("{endpoint}: {p}")));
+    for (endpoint, body) in [
+        ("browse", json!({ "browseId": "FEmusic_home" })),
+        ("browse", json!({ "browseId": "FEmusic_explore" })),
+        ("search", json!({ "query": "daft punk" })),
+        ("next", json!({ "videoId": "dQw4w9WgXcQ", "playlistId": "RDAMVMdQw4w9WgXcQ" })),
+    ] {
+        let reply = youtube.forward(endpoint, body.as_object().unwrap().clone()).await;
+        assert!(reply.is_ok(), "{endpoint}: {}", reply.status);
+        found.extend(problems(endpoint, reply.json).into_iter().map(|problem| format!("{endpoint}: {problem}")));
     }
     assert!(found.is_empty(), "{found:#?}");
 }
 
 #[test]
 fn oddities_are_contained_and_noted() {
-    let page = PageResponse::deserialize(serde_json::json!({ "contents": { "sectionListRenderer": { "contents": [
+    let page = PageResponse::deserialize(json!({ "contents": { "sectionListRenderer": { "contents": [
         { "brandNewRenderer": {} }, { "musicShelfRenderer": { "title": 7, "contents": [{ "messageRenderer": { "text": { "simpleText": "hi" } } }] } },
     ] } } }))
     .unwrap();
@@ -71,26 +72,24 @@ fn oddities_are_contained_and_noted() {
 #[test]
 fn endpoints_are_read_by_rank() {
     let read = |json: Value| Endpoint::deserialize(json).unwrap();
-    let both =
-        read(serde_json::json!({ "likeEndpoint": { "status": "LIKE" }, "modalEndpoint": { "modal": {} }, "clickTrackingParams": "x" }));
+    let both = read(json!({ "likeEndpoint": { "status": "LIKE" }, "modalEndpoint": { "modal": {} }, "clickTrackingParams": "x" }));
     assert!(matches!(both, Endpoint::Modal(_)));
-    assert_eq!(read(serde_json::json!({ "clickTrackingParams": "x", "oddCommand": {} })), Endpoint::Unknown("oddCommand".into()));
+    assert_eq!(read(json!({ "clickTrackingParams": "x", "oddCommand": {} })), Endpoint::Unknown("oddCommand".into()));
 }
 
 #[test]
 fn lists_continue_in_every_known_way() {
     let part = |json: Value| PageResponse::deserialize(json).unwrap().into_next_part();
-    let item = serde_json::json!({ "messageRenderer": {} });
+    let item = json!({ "messageRenderer": {} });
     let old = part(
-        serde_json::json!({ "continuationContents": { "gridContinuation": { "items": [item], "continuations": [{ "nextContinuationData": { "continuation": "a" } }] } } }),
+        json!({ "continuationContents": { "gridContinuation": { "items": [item], "continuations": [{ "nextContinuationData": { "continuation": "a" } }] } } }),
     );
     assert_eq!((old.items.len(), old.token.as_deref()), (1, Some("a")));
-    let new = part(serde_json::json!({ "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": [
+    let new = part(json!({ "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": [
         item, { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "b" } } } },
     ] } }] }));
     assert_eq!((new.items.len(), new.token.as_deref()), (1, Some("b")));
-    let empty = part(
-        serde_json::json!({ "continuationContents": { "x": { "continuations": [{ "nextContinuationData": { "continuation": "a" } }] } } }),
-    );
+    let empty =
+        part(json!({ "continuationContents": { "x": { "continuations": [{ "nextContinuationData": { "continuation": "a" } }] } } }));
     assert_eq!(empty, ListPart::default());
 }

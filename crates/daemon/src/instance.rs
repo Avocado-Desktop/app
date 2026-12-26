@@ -13,11 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     client::Client,
-    protocol::{Command, Health, Source},
+    protocol::{Command, Health},
 };
 
-/// Which source to use, for this run. Can't be changed from inside the app then.
-pub const SOURCE_VAR: &str = "AVOCADO_SOURCE";
 /// Keeps everything in this folder instead of the usual places, so a second copy can run next to the first.
 const HOME_VAR: &str = "AVOCADO_HOME";
 
@@ -29,7 +27,7 @@ pub struct Paths {
     /// Address and lock of the running process.
     pub runtime: PathBuf,
     pub config: PathBuf,
-    /// The listener's library, and recorded responses.
+    /// The listener's library.
     pub data: PathBuf,
     pub cache: PathBuf,
 }
@@ -49,8 +47,12 @@ impl Paths {
     pub fn inside(home: &Path) -> Self {
         Self { runtime: home.join("run"), config: home.join("config"), data: home.join("data"), cache: home.join("cache") }
     }
-    pub fn fixtures(&self) -> PathBuf {
-        self.data.join("fixtures")
+    pub fn profile(&self, id: &str) -> PathBuf {
+        self.data.join("profiles").join(format!("{id}.db"))
+    }
+    /// What is remembered of a server.
+    pub fn server(&self, id: &str) -> PathBuf {
+        self.cache.join("servers").join(format!("{id}.db"))
     }
     pub fn components(&self) -> PathBuf {
         self.data.join("components")
@@ -75,14 +77,6 @@ pub fn build_id() -> String {
     let modified = env::current_exe().and_then(fs::metadata).and_then(|file| file.modified()).ok();
     let seconds = modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_secs());
     format!("{} {seconds}", env!("CARGO_PKG_VERSION"))
-}
-
-/// What `AVOCADO_SOURCE` asks for: YouTube Music, unless it says otherwise.
-pub fn source() -> Result<Source> {
-    match env::var(SOURCE_VAR) {
-        Ok(name) if !name.trim().is_empty() => name.parse().map_err(|error| anyhow::anyhow!("{SOURCE_VAR}: {error}")),
-        _ => Ok(Source::default()),
-    }
 }
 
 /// Another list of components than the published one, for trying it out.
@@ -135,12 +129,11 @@ async fn running(paths: &Paths) -> Option<(Client, Health)> {
 
 /// The running process, started or replaced if need be.
 pub async fn connect(paths: &Paths) -> Result<(Client, Health)> {
-    let source = source()?;
     if let Some((client, health)) = running(paths).await {
-        if health.build == build_id() && health.source == source {
+        if health.build == build_id() {
             return Ok((client, health));
         }
-        tracing::info!("Replacing the background process: it is from another build, or has another source");
+        tracing::info!("Replacing the background process: it is from another build");
         client.send(&Command::Quit).await?;
         let since = Instant::now();
         while lock(paths)?.is_none() {

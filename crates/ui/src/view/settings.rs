@@ -2,7 +2,7 @@
 use std::time::{Duration, SystemTime};
 
 use avocado_daemon::{
-    instance::{self, Paths},
+    instance::Paths,
     protocol::{Command, Component, ComponentState, ComponentsCommand, LONGEST_CROSSFADE, Preference},
 };
 use gpui_kit::{
@@ -424,7 +424,7 @@ fn components(cx: &App) -> Vec<Entry> {
         more,
     };
     if !state.used {
-        let about = "The catalog has songs of its own, so nothing has to find them.".into();
+        let about = "This server sends its songs itself, so nothing has to find them.".into();
         return vec![entry("Installed", "No components needed", about, None, vec![])];
     }
     let automatic = toggle("Update automatically", state.automatic, |on| Command::Components(ComponentsCommand::SetAutomatic(on)));
@@ -512,9 +512,8 @@ fn ago(seconds: u64) -> String {
 
 /// What is worth knowing when something goes wrong. Nothing about the listener.
 fn details(cx: &App) -> Vec<(SharedString, SharedString)> {
-    let source = instance::source().map_or_else(|error| error.to_string(), |source| source.to_string());
     let system = format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH);
-    let mut details = vec![("Avocado".into(), VERSION.into()), ("Music source".into(), source.into()), ("System".into(), system.into())];
+    let mut details = vec![("Avocado".into(), VERSION.into()), ("System".into(), system.into())];
     for component in &stores(cx).components.read(cx).state().components {
         let version = component.version.clone().unwrap_or_else(|| "Not installed".into());
         details.push((component.name.clone().into(), version.into()));

@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use api::{Api, ApiError};
 
-use crate::LyricsData;
+use crate::{LyricsData, server::Reply};
 
 const MUSIC: &str = "https://music.youtube.com";
 /// A current desktop browser, since the API is asked as its web client.
@@ -22,18 +22,6 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 pub const LYRICS: &str = "MPLYt";
 /// Everything that only reads. The rest needs an account.
 const READS: &[&str] = &["guide", "browse", "search", "next", "music/get_search_suggestions", "music/get_queue", "share/get_share_panel"];
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Reply {
-    pub status: u16,
-    pub json: Value,
-}
-
-impl Reply {
-    fn failure(code: u16, message: &str, status: &str) -> Self {
-        Self { status: code, json: json!({ "error": { "code": code, "message": message, "status": status } }) }
-    }
-}
 
 /// Clones share their connections and session.
 #[derive(Clone)]
@@ -58,7 +46,7 @@ impl YouTube {
     /// Lyrics are the exception: they come with times if there are any, which only the phone apps get.
     pub async fn forward(&self, endpoint: &str, body: Map<String, Value>) -> Reply {
         if !READS.contains(&endpoint) {
-            let message = "Live is signed out, so it can’t change anything. Switch to Catalog to like, save or subscribe.";
+            let message = "YouTube Music needs you to sign in for that.";
             return Reply::failure(401, message, "UNAUTHENTICATED");
         }
         let lyrics = body.get("browseId").and_then(Value::as_str).filter(|id| endpoint == "browse" && id.starts_with(LYRICS));

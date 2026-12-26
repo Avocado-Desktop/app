@@ -1,38 +1,56 @@
-//! Answers requests in the InnerTube format from whichever source it was started with. Everything above it is unaware of the difference.
+//! Answers requests in the InnerTube format: from the server, from what is remembered of it, or from the listener's library.
 use std::{
     io::{self, Read, Seek, SeekFrom},
-    path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    time::Duration,
 };
 
-use avocado_catalog::{Catalog, Song};
 use avocado_innertube::{
     LikeStatus, PageResponse, PlayerResponse,
-    youtube::{LYRICS, Reply, YouTube},
+    server::{Body, File, Reply, Server},
+    youtube::LYRICS,
 };
-use bytes::Bytes;
+use avocado_library::Playlist;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
-use tokio::sync::broadcast;
+use serde_json::Value;
+use tokio::{sync::broadcast, task::spawn_blocking};
 
 use crate::{
     audio::MediaSource,
     components::Components,
-    fixtures::Fixtures,
-    instance::Paths,
-    protocol::Source,
-    songs::{SongError, Songs},
-    stream::Stream,
+    harvest::harvest,
+    local::Local,
+    overlay,
+    store::{Shelf, Store},
 };
 
-/// Links of the catalog lead nowhere outside this app, so they get a scheme of their own.
-const SHARE_ORIGIN: &str = "avocado:/";
+const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-pub type Body = Map<String, Value>;
-
-pub fn failure(status: u16, message: &str, name: &str) -> Reply {
-    Reply { status, json: json!({ "error": { "code": status, "message": message, "status": name } }) }
-}
+/// Everything that a window may ask for.
+const ENDPOINTS: &[&str] = &[
+    "guide",
+    "browse",
+    "search",
+    "next",
+    "player",
+    "music/get_search_suggestions",
+    "music/get_queue",
+    "like/like",
+    "like/dislike",
+    "like/removelike",
+    "subscription/subscribe",
+    "subscription/unsubscribe",
+    "playlist/get_add_to_playlist",
+    "playlist/create",
+    "playlist/delete",
+    "browse/edit_playlist",
+    "share/get_share_panel",
+];
 
 /// A song ready to be decoded, and what the server said about it.
 pub struct Audio {
@@ -42,7 +60,7 @@ pub struct Audio {
     pub seconds: Option<f64>,
     pub loudness_db: f64,
 }
-/// Something passed through here that the desktop may show too.
+/// Something passed through here that others may show too.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     Rated {
@@ -55,144 +73,117 @@ pub enum Edit {
         page: String,
         words: String,
     },
-}
-pub enum File {
-    Synthesized(Arc<Song>),
-    Fetched(Stream, String),
-}
-impl File {
-    pub fn len(&self) -> u64 {
-        match self {
-            Self::Synthesized(song) => song.len(),
-            Self::Fetched(stream, _) => stream.len(),
-        }
-    }
-    pub fn mime_type(&self) -> &str {
-        match self {
-            Self::Synthesized(_) => "audio/wav",
-            Self::Fetched(_, kind) => kind,
-        }
-    }
-    /// Up to `count` bytes, and none only at the end. Blocks while they are composed or downloaded.
-    pub fn read(&self, at: u64, count: usize) -> io::Result<Bytes> {
-        match self {
-            Self::Synthesized(song) => Ok(song.read(at, count).into()),
-            Self::Fetched(stream, _) => stream.read(at, count),
-        }
-    }
+    /// The server can't be reached, so a page came from the past.
+    Offline,
 }
 
 pub struct Backend {
-    catalog: Arc<Catalog>,
-    fixtures: Mutex<Fixtures>,
-    fixtures_folder: PathBuf,
-    youtube: YouTube,
-    songs: Songs,
-    source: Source,
+    server: Arc<dyn Server>,
+    components: Components,
+    store: Arc<Store>,
+    local: Local,
     edits: broadcast::Sender<Edit>,
+    offline: AtomicBool,
 }
 impl Backend {
-    pub fn new(paths: &Paths, source: Source, components: Components) -> Self {
-        Self {
-            catalog: Arc::new(Catalog::open(Some(paths.data.join("library.json")))),
-            fixtures: Mutex::default(),
-            fixtures_folder: paths.fixtures(),
-            youtube: YouTube::new(),
-            songs: Songs::new(components),
-            source,
-            edits: broadcast::channel(64).0,
-        }
-    }
-    pub fn source(&self) -> Source {
-        self.source
+    pub fn new(server: Arc<dyn Server>, components: Components, store: Arc<Store>) -> Self {
+        let local = Local::new(server.clone(), store.clone());
+        Self { server, components, store, local, edits: broadcast::channel(64).0, offline: AtomicBool::default() }
     }
     pub fn components(&self) -> &Components {
-        self.songs.components()
+        &self.components
+    }
+    pub fn store(&self) -> &Store {
+        &self.store
     }
     pub fn edits(&self) -> broadcast::Receiver<Edit> {
         self.edits.subscribe()
     }
-    /// Where the app says a page is, from a path such as `/watch?v=…`.
+    fn tell(&self, edit: Edit) {
+        // Fails when nobody wants to know
+        let _ = self.edits.send(edit);
+    }
+    /// Where a page can be found by others, from a path such as `/watch?v=…`.
     pub fn link(&self, path: &str) -> String {
-        let origin = if self.source == Source::Catalog { SHARE_ORIGIN } else { "https://music.youtube.com" };
-        format!("{origin}{path}")
+        format!("{}{path}", self.server.origin())
+    }
+    /// Those of the library, as the side bar lists them.
+    pub async fn playlists(&self) -> Vec<Playlist> {
+        self.local.playlists().await
     }
 
     pub async fn post(&self, endpoint: &str, body: Body) -> Reply {
-        let edit = edit_of(endpoint, &body);
-        let page =
-            body.get("browseId").and_then(Value::as_str).filter(|id| endpoint == "browse" && id.starts_with(LYRICS)).map(str::to_owned);
-        let reply = self.answer(endpoint, body).await;
-        if let Some(edit) = edit.filter(|_| (200..300).contains(&reply.status)) {
-            // Fails when nobody wants to know
-            let _ = self.edits.send(edit);
+        if !ENDPOINTS.contains(&endpoint) {
+            return Reply::failure(404, "There is no such endpoint.", "NOT_FOUND");
         }
-        if let Some(page) = page
+        let edit = edit_of(endpoint, &body);
+        let page = body.get("browseId").and_then(Value::as_str).filter(|_| endpoint == "browse").map(str::to_owned);
+        let reply = match self.local.answer(endpoint, &body).await {
+            Some(reply) => reply,
+            None => {
+                let mut reply = self.ask(endpoint, body).await;
+                if reply.is_ok() {
+                    overlay::apply(&mut reply.json, &self.store.marks(), page.as_deref());
+                    self.local.complete(page.as_deref(), &mut reply.json).await;
+                }
+                reply
+            }
+        };
+        if let Some(edit) = edit.filter(|_| reply.is_ok()) {
+            self.tell(edit);
+        }
+        if let Some(page) = page.filter(|page| page.starts_with(LYRICS))
             && let Some(words) = PageResponse::deserialize(&reply.json).ok().and_then(|response| response.lyrics())
         {
-            let _ = self.edits.send(Edit::Lyrics { page, words });
+            self.tell(Edit::Lyrics { page, words });
         }
         reply
     }
-    async fn answer(&self, endpoint: &str, body: Body) -> Reply {
-        if !avocado_catalog::ENDPOINTS.contains(&endpoint) {
-            return failure(404, "There is no such endpoint.", "NOT_FOUND");
-        }
-        match self.source {
-            Source::Catalog => self.ask_catalog(endpoint, body).await,
-            _ if endpoint == "player" => self.real_song(body.get("videoId").and_then(Value::as_str).unwrap_or_default()).await,
-            Source::Live => self.youtube.forward(endpoint, body).await,
-            Source::Fixtures => {
-                let mut fixtures = self.fixtures.lock().unwrap_or_else(|e| e.into_inner());
-                fixtures.refresh(&self.fixtures_folder);
-                let missing = || failure(404, "That was not recorded. Fixtures only replay a few captured pages.", "NOT_FOUND");
-                fixtures.respond(endpoint, &body).map_or_else(missing, |json| Reply { status: 200, json })
+
+    /// Asks the server, unless what it said before is recent enough.
+    async fn ask(&self, endpoint: &str, body: Body) -> Reply {
+        let keeping = Keeping::of(endpoint, &body);
+        let page = body.get("browseId").and_then(Value::as_str).map(str::to_owned);
+        let mut old = None;
+        if let Some(Keeping { shelf, key, lasts }) = keeping.clone() {
+            let store = self.store.clone();
+            old = spawn_blocking(move || store.page(shelf, &key)).await.ok().flatten();
+            match old {
+                Some((json, age)) if age < lasts => return Reply::ok(json),
+                _ => {}
             }
         }
-    }
-    async fn ask_catalog(&self, endpoint: &str, body: Body) -> Reply {
-        let (catalog, endpoint) = (self.catalog.clone(), endpoint.to_owned());
-        // Quick, except for the first `player` of a song, which composes it
-        let response = tokio::task::spawn_blocking(move || catalog.respond(&endpoint, &body, SHARE_ORIGIN)).await.ok().flatten();
-        let Some(Value::Object(response)) = response else {
-            return failure(404, "Requested entity was not found.", "NOT_FOUND");
-        };
-        let mut json = json!({ "responseContext": { "serviceTrackingParams": [] }, "trackingParams": "" });
-        if let Some(envelope) = json.as_object_mut() {
-            envelope.extend(response);
-        }
-        Reply { status: 200, json }
-    }
-    async fn real_song(&self, video_id: &str) -> Reply {
-        if !is_video_id(video_id) {
-            return failure(400, "Not a video id.", "INVALID_ARGUMENT");
-        }
-        match self.songs.get(video_id).await {
-            Ok(song) => Reply { status: 200, json: song.player_response.clone() },
-            Err(SongError::Refused(reason)) => {
-                Reply { status: 200, json: json!({ "playabilityStatus": { "status": "UNPLAYABLE", "reason": reason } }) }
+        let reply = self.server.post(endpoint, body).await;
+        if reply.is_unreachable()
+            && let Some((json, _)) = old
+        {
+            if !self.offline.swap(true, SeqCst) {
+                self.tell(Edit::Offline);
             }
-            Err(SongError::NotFound(reason)) => failure(502, &reason, "UNAVAILABLE"),
+            return Reply::ok(json);
         }
+        if !reply.is_ok() || endpoint == "player" {
+            return reply;
+        }
+        self.offline.store(false, SeqCst);
+        let store = self.store.clone();
+        let remembered = spawn_blocking(move || {
+            store.learn(&harvest(&reply.json, page.as_deref()));
+            if let Some(Keeping { shelf, key, .. }) = keeping {
+                store.keep_page(shelf, &key, &reply.json);
+            }
+            reply
+        });
+        remembered.await.unwrap_or_else(|_| Reply::failure(500, "That page could not be read.", "INTERNAL"))
     }
 
     /// The file behind the address in a `player` response.
-    pub async fn file(&self, video_id: &str) -> Option<File> {
-        if self.source == Source::Catalog {
-            return self.catalog.song(video_id).map(File::Synthesized);
-        }
-        if !is_video_id(video_id) {
-            return None;
-        }
-        let song = self.songs.get(video_id).await.ok()?;
-        Some(File::Fetched(song.audio.clone(), song.mime_type.clone()))
+    pub async fn file(&self, video_id: &str) -> Option<Arc<dyn File>> {
+        self.server.file(video_id).await
     }
     /// Has a song at hand that is about to be needed.
     pub async fn prepare(&self, video_id: &str) {
-        if self.source != Source::Catalog && is_video_id(video_id) {
-            // If it fails, it is asked for again when its turn comes
-            let _ = self.songs.get(video_id).await;
-        }
+        self.server.prepare(video_id).await;
     }
     /// Errors are fit to be shown.
     pub async fn audio(&self, video_id: &str) -> Result<Audio, String> {
@@ -205,10 +196,40 @@ impl Backend {
         let format = format.filter(|_| response.playability_status.status == "OK").find(|f| f.url.is_some());
         let unavailable = || response.playability_status.reason.clone().unwrap_or_else(|| "This song is not available.".into());
         let format = format.ok_or_else(unavailable)?;
-        let media = Box::new(FileReader { file: self.file(video_id).await.ok_or_else(unavailable)?, at: 0 });
-        let again = Box::new(FileReader { file: self.file(video_id).await.ok_or_else(unavailable)?, at: 0 });
+        let file = self.file(video_id).await.ok_or_else(unavailable)?;
+        let media = Box::new(FileReader { file: file.clone(), at: 0 });
+        let again = Box::new(FileReader { file, at: 0 });
         let seconds = |field: Option<String>| field?.parse::<f64>().ok().map(|ms| ms / 1000.);
         Ok(Audio { media, again, seconds: seconds(format.approx_duration_ms), loudness_db: format.loudness_db.unwrap_or_default() })
+    }
+}
+
+/// How an answer is remembered.
+#[derive(Debug, Clone, PartialEq)]
+struct Keeping {
+    shelf: Shelf,
+    key: String,
+    /// Until it is asked for again.
+    lasts: Duration,
+}
+impl Keeping {
+    /// None for what is different every time, or of no use later.
+    fn of(endpoint: &str, body: &Body) -> Option<Self> {
+        let field = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or_default();
+        if endpoint != "browse" {
+            return None;
+        }
+        let (id, params, continuation) = (field("browseId"), field("params"), field("continuation"));
+        let (shelf, lasts) = match id {
+            // Belongs to a page that is no older
+            "" => (Shelf::Personal, HOUR),
+            _ if id.starts_with("FE") => (Shelf::Personal, HOUR),
+            _ if id.starts_with(LYRICS) => (Shelf::Shared, 30 * DAY),
+            // They grow
+            _ if id.starts_with("VL") => (Shelf::Shared, 30 * MINUTE),
+            _ => (Shelf::Shared, DAY),
+        };
+        Some(Self { shelf, key: [id, params, continuation].join(" "), lasts })
     }
 }
 
@@ -224,12 +245,9 @@ fn edit_of(endpoint: &str, body: &Body) -> Option<Edit> {
     // Rating a playlist puts it into the library, or takes it out
     Some(video_id.map_or(Edit::Playlists, |id| Edit::Rated { video_id: id.into(), status }))
 }
-fn is_video_id(id: &str) -> bool {
-    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
 
 struct FileReader {
-    file: File,
+    file: Arc<dyn File>,
     at: u64,
 }
 impl Read for FileReader {
@@ -257,5 +275,70 @@ impl MediaSource for FileReader {
     }
     fn byte_len(&self) -> Option<u64> {
         Some(self.file.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use avocado_innertube::server::Answer;
+    use serde_json::json;
+
+    use super::*;
+    use crate::instance::Paths;
+
+    /// Counts what it is asked, and says that number.
+    #[derive(Default)]
+    struct Counter {
+        asked: std::sync::atomic::AtomicUsize,
+        gone: AtomicBool,
+    }
+    impl Server for Counter {
+        fn id(&self) -> &str {
+            "counter"
+        }
+        fn origin(&self) -> &str {
+            "https://avocado.test"
+        }
+        fn post<'a>(&'a self, _: &'a str, _: Body) -> Answer<'a, Reply> {
+            Box::pin(async {
+                match self.asked.fetch_add(1, SeqCst) {
+                    _ if self.gone.load(SeqCst) => Reply::failure(502, "It can’t be reached.", "UNAVAILABLE"),
+                    asked => Reply::ok(json!({ "answer": asked })),
+                }
+            })
+        }
+        fn file<'a>(&'a self, _: &'a str) -> Answer<'a, Option<Arc<dyn File>>> {
+            Box::pin(async { None })
+        }
+        fn prepare<'a>(&'a self, _: &'a str) -> Answer<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_page_is_asked_for_again_and_used_if_that_fails() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&home.path().join("cache.db"), &home.path().join("local.db")).unwrap());
+        let server = Arc::new(Counter::default());
+        let components = Components::open(Paths::inside(home.path()).components(), None);
+        let backend = Backend::new(server.clone(), components, store.clone());
+        let mut edits = backend.edits();
+        let page = async |id: &str| {
+            let body = json!({ "browseId": id });
+            backend.post("browse", body.as_object().unwrap().clone()).await
+        };
+        assert_eq!(page("MPREb_1").await.json["answer"], 0);
+        assert_eq!(page("MPREb_1").await.json["answer"], 0, "it is recent");
+        assert_eq!(page("MPREb_2").await.json["answer"], 1);
+
+        store.age_pages(2 * DAY);
+        assert_eq!(page("MPREb_1").await.json["answer"], 2);
+        store.age_pages(2 * DAY);
+        server.gone.store(true, SeqCst);
+        assert_eq!(page("MPREb_1").await.json["answer"], 2);
+        assert_eq!(page("MPREb_2").await.json["answer"], 1);
+        assert_eq!(edits.try_recv(), Ok(Edit::Offline));
+        assert!(edits.try_recv().is_err(), "said once");
+        assert!(page("MPREb_3").await.is_unreachable());
     }
 }

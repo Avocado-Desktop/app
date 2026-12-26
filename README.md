@@ -4,7 +4,7 @@ A native desktop client for YouTube Music, written in Rust with [GPUI Kit](https
 
 YouTube Music's server describes each page as a tree of `*Renderer` objects, and the client draws whatever arrives.
 Avocado works the same way, so anything that speaks that format (InnerTube) can be behind it. The long-term goal is
-one client that streams both straight from YouTube Music and from a backend of its own, through the same interface.
+one client for YouTube Music and for music servers of your own, through the same interface.
 
 ## Run it
 
@@ -23,8 +23,7 @@ window, the pages are fetched again.
 | Command | Does |
 |---|---|
 | `avocado` | Opens the window, or brings the open one forward |
-| `avocado serve` | Only the background process: backend, queue, playback, tray icon, media controls |
-| `avocado capture [search query]` | Records signed-out YouTube Music responses, for `fixtures` |
+| `avocado serve` | Only the background process: pages, library, queue, playback, tray icon, media controls |
 
 Press `?` in the window for keyboard shortcuts. On Linux, building needs the development files of ALSA, fontconfig,
 Wayland, X11 and xkbcommon.
@@ -42,7 +41,7 @@ playerctl -p avocado loop Playlist
 playerctl -p avocado open "https://music.youtube.com/playlist?list=<id>"
 ```
 
-`open` takes links to songs and playlists: `https://` ones with `live` and `fixtures`, `avocado://` ones with `catalog`.
+`open` takes links to songs and playlists on YouTube and YouTube Music.
 
 Lyrics are in `xesam:asText` once the Lyrics tab has shown them for the current song. They aren't fetched otherwise.
 
@@ -54,17 +53,18 @@ times get the plain text that the web client gets.
 
 ## Where the music comes from
 
-The `AVOCADO_SOURCE` environment variable decides, at startup. There is no switch in the app.
+From the real YouTube Music, signed out and without cookies. Anything that would write there is refused before it leaves the
+computer.
 
-| Value | Source |
-|---|---|
-| `live` (default) | The real YouTube Music API, signed out and without cookies. Anything that writes is refused before it leaves the computer |
-| `catalog` | The mock backend: an invented library with generated covers and songs composed on the fly. Likes and playlists are kept |
-| `fixtures` | Replays recorded responses. Only the recorded pages exist |
+### Your library
 
-```sh
-AVOCADO_SOURCE=catalog cargo run -p avocado
-```
+Likes, dislikes, playlists, subscriptions and saved albums work without an account: they are kept on this computer, in
+an SQLite database. YouTube Music's pages come as they would for anyone, and Avocado puts your own marks on them before
+the window gets them. Songs you dislike don't turn up in radio, autoplay or on Home; they stay in search, albums and playlists.
+Home starts with "Listen again" once you have played something: a song counts after half of it, or after 4 minutes.
+
+Pages you have visited are kept too, for an hour (Home and Explore) up to 30 days (lyrics). Without a network, they
+open even when they are older than that. Only information is kept: covers and songs still need the network.
 
 ### Components
 
@@ -75,7 +75,7 @@ do it, one after the other until one succeeds. They live in
 1. The YouTube resolver, with YouTube.js and BgUtils, in Deno
 2. yt-dlp, in a Python made of WebAssembly, in Deno too
 
-With the `live` and `fixtures` sources, Avocado downloads them and Deno on its first start (about 160 MB on the disk, in
+Avocado downloads them and Deno on its first start (about 160 MB on the disk, in
 `components/` of its data folder). A Deno of your own is neither used nor changed. After that
 it looks for updates at every start and once a day, and tries each one on a song before it switches over. Settings →
 Components shows them, can go back to the version before, and turns automatic updates off.
@@ -91,17 +91,17 @@ To try out another list, set `AVOCADO_COMPONENTS` to its address.
 |---|---|
 | `crates/avocado` | The program: its command line, and which process to be |
 | `crates/ui` | The window. Asks for pages over HTTP, sends commands and hears about playback over a WebSocket |
-| `crates/daemon` | The background process: sources, components, queue, playback, tray, media controls |
+| `crates/daemon` | The background process: library, database, components, queue, playback, tray, media controls |
 | `crates/innertube` | The format's types, and a client for YouTube Music's pages, ported from [YouTube.js](https://ytjs.dev) (MIT) |
-| `crates/catalog` | The mock backend |
+| `crates/library` | Draws the pages of a library that is kept here, in YouTube Music's format |
+| `crates/testkit` | For tests only: a music service with invented songs. It isn't part of the program |
 
-To see the point of it, reorder the shelves in `crates/catalog/src/pages` and run with `AVOCADO_SOURCE=catalog`. A
-renderer the app doesn't know shows up as a dashed box with its name; to support it, add its type in
+A renderer the app doesn't know shows up as a dashed box with its name; to support it, add its type in
 `crates/innertube/src/renderer.rs` and draw it in `crates/ui/src/view/nodes.rs`.
 
-On Linux, files are in `~/.local/share/avocado` (`library.json`, `queue-*.json`, `fixtures/`, `components/`), `~/.config/avocado` and
-`~/.cache/avocado`. Recordings are YouTube's content, and an optional `fixtures/account.json` is personal: keep both out
-of the repository. `AVOCADO_HOME` puts everything in one folder instead.
+On Linux, files are in `~/.local/share/avocado` (`profiles/local.db` is your library, `components/`), `~/.config/avocado` and
+`~/.cache/avocado` (`servers/` holds what is known of songs and pages, and can be deleted). `AVOCADO_HOME` puts everything in one
+folder instead.
 
 ## Tests
 
@@ -118,10 +118,12 @@ The window's tests run the real background process, muted, and need a sound devi
 
 ## Roadmap
 
-The MVP is what the earlier web version could do: browse, search, play, queue, lyrics, likes and playlists. Next:
+Next:
 
-- Signing in. Resolvers can already be given more than the song's id, but only those that say they accept it
-- A custom backend on another machine
+- Profiles, each with a library of its own, and with a PIN if wanted
+- Background tasks that can be watched, paused and stopped
+- Music servers that speak OpenSubsonic
+- Signing in with Google. Resolvers can already be given more than the song's id, but only those that say they accept it
 - Downloads
 - Plugins
 - macOS and Windows. The code is meant to be portable, but nothing is tested there, and the tray icon and media

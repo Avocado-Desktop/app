@@ -21,9 +21,9 @@ use zbus::{
 
 use super::linux::cover_file;
 use crate::{
-    backend::{Backend, Body, Edit},
+    backend::{Backend, Edit},
     player::{Handle, Now},
-    protocol::{Command, ItemId, QueueItem, Repeat, SPEEDS, Source},
+    protocol::{Command, ItemId, QueueItem, Repeat, SPEEDS},
     queue::{END, Song},
 };
 
@@ -156,7 +156,7 @@ impl Desk {
         target.ok_or_else(|| fdo::Error::NotSupported("Only links to a song or a playlist can be opened.".into()))
     }
     fn schemes(&self) -> &'static [&'static str] {
-        if self.backend.source() == Source::Catalog { &["avocado"] } else { &["https", "http"] }
+        &["https", "http"]
     }
 }
 
@@ -520,6 +520,7 @@ impl Follower {
                     Ok(Edit::Rated { video_id, status }) => {
                         self.desk.library.write().unwrap_or_else(|e| e.into_inner()).ratings.insert(video_id, status);
                     }
+                    Ok(Edit::Offline) => {}
                     Ok(Edit::Lyrics { page, words }) => {
                         let tabs = self.desk.now().tabs;
                         let is_it = |tab: &Value| {
@@ -675,38 +676,22 @@ pub async fn cover(url: Option<&str>, folder: &Path) -> Option<String> {
 
 /// The library's playlists, as the side bar lists them.
 async fn playlists(backend: &Backend, covers: &Path) -> Vec<Playlist> {
-    // Signed out, YouTube has none
-    if backend.source() == Source::Live {
-        return vec![];
-    }
-    let guide = backend.post("guide", Body::new()).await.json;
-    let nodes = |node: &Value, pointer: &str| node.pointer(pointer).and_then(Value::as_array).cloned().unwrap_or_default();
-    let entries = nodes(&guide, "/items").into_iter().flat_map(|section| nodes(&section, "/guideSectionRenderer/items"));
-    let playlist = |entry: Value| {
-        let entry = entry.get("guideEntryRenderer")?;
-        let id = entry.pointer("/navigationEndpoint/browseEndpoint/browseId")?.as_str()?.strip_prefix("VL")?;
-        let name = entry.pointer("/formattedTitle/runs")?.as_array()?.iter().filter_map(|run| run["text"].as_str()).collect();
-        Some(Playlist { path: playlist_path(id), name, icon: String::new() })
-    };
-    let mut playlists: Vec<_> = entries.filter_map(playlist).collect();
-    // The side bar has no pictures, but the catalog draws one for anything
-    if backend.source() == Source::Catalog {
-        for playlist in &mut playlists {
-            let id = playlist_of(&playlist.path).unwrap_or_default();
-            playlist.icon = cover(Some(&format!("/img/{id}.svg")), covers).await.unwrap_or_default();
-        }
+    let mut playlists = vec![];
+    for playlist in backend.playlists().await {
+        let largest = playlist.cover.pointer("/thumbnails").and_then(Value::as_array).and_then(|sizes| sizes.last()?.get("url")?.as_str());
+        let icon = cover(largest, covers).await.unwrap_or_default();
+        playlists.push(Playlist { path: playlist_path(&playlist.id), name: playlist.title, icon });
     }
     playlists
 }
 
 fn watch_of(url: &url::Url) -> Option<WatchEndpoint> {
     let host = url.host_str().unwrap_or_default();
-    // In `avocado://watch?v=…` the page is where other links have their host
-    let page = if url.scheme() == "avocado" { host } else { url.path().trim_start_matches('/') };
+    let page = url.path().trim_start_matches('/');
     let query = |name: &str| url.query_pairs().find(|(key, _)| key == name).map(|(_, value)| value.into_owned());
     let (video_id, playlist_id) = match (host, page) {
         ("youtu.be", id) => (Some(id.to_owned()), query("list")),
-        ("music.youtube.com" | "www.youtube.com" | "m.youtube.com" | "youtube.com" | "watch" | "playlist", _) => match page {
+        ("music.youtube.com" | "www.youtube.com" | "m.youtube.com" | "youtube.com", _) => match page {
             "watch" => (query("v"), query("list")),
             "playlist" => (None, query("list")),
             _ => return None,
@@ -732,9 +717,10 @@ mod tests {
     use tokio::time::timeout;
     use zbus::{MessageStream, message::Type as Kind, proxy::CacheProperties};
 
+    use avocado_testkit::Catalog;
+
     use super::*;
-    use crate::components::Components;
-    use crate::{instance::Paths, settings::Settings};
+    use crate::{components::Components, instance::Paths, settings::Settings, store::Store};
 
     const PLAYLIST: &str = "PLinboxzero";
     const SONG: &str = "1hjkiss1nvf";
@@ -772,10 +758,11 @@ mod tests {
 
             let home = tempfile::tempdir().unwrap();
             let paths = Paths::inside(home.path());
-            let backend = Arc::new(Backend::new(&paths, Source::Catalog, Components::open(paths.components(), None)));
+            let store = Arc::new(Store::open(&paths.server("catalog"), &paths.profile("local")).unwrap());
+            let backend = Arc::new(Backend::new(Arc::new(Catalog::new()), Components::open(paths.components(), None), store));
             let mut settings = Settings::default();
             settings.muted = true;
-            let player = crate::player::Player::start(backend.clone(), settings, paths.data.join("queue.json")).unwrap();
+            let player = crate::player::Player::start(backend.clone(), settings).unwrap();
             let served =
                 start(Builder::address(address.as_str()), player.clone(), backend.clone(), paths.cache.join("covers")).await.unwrap();
             let client = Builder::address(address.as_str()).build().await.unwrap();
@@ -830,7 +817,7 @@ mod tests {
         let (root, player) = (session.on("").await, session.on(".Player").await);
         assert_eq!(root.get_property::<String>("Identity").await.unwrap(), "Avocado");
         assert!(root.get_property::<bool>("HasTrackList").await.unwrap());
-        assert_eq!(root.get_property::<Vec<String>>("SupportedUriSchemes").await.unwrap(), ["avocado"]);
+        assert_eq!(root.get_property::<Vec<String>>("SupportedUriSchemes").await.unwrap(), ["https", "http"]);
         assert_eq!(player.get_property::<String>("PlaybackStatus").await.unwrap(), "Stopped");
         assert!(player.get_property::<Answer>("Metadata").await.unwrap().is_empty());
         assert!(!player.get_property::<bool>("CanPlay").await.unwrap());
@@ -840,7 +827,7 @@ mod tests {
         let metadata: Answer = player.get_property("Metadata").await.unwrap();
         assert_eq!(ObjectPath::try_from(&*metadata["mpris:trackid"]).unwrap(), *track(song.id));
         assert_eq!(text(&metadata, "xesam:title"), song.text("title"));
-        assert_eq!(text(&metadata, "xesam:url"), format!("avocado://watch?v={}", song.video_id));
+        assert_eq!(text(&metadata, "xesam:url"), format!("https://avocado.test/watch?v={}", song.video_id));
         assert!(text(&metadata, "mpris:artUrl").starts_with("file:///") && !text(&metadata, "xesam:album").is_empty());
         assert_eq!(text(&metadata, "xesam:contentCreated").len(), 4);
         assert_eq!(Vec::<String>::try_from(metadata["xesam:artist"].clone()).unwrap(), [song.text("shortBylineText")]);
@@ -918,7 +905,7 @@ mod tests {
         assert_eq!(player.get_property::<String>("PlaybackStatus").await.unwrap(), "Stopped");
 
         assert!(player.call::<_, _, ()>("OpenUri", &"https://example.com/watch?v=1").await.is_err());
-        player.call::<_, _, ()>("OpenUri", &format!("avocado://watch?v={SONG}")).await.unwrap();
+        player.call::<_, _, ()>("OpenUri", &format!("https://music.youtube.com/watch?v={SONG}")).await.unwrap();
         let mut now = session.player.now();
         let opened = now.wait_for(|now| now.song.as_ref().is_some_and(|song| song.video_id == SONG));
         assert!(timeout(PATIENCE, opened).await.is_ok());
@@ -936,11 +923,11 @@ mod tests {
         let ids: Vec<_> = metadata.iter().map(|data| ObjectPath::try_from(&*data["mpris:trackid"]).unwrap()).collect();
         assert_eq!(ids, [(*tracks[2]).clone(), (*tracks[0]).clone()]);
 
-        let uri = format!("avocado://watch?v={SONG}");
+        let uri = format!("https://music.youtube.com/watch?v={SONG}");
         for after in [tracks[1].clone(), NO_TRACK.into()] {
             list.call::<_, _, ()>("AddTrack", &(&uri, &after, false)).await.unwrap();
             let (added, told): (Answer, OwnedObjectPath) = session.heard("TrackAdded").await;
-            assert_eq!((text(&added, "xesam:url"), told), (uri.clone(), after));
+            assert_eq!((text(&added, "xesam:url"), told), (format!("https://avocado.test/watch?v={SONG}"), after));
         }
         let now: Vec<OwnedObjectPath> = list.get_property("Tracks").await.unwrap();
         assert_eq!((now.len(), &now[1], &now[2]), (tracks.len() + 2, &tracks[0], &tracks[1]));
@@ -1005,7 +992,6 @@ mod tests {
         assert_eq!(watch("https://music.youtube.com/watch?v=abc&list=PL-1&si=x"), Some((some("abc"), some("PL-1"))));
         assert_eq!(watch("https://music.youtube.com/playlist?list=PL1"), Some((None, some("PL1"))));
         assert_eq!(watch("https://youtu.be/abc?t=3"), Some((some("abc"), None)));
-        assert_eq!(watch("avocado://watch?v=abc"), Some((some("abc"), None)));
         for other in ["https://example.com/watch?v=abc", "https://music.youtube.com/", "https://youtube.com/watch?v=a%20b"] {
             assert_eq!(watch(other), None);
         }

@@ -1,11 +1,13 @@
 //! `avocado serve`: puts the parts together, and decides when to stop.
 use std::{
+    fs,
     net::{Ipv4Addr, SocketAddr},
     sync::{Arc, atomic::Ordering::SeqCst},
     time::Duration,
 };
 
 use anyhow::{Context, Result};
+use avocado_innertube::server::Server as Music;
 use tokio::{net::TcpListener, sync::broadcast::error::RecvError, time::sleep};
 
 use crate::{
@@ -14,9 +16,11 @@ use crate::{
     desktop::Desktop,
     http::{self, Server},
     instance::{self, Address, Paths},
-    player::Player,
-    protocol::{Command, Event, Source},
+    player::{Player, QUEUE},
+    protocol::{Command, Event},
+    server::YouTubeMusic,
     settings::Settings,
+    store::Store,
 };
 
 /// A window that reconnects has this long before the process counts as unused.
@@ -24,14 +28,17 @@ const LINGER: Duration = Duration::from_secs(2);
 /// Lets windows hear that this is the end.
 const GOODBYE: Duration = Duration::from_millis(200);
 
-#[derive(Debug, Default)]
+/// The only one there is.
+const PROFILE: &str = "local";
+
+#[derive(Default)]
 pub struct Options {
     /// A fixed address, for other programs or devices. Then it also runs without any window.
     pub listen: Option<SocketAddr>,
     /// Stay out of the tray and the desktop's media controls.
     pub headless: bool,
-    /// Instead of what `AVOCADO_SOURCE` says.
-    pub source: Option<Source>,
+    /// Instead of YouTube Music, for tests. It needs no components, unless a list is given.
+    pub server: Option<Arc<dyn Music>>,
     /// Where the list of components is, instead of what `AVOCADO_COMPONENTS` says.
     pub components: Option<String>,
 }
@@ -42,16 +49,18 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
         tracing::info!("Already running");
         return Ok(());
     };
-    let source = options.source.map_or_else(instance::source, Ok)?;
     let settings = Settings::load(paths.config.join("settings.json"));
-    let backend = {
+    let components = {
         let manifest = options.components.clone().or_else(instance::components).unwrap_or_else(|| MANIFEST.into());
-        let components = Components::open(paths.components(), (source != Source::Catalog).then_some(manifest));
-        components.start();
-        Arc::new(Backend::new(paths, source, components))
+        let needed = options.server.is_none() || options.components.is_some();
+        Components::open(paths.components(), needed.then_some(manifest))
     };
-    let queue = paths.data.join(format!("queue-{source}.json"));
-    let player = Player::start(backend.clone(), settings, queue).context("starting the audio thread")?;
+    components.start();
+    let music = options.server.clone().unwrap_or_else(|| Arc::new(YouTubeMusic::new(components.clone())));
+    let store = Arc::new(Store::open(&paths.server(music.id()), &paths.profile(PROFILE))?);
+    adopt_queue(paths, &store);
+    let backend = Arc::new(Backend::new(music, components, store));
+    let player = Player::start(backend.clone(), settings).context("starting the audio thread")?;
     let desktop =
         if options.headless { None } else { Some(Desktop::start(player.clone(), backend.clone(), paths.cache.join("covers")).await) };
 
@@ -62,7 +71,6 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
         player: player.clone(),
         token: address.token.clone(),
         build: instance::build_id(),
-        source,
         windows: Default::default(),
         views: Default::default(),
     });
@@ -71,7 +79,7 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
     let serving = tokio::spawn(async move { axum::serve(listener, router).await });
     // Last: whoever reads it expects an answer
     address.write(paths).context("writing down the address")?;
-    tracing::info!("Listening on {} with {source}", address.url);
+    tracing::info!("Listening on {}", address.url);
 
     // Without a tray icon, nothing could bring the window back
     let goes_on = || player.now().borrow().preferences.keep_playing && desktop.as_ref().is_some_and(Desktop::has_tray);
@@ -108,6 +116,18 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
     sleep(GOODBYE).await;
     serving.abort();
     Ok(())
+}
+
+/// Before there were profiles, the queue had a file of its own.
+fn adopt_queue(paths: &Paths, store: &Store) {
+    let file = paths.data.join("queue-live.json");
+    let Ok(json) = fs::read(&file) else { return };
+    if store.kept(QUEUE).is_none() {
+        store.keep(QUEUE, Some(&json));
+    }
+    if let Err(error) = fs::remove_file(&file) {
+        tracing::warn!("{}: {error}", file.display());
+    }
 }
 
 async fn stop_signal() {

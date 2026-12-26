@@ -35,6 +35,8 @@ use crate::{
 const DEBOUNCE: Duration = Duration::from_millis(150);
 /// Back and forward.
 const HISTORY: f32 = 88.;
+/// What the title bar keeps free on its left.
+const INSET: f32 = 12.;
 
 pub struct TopBar {
     input: Entity<InputState>,
@@ -49,9 +51,13 @@ pub struct TopBar {
 impl TopBar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search songs, albums, artists"));
-        cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
+        cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::Change => this.suggest(cx),
-            InputEvent::PressEnter { .. } => this.submit(cx),
+            InputEvent::PressEnter { .. } => {
+                this.submit(cx);
+                // Keys work again on the results
+                window.blur(cx);
+            }
             InputEvent::Focus => {
                 this.open = true;
                 cx.notify();
@@ -124,10 +130,10 @@ impl TopBar {
         let theme = cx.theme().clone();
         let sections = self.suggestions.iter().enumerate().map(|(at, section)| {
             let rows = section.iter().enumerate().filter_map(|(i, node)| match node {
-                Renderer::SearchSuggestionRenderer(data) => Some(self.suggestion(i, data, window, cx)),
+                Renderer::SearchSuggestionRenderer(data) => Some(self.suggestion(i, data, cx)),
                 Renderer::MusicResponsiveListItemRenderer(data) => {
                     let look = RowLook { width: width - 16., height: 64., stacked: true };
-                    Some(div().mx_2().child(row(("item", i), &std::rc::Rc::new((**data).clone()), look, window, cx)).into_any_element())
+                    Some(div().mx_2().child(row(("item", i), &std::rc::Rc::new((**data).clone()), look)).into_any_element())
                 }
                 _ => None,
             });
@@ -153,7 +159,7 @@ impl TopBar {
             .children(sections)
             .into_any_element()
     }
-    fn suggestion(&self, index: usize, data: &SearchSuggestionRenderer, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn suggestion(&self, index: usize, data: &SearchSuggestionRenderer, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let name = data.suggestion.plain();
         let open: Option<Endpoint> = data.navigation_endpoint.clone();
@@ -176,7 +182,7 @@ impl TopBar {
                 }
             })
             .child(icon("SEARCH", 20.).text_color(theme.foreground.opacity(0.5)))
-            .child(div().min_w_0().truncate().child(rich("text", [&data.suggestion], window, cx)))
+            .child(div().min_w_0().truncate().child(rich("text", [&data.suggestion])))
             .into_any_element()
     }
 
@@ -208,7 +214,12 @@ impl TopBar {
             .border_1()
             .border_color(theme.input)
             .child(icon("SEARCH", 20.).text_color(quiet))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.input).appearance(false).bordered(false).aria_label("Search")))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.input).text_size(u(16.)).appearance(false).bordered(false).aria_label("Search")),
+            )
             .children(clear);
         let results = suggesting.then(|| deferred(self.results(width, window, cx)).with_priority(1));
         div()
@@ -355,9 +366,11 @@ impl Render for TopBar {
                             .justify_end()
                             .h_full()
                             .pr_2()
-                            .child(div().absolute().left_4().flex().items_center().gap_3().child(toggle).child(logo))
-                            .child(div().absolute().left(u(start - HISTORY + 4.)).flex().gap_1().child(step_back).child(step_forward))
-                            .child(div().absolute().left(u(start)).w(u(field_width)).child(self.field(field_width, window, cx)))
+                            .child(div().absolute().left(u(16. - INSET)).flex().items_center().gap_3().child(toggle).child(logo))
+                            .child(
+                                div().absolute().left(u(start - INSET - HISTORY + 4.)).flex().gap_1().child(step_back).child(step_forward),
+                            )
+                            .child(div().absolute().left(u(start - INSET)).w(u(field_width)).child(self.field(field_width, window, cx)))
                             .child(self.settings(cx)),
                     ),
             )

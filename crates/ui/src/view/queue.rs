@@ -87,9 +87,13 @@ impl Queue {
     /// Brings the current song into view.
     pub fn center(&self) {
         let Some(at) = self.rows.iter().position(|id| Some(*id) == self.shown) else { return };
-        let above = (self.list.viewport_bounds().size.height.as_f32() / 2. / ROW) as usize;
+        // Not measured before it is shown for the first time
+        let height = self.list.viewport_bounds().size.height.as_f32().max(400.);
+        let above = (height / 2. / ROW) as usize;
         self.list.scroll_to(ListOffset { item_ix: (at + 1).saturating_sub(above), offset_in_item: px(0.) });
-        self.list.scroll_to_reveal_item(at + 1);
+        if self.list.viewport_bounds().size.height > px(0.) {
+            self.list.scroll_to_reveal_item(at + 1);
+        }
     }
 
     fn on_drag_move(&mut self, event: &DragMoveEvent<Dragged>, cx: &mut Context<Self>) {

@@ -129,7 +129,7 @@ impl Render for PlayerBar {
 
         let rating = like_button_of(item.song.menu.as_deref(), Some(&item.song.video_id));
         let rating = rating.filter(|_| !narrow).map(|button| div().flex().gap(u(2.)).mr_4().children(thumbs(&button, look, true, cx)));
-        let byline = item.song.long_byline_text.as_ref().map(|text| rich("byline", [text], window, cx));
+        let byline = item.song.long_byline_text.as_ref().map(|text| rich("byline", [text]));
         let text = div()
             .min_w_0()
             .line_height(u(19.))

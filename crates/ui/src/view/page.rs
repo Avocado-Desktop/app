@@ -237,6 +237,12 @@ impl Flattener<'_> {
     }
 }
 
+/// Whole pixels for every column, and gaps that take up the rest.
+fn spread(width: f32, count: usize, gap: f32) -> (f32, f32) {
+    let gaps = count.saturating_sub(1) as f32;
+    let column = ((width - gaps * gap) / count as f32).floor();
+    (column, if count > 1 { (width - column * count as f32) / gaps } else { gap })
+}
 /// Columns that fit, and the width of each.
 fn columns(kind: GridKind, width: f32, metrics: &Metrics) -> (usize, f32, f32) {
     let fitting = |least: f32, gap: f32| (((width + gap) / (least + gap)).floor() as usize).max(1);
@@ -245,7 +251,8 @@ fn columns(kind: GridKind, width: f32, metrics: &Metrics) -> (usize, f32, f32) {
         GridKind::Buttons => (fitting(240., 16.), 16.),
         GridKind::Small => (metrics.small_columns, metrics.small_gap),
     };
-    (count, (width - (count - 1) as f32 * gap) / count as f32, gap)
+    let (column, gap) = spread(width, count, gap);
+    (count, column, gap)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -553,10 +560,10 @@ impl Page {
                 let env = Env { chip_height: if library { 32. } else { 36. }, ..env };
                 node(("node", id), data, env, window, cx).unwrap_or_else(|| div().into_any_element())
             }
-            Body::Heading(text) => div().display(24.).child(rich("heading", [text], window, cx)).into_any_element(),
+            Body::Heading(text) => div().display(24.).child(rich("heading", [text])).into_any_element(),
             Body::Row { data, stacked } => {
                 let look = RowLook { width: frame.width, height, stacked: *stacked };
-                row(("row", id), data, look, window, cx)
+                row(("row", id), data, look)
             }
             Body::Carousel(carousel) => self.carousel(carousel, frame, window, cx),
             Body::Grid { kind, items } => {
@@ -594,7 +601,7 @@ impl Page {
             _ => (step(&[(1480., 8), (1240., 7), (936., 6), (760., 5), (560., 4)], 3), 24.),
         };
         // Next to nothing else, a single column still shows that there is more
-        let column = if count == 1 { width * 0.88 } else { ((width - (count - 1) as f32 * gap) / count as f32).floor() };
+        let (column, gap) = if count == 1 { (width * 0.88, gap) } else { spread(width, count, gap) };
         let all = data.items.len().div_ceil(data.per_column);
         let whole = all as f32 * (column + gap) - gap;
         let scrolled = -data.scroll.offset().x.as_f32();
@@ -621,8 +628,8 @@ impl Page {
             34.
         };
         let header = data.header.as_deref();
-        let strapline = header.and_then(|h| h.strapline.as_ref()).map(|text| rich("strapline", [text], window, cx));
-        let title = header.map(|h| rich("title", [&h.title], window, cx));
+        let strapline = header.and_then(|h| h.strapline.as_ref()).map(|text| rich("strapline", [text]));
+        let title = header.map(|h| rich("title", [&h.title]));
         let more = header.and_then(|h| h.more_content_button.as_ref()).and_then(|data| button("all", data, cx));
         let arrow = |id: &'static str, kind: &'static str, label: &'static str, off: bool, direction: f32| {
             let scroll = data.scroll.clone();
@@ -711,8 +718,8 @@ impl Page {
 
 fn draw_item(index: usize, item: &Item, width: f32, env: Env, window: &mut Window, cx: &mut App) -> AnyElement {
     match item {
-        Item::Card(data) => card(("item", index), data, width, window, cx),
-        Item::Row(data) => row(("item", index), data, RowLook { width, height: 64., stacked: false }, window, cx),
+        Item::Card(data) => card(("item", index), data, width),
+        Item::Row(data) => row(("item", index), data, RowLook { width, height: 64., stacked: false }),
         Item::Button(data) => navigation_button(("item", index), data, width, cx),
         Item::Other(data) => node(("item", index), data, env, window, cx).unwrap_or_else(|| div().into_any_element()),
     }

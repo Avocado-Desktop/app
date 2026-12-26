@@ -85,7 +85,9 @@ impl Guide {
             .role(Role::Link)
             .aria_label(name.clone())
             .aria_selected(current)
-            .focus_visible(|s| s.border_2().border_color(theme.ring))
+            .border_2()
+            .border_color(gpui_kit::transparent_black())
+            .focus_visible(|s| s.border_color(theme.ring))
             .on_click(move |_, window, cx| {
                 if let Some(open) = &open {
                     dispatch(open, None, window, cx);
@@ -158,7 +160,9 @@ impl Guide {
             .tab_index(0)
             .role(Role::Link)
             .aria_label(name.clone())
-            .focus_visible(|s| s.border_2().border_color(theme.ring))
+            .border_2()
+            .border_color(gpui_kit::transparent_black())
+            .focus_visible(|s| s.border_color(theme.ring))
             .on_click(move |_, window, cx| {
                 if let Some(open) = &open {
                     dispatch(open, None, window, cx);
@@ -210,7 +214,7 @@ impl Render for Guide {
             let part = match section {
                 Renderer::GuideSectionRenderer(section) => self.section(index, section, mini, cx),
                 Renderer::GuideSigninPromoRenderer(promo) if !mini => {
-                    let text = rich("promo", [&promo.descriptive_text], window, cx);
+                    let text = rich("promo", [&promo.descriptive_text]);
                     let button = promo.sign_in_button.as_ref().and_then(|data| button("sign-in", data, cx));
                     let text = div().mt_2p5().text_xs().line_height(relative(1.5)).text_color(theme.muted_foreground).child(text);
                     Some(div().px_4().children(button.map(|button| div().flex().child(button))).child(text).into_any_element())

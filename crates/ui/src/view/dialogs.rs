@@ -275,12 +275,12 @@ impl Render for Content {
             Dialog::Text { title, body } => {
                 let text =
                     div().id("body").max_h(window.viewport_size().height * 0.6).overflow_y_scroll().text_sm().line_height(relative(1.5));
-                let text = text.child(rich("text", [body], window, cx));
+                let text = text.child(rich("text", [body]));
                 div().child(heading(title.clone())).child(text).child(actions().child(close("Close", cx)))
             }
             Dialog::Prompt(Prompt { title, content, button: action }) => {
-                let title = title.as_ref().map(|text| heading(rich("title", [text], window, cx)));
-                let content = content.as_ref().map(|text| div().line_height(relative(1.5)).child(rich("content", [text], window, cx)));
+                let title = title.as_ref().map(|text| heading(rich("title", [text])));
+                let content = content.as_ref().map(|text| div().line_height(relative(1.5)).child(rich("content", [text])));
                 let action = action.as_deref().and_then(|data: &ButtonRenderer| button("action", data, cx));
                 // Whatever it does, the question is answered
                 let action = action.map(|action| div().id("answer").on_click(|_, window, cx| window.close_dialog(cx)).child(action));

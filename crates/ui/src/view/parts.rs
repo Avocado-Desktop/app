@@ -7,7 +7,7 @@ use avocado_innertube::{
 };
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, ElementId, FontFeatures, FontWeight, Hsla, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, SharedString, Styled, StyledImage,
+    ParentElement, RenderOnce, SharedString, Styled, StyledImage, Window,
     component::{
         ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -24,6 +24,20 @@ use crate::{
     state::stores,
     theme::{scrim, solid, u},
 };
+
+type Build = Box<dyn FnOnce(&mut Window, &mut App) -> AnyElement>;
+/// Built once its place in the tree is known. Anything that keeps state by its id needs this: the same id can be used
+/// again elsewhere on a page.
+#[derive(IntoElement)]
+pub struct Later(Build);
+pub fn later(build: impl FnOnce(&mut Window, &mut App) -> AnyElement + 'static) -> AnyElement {
+    Later(Box::new(build)).into_any_element()
+}
+impl RenderOnce for Later {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        (self.0)(window, cx)
+    }
+}
 
 /// How a round button without a name looks.
 #[derive(Clone, Copy)]
@@ -61,20 +75,19 @@ pub fn round_with(id: impl Into<ElementId>, glyph: Icon, label: impl Into<Shared
     let theme = cx.theme();
     let color = look.color.unwrap_or(theme.foreground);
     let hover = look.hover.unwrap_or(theme.secondary);
-    let variant = ButtonCustomVariant::new(cx)
-        .color(look.fill.unwrap_or(gpui_kit::transparent_black()))
-        .foreground(color)
-        .hover(hover)
-        .hover_foreground(color)
-        .active(hover);
-    Button::new(id)
-        .custom(variant)
+    colored(id, look.fill.unwrap_or(gpui_kit::transparent_black()), hover, color, cx)
         .with_size(px(look.size))
         .rounded(px(look.size / 2.))
         .p_0()
         .child(glyph)
         .size(u(look.size))
         .accessibility_label(label)
+}
+
+pub fn colored(id: impl Into<ElementId>, fill: Hsla, hover: Hsla, color: Hsla, cx: &App) -> Button {
+    let variant = ButtonCustomVariant::new(cx).foreground(color).hover(hover).hover_foreground(color).active(hover);
+    // The variant would only take a fifth of its own colour
+    Button::new(id).custom(variant).bg(fill)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,9 +109,7 @@ pub fn pill(id: impl Into<ElementId>, look: Pill, cx: &App) -> Button {
         Pill::Outline | Pill::Text => (none, theme.secondary, theme.foreground),
         Pill::Accent => (none, theme.primary.opacity(0.15), theme.primary),
     };
-    let variant = ButtonCustomVariant::new(cx).color(fill).foreground(color).hover(hover).hover_foreground(color).active(hover);
-    Button::new(id)
-        .custom(variant)
+    colored(id, fill, hover, color, cx)
         .rounded(px(18.))
         .h_9()
         .px_4()

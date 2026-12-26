@@ -6,13 +6,13 @@ use avocado_innertube::{
 };
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
-    Styled, Window, base::TestSupportExt, component::ActiveTheme, div, linear_color_stop, linear_gradient, prelude::FluentBuilder,
+    Styled, Window, base::TestSupportExt, component::ActiveTheme, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
     relative, rgb,
 };
 
 use super::{
     menu::{MenuOf, menu_button_watched, thumbs, with_context_menu},
-    parts::{PlayLook, Round, badges, has_badges, is_circle, is_current, play_button, tabular, thumbnail, veil},
+    parts::{PlayLook, Round, badges, has_badges, is_circle, is_current, later, play_button, tabular, thumbnail, veil},
     text::{rich, set},
 };
 use crate::{
@@ -46,8 +46,11 @@ fn overlay(data: &MusicItemThumbnailOverlayRenderer, size: f32, group: SharedStr
 }
 
 /// An album, artist, playlist or video: a picture over two lines.
-pub fn card(id: impl Into<ElementId>, data: &Rc<MusicTwoRowItemRenderer>, width: f32, window: &mut Window, cx: &mut App) -> AnyElement {
-    let id = id.into();
+pub fn card(id: impl Into<ElementId>, data: &Rc<MusicTwoRowItemRenderer>, width: f32) -> AnyElement {
+    let (id, data) = (id.into(), data.clone());
+    later(move |window, cx| build_card(id, &data, width, window, cx))
+}
+fn build_card(id: ElementId, data: &Rc<MusicTwoRowItemRenderer>, width: f32, window: &mut Window, cx: &mut App) -> AnyElement {
     let state = window.use_keyed_state(id.clone(), cx, |_, cx| (cx.focus_handle(), Attention::default()));
     let (focus, attention) = state.read(cx).clone();
     let focused = focus.contains_focused(window, cx) && window.last_input_was_keyboard();
@@ -83,13 +86,13 @@ pub fn card(id: impl Into<ElementId>, data: &Rc<MusicTwoRowItemRenderer>, width:
         let shown = focused || attention.menu_open;
         div().absolute().top_1().right_1().child(button).when(!shown, |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
     });
-    let subtitle = data.subtitle.as_ref().map(|text| rich("subtitle", [text], window, cx));
+    let subtitle = data.subtitle.as_ref().map(|text| rich("subtitle", [text]));
     let marked = has_badges(&data.subtitle_badges);
     let text = div()
         .flex()
         .flex_col()
         .when(circle, |this| this.items_center().text_center())
-        .child(div().max_w_full().font_weight(FontWeight::MEDIUM).line_clamp(2).child(rich("title", [&data.title], window, cx)))
+        .child(div().max_w_full().font_weight(FontWeight::MEDIUM).line_clamp(2).text_ellipsis().child(rich("title", [&data.title])))
         .child(
             div()
                 .flex()
@@ -98,21 +101,25 @@ pub fn card(id: impl Into<ElementId>, data: &Rc<MusicTwoRowItemRenderer>, width:
                 .max_w_full()
                 .text_color(theme.muted_foreground)
                 .when(marked, |this| this.child(badges(&data.subtitle_badges)))
-                .child(div().min_w_0().line_clamp(2).children(subtitle)),
+                .child(div().min_w_0().line_clamp(2).text_ellipsis().children(subtitle)),
         );
     let card = div()
         .id(id)
         .test_support()
         .group(group)
         .relative()
-        .w(u(width))
+        // The focus ring lies outside of the card
+        .w(u(width + 4.))
+        .m(px(-2.))
+        .border_2()
+        .border_color(gpui_kit::transparent_black())
         .flex_none()
         .track_focus(&focus)
         .tab_index(0)
         .role(Role::Link)
         .aria_label(label)
         .rounded(theme.radius)
-        .focus_visible(|s| s.border_2().border_color(theme.ring))
+        .focus_visible(|s| s.border_color(theme.ring))
         .on_click(move |_, window, cx| {
             if let Some(open) = &open {
                 dispatch(open, None, window, cx);
@@ -133,14 +140,11 @@ pub struct RowLook {
 }
 
 /// A song or anything else in a list. The response picks between a table row and two stacked lines; narrow ones are always stacked.
-pub fn row(
-    id: impl Into<ElementId>,
-    data: &Rc<MusicResponsiveListItemRenderer>,
-    look: RowLook,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let id = id.into();
+pub fn row(id: impl Into<ElementId>, data: &Rc<MusicResponsiveListItemRenderer>, look: RowLook) -> AnyElement {
+    let (id, data) = (id.into(), data.clone());
+    later(move |window, cx| build_row(id, &data, look, window, cx))
+}
+fn build_row(id: ElementId, data: &Rc<MusicResponsiveListItemRenderer>, look: RowLook, window: &mut Window, cx: &mut App) -> AnyElement {
     let state = window.use_keyed_state(id.clone(), cx, |_, cx| (cx.focus_handle(), Attention::default()));
     let (focus, attention) = state.read(cx).clone();
     let focused = focus.contains_focused(window, cx) && window.last_input_was_keyboard();
@@ -206,7 +210,7 @@ pub fn row(
         {
             run.navigation_endpoint = Some(open.clone());
         }
-        rich("title", [&text], window, cx)
+        rich("title", [&text])
     });
     let title = div().font_weight(FontWeight::MEDIUM).truncate().children(title);
     let columns = if table {
@@ -216,12 +220,8 @@ pub fn row(
             .enumerate()
             .map(|(i, text)| {
                 let line = div().flex().items_center().gap_1().text_color(muted).flex_basis(relative(0.)).min_w_0().flex_grow(1.);
-                line.when(marked && i == 0, |this| this.child(badges(&data.badges))).child(div().min_w_0().truncate().child(rich(
-                    ("column", i),
-                    [*text],
-                    window,
-                    cx,
-                )))
+                line.when(marked && i == 0, |this| this.child(badges(&data.badges)))
+                    .child(div().min_w_0().truncate().child(rich(("column", i), [*text])))
             })
             .collect();
         div().flex().items_center().gap_4().child(first).children(rest)
@@ -234,7 +234,7 @@ pub fn row(
                 .text_color(muted)
                 .when(!tall, |this| this.text_sm())
                 .when(marked, |this| this.child(badges(&data.badges)))
-                .child(div().min_w_0().truncate().child(rich("second", others.iter().copied(), window, cx)))
+                .child(div().min_w_0().truncate().child(rich("second", others.iter().copied())))
         });
         div().flex().flex_col().gap_1().child(title).children(second)
     };

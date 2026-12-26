@@ -4,7 +4,7 @@ use std::time::Duration;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AnyView, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, base::TestSupportExt,
-    component::ActiveTheme, div, ease_out_quint, prelude::FluentBuilder, px,
+    component::ActiveTheme, div, ease_out_quint, prelude::FluentBuilder, px, relative,
 };
 
 use super::{
@@ -239,7 +239,14 @@ impl Render for Shell {
         self.update_title(window, cx);
         self.update_top_bar(cx);
         let metrics = Metrics::of(window, cx);
-        let shell = div().id("shell").relative().size_full().overflow_hidden().bg(theme.background).text_color(theme.foreground);
+        let shell = div()
+            .id("shell")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .line_height(relative(1.18));
         if self.lost {
             let text = "The background process stopped. Reopen Avocado to continue.";
             let quit = pill("quit", Pill::Solid, cx).child("Close").on_click(|_, window, _| window.remove_window());

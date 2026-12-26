@@ -9,11 +9,7 @@ use avocado_innertube::{
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, Window,
-    component::{
-        ActiveTheme, Sizable,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
-        menu::DropdownMenu,
-    },
+    component::{ActiveTheme, button::Button, menu::DropdownMenu},
     div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder,
     px, relative,
@@ -23,7 +19,7 @@ use super::{
     dialogs::{self, Dialog},
     items::{RowLook, navigation_button, row},
     menu::{MenuOf, menu_button, menu_item},
-    parts::{Corners, Pill, PlayLook, Round, picture, pill, play_button, thumbnail},
+    parts::{Corners, Pill, PlayLook, Round, colored, later, picture, pill, play_button, round_with, thumbnail},
     text::{rich, set},
 };
 use crate::{
@@ -97,7 +93,10 @@ pub fn node(id: Id, data: &Renderer, env: Env, window: &mut Window, cx: &mut App
             choices(button.child(icon("SORT", 24.)).child("Sort"), options.collect())
         }
         Renderer::ButtonRenderer(data) => button(id, data, cx)?,
-        Renderer::ToggleButtonRenderer(data) => toggle_button(id, data, window, cx)?,
+        Renderer::ToggleButtonRenderer(data) => {
+            let data = data.clone();
+            later(move |window, cx| toggle_button(id, &data, window, cx))
+        }
         Renderer::SubscribeButtonRenderer(data) => subscribe_button(id, data, cx),
         Renderer::MusicPlayButtonRenderer(data) => {
             let look = PlayLook { size: 64., fill: theme.foreground, color: theme.background, overlay: false };
@@ -110,12 +109,12 @@ pub fn node(id: Id, data: &Renderer, env: Env, window: &mut Window, cx: &mut App
         Renderer::MusicNavigationButtonRenderer(data) => navigation_button(id, data, env.width, cx),
         Renderer::MessageRenderer(data) => message(id, data, env, window, cx),
         Renderer::MessageSubtextRenderer(data) => {
-            div().mt_2().mb_4().text_color(theme.muted_foreground).child(rich(id, [&data.text], window, cx)).into_any_element()
+            div().mt_2().mb_4().text_color(theme.muted_foreground).child(rich(id, [&data.text])).into_any_element()
         }
-        Renderer::MusicDescriptionShelfRenderer(data) => description(id, data, window, cx),
-        Renderer::MusicHeaderRenderer(data) => div().display(34.).child(rich(id, [&data.title], window, cx)).into_any_element(),
-        Renderer::GridHeaderRenderer(data) => div().display(34.).child(rich(id, [&data.title], window, cx)).into_any_element(),
-        Renderer::MusicTastebuilderShelfRenderer(data) => tastebuilder(id, data, window, cx),
+        Renderer::MusicDescriptionShelfRenderer(data) => description(id, data),
+        Renderer::MusicHeaderRenderer(data) => div().display(34.).child(rich(id, [&data.title])).into_any_element(),
+        Renderer::GridHeaderRenderer(data) => div().display(34.).child(rich(id, [&data.title])).into_any_element(),
+        Renderer::MusicTastebuilderShelfRenderer(data) => tastebuilder(id, data, cx),
         Renderer::MusicCardShelfRenderer(data) => card_shelf(id, data, env, window, cx),
         Renderer::MusicResponsiveHeaderRenderer(data) => responsive_header(id, data, env, window, cx),
         Renderer::MusicImmersiveHeaderRenderer(data) => immersive_header(id, data, env, window, cx),
@@ -178,11 +177,9 @@ pub fn chip(id: impl Into<ElementId>, data: &ChipCloudChipRenderer, look: ChipLo
     } else {
         (theme.secondary, theme.foreground, theme.secondary_hover)
     };
-    let variant = ButtonCustomVariant::new(cx).color(fill).foreground(color).hover(hover).hover_foreground(color).active(hover);
     let endpoint = data.on_deselected_command.as_ref().filter(|_| data.is_selected).or(data.navigation_endpoint.as_ref()).cloned();
     let name = data.text.as_ref().map(Text::plain).unwrap_or_default();
-    Button::new(id)
-        .custom(variant)
+    colored(id, fill, hover, color, cx)
         .rounded(px(look.radius))
         .h(u(look.height))
         .px_3()
@@ -208,9 +205,8 @@ pub fn button(id: impl Into<ElementId>, data: &ButtonRenderer, cx: &App) -> Opti
     let button = match data.style.as_deref() {
         Some("STYLE_MONO_ICON") => {
             let theme = cx.theme();
-            let variant = ButtonCustomVariant::new(cx).color(theme.secondary).foreground(theme.foreground).hover(theme.secondary_hover);
-            let button = Button::new(id).custom(variant.active(theme.secondary_hover)).with_size(px(40.)).rounded(px(20.)).p_0().size_10();
-            button.accessibility_label(name).children(glyph)
+            let look = Round::of(40., 22.).fill(theme.secondary).hover(theme.secondary_hover);
+            round_with(id, glyph.unwrap_or_default(), name, look, cx)
         }
         style => {
             let look = match style {
@@ -224,7 +220,7 @@ pub fn button(id: impl Into<ElementId>, data: &ButtonRenderer, cx: &App) -> Opti
     Some(button.on_click(move |_, window, cx| dispatch(&endpoint, None, window, cx)).into_any_element())
 }
 
-fn toggle_button(id: Id, data: &ToggleButtonRenderer, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+fn toggle_button(id: Id, data: &ToggleButtonRenderer, window: &mut Window, cx: &mut App) -> AnyElement {
     // Answers at once. A page fetched since then is right again.
     let state = window.use_keyed_state(id, cx, |_, _| (data.is_toggled, data.is_toggled));
     let (sent, now) = *state.read(cx);
@@ -233,13 +229,12 @@ fn toggle_button(id: Id, data: &ToggleButtonRenderer, window: &mut Window, cx: &
     let glyph = glyph.as_ref().and_then(|icon| find_icon(&icon.icon_type, 20.));
     let name = text.as_ref().map(Text::plain).unwrap_or_default();
     if glyph.is_none() && name.is_empty() {
-        return None;
+        return div().into_any_element();
     }
     let button = if name.is_empty() {
         let theme = cx.theme();
-        let variant = ButtonCustomVariant::new(cx).color(theme.secondary).foreground(theme.foreground).hover(theme.secondary_hover);
-        let button = Button::new(id).custom(variant.active(theme.secondary_hover)).with_size(px(40.)).rounded(px(20.)).p_0().size_10();
-        button.accessibility_label("Save to library").children(glyph)
+        let look = Round::of(40., 20.).fill(theme.secondary).hover(theme.secondary_hover);
+        round_with(id, glyph.unwrap_or_default(), "Save to library", look, cx)
     } else {
         pill(id, Pill::Filled, cx).accessibility_label(name.clone()).children(glyph).child(name)
     };
@@ -254,7 +249,7 @@ fn toggle_button(id: Id, data: &ToggleButtonRenderer, window: &mut Window, cx: &
             set(&state, (sent, !on), cx);
         }
     });
-    Some(button.into_any_element())
+    button.into_any_element()
 }
 
 fn subscribe_button(id: Id, data: &SubscribeButtonRenderer, cx: &App) -> AnyElement {
@@ -282,7 +277,7 @@ fn subscribe_button(id: Id, data: &SubscribeButtonRenderer, cx: &App) -> AnyElem
 fn message(id: Id, data: &MessageRenderer, env: Env, window: &mut Window, cx: &mut App) -> AnyElement {
     let subtext = data.subtext.as_ref().and_then(|data| node(("subtext", id.1), data, env, window, cx));
     let button = data.button.as_ref().and_then(|data| button("button", data, cx));
-    let text = data.text.as_ref().map(|text| rich("text", [text], window, cx));
+    let text = data.text.as_ref().map(|text| rich("text", [text]));
     div()
         .id(id)
         .py_2()
@@ -293,7 +288,11 @@ fn message(id: Id, data: &MessageRenderer, env: Env, window: &mut Window, cx: &m
 }
 
 /// Lyrics too, which never fold.
-fn description(id: Id, data: &MusicDescriptionShelfRenderer, window: &mut Window, cx: &mut App) -> AnyElement {
+fn description(id: Id, data: &MusicDescriptionShelfRenderer) -> AnyElement {
+    let data = data.clone();
+    later(move |window, cx| build_description(id, &data, window, cx))
+}
+fn build_description(id: Id, data: &MusicDescriptionShelfRenderer, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     let text = data.description.plain();
     if data.shelf_style.as_deref() == Some("MUSIC_SHELF_STYLE_OPEN_DIALOG_ON_CLICK") {
@@ -305,6 +304,7 @@ fn description(id: Id, data: &MusicDescriptionShelfRenderer, window: &mut Window
             .text_color(theme.muted_foreground)
             .hover(|s| s.text_color(theme.foreground))
             .line_clamp(2)
+            .text_ellipsis()
             .tab_index(0)
             .role(gpui_kit::Role::Button)
             .aria_label("Read the description")
@@ -315,13 +315,11 @@ fn description(id: Id, data: &MusicDescriptionShelfRenderer, window: &mut Window
     let open = window.use_keyed_state(id, cx, |_, _| false);
     let long = data.max_collapsed_lines != Some(0) && text.len() > LONG;
     let folded = long && !*open.read(cx);
-    let body = rich("body", [&data.description], window, cx);
-    let part = |name: &'static str, text: &Option<Text>, window: &mut Window, cx: &mut App| {
-        text.as_ref().map(|text| rich(name, [text], window, cx))
-    };
-    let header = part("header", &data.header, window, cx);
-    let subheader = part("subheader", &data.subheader, window, cx);
-    let footer = part("footer", &data.footer, window, cx);
+    let body = rich("body", [&data.description]);
+    let part = |name: &'static str, text: &Option<Text>| text.as_ref().map(|text| rich(name, [text]));
+    let header = part("header", &data.header);
+    let subheader = part("subheader", &data.subheader);
+    let footer = part("footer", &data.footer);
     let muted = || div().text_color(theme.muted_foreground);
     div()
         .children(header.map(|header| div().display(24.).mb_2().child(header)))
@@ -345,9 +343,9 @@ fn description(id: Id, data: &MusicDescriptionShelfRenderer, window: &mut Window
         .into_any_element()
 }
 
-fn tastebuilder(id: Id, data: &MusicTastebuilderShelfRenderer, window: &mut Window, cx: &mut App) -> AnyElement {
+fn tastebuilder(id: Id, data: &MusicTastebuilderShelfRenderer, cx: &App) -> AnyElement {
     let theme = cx.theme().clone();
-    let secondary = data.secondary_text.as_ref().map(|text| rich("secondary", [text], window, cx));
+    let secondary = data.secondary_text.as_ref().map(|text| rich("secondary", [text]));
     let button = data.action_button.as_ref().and_then(|data| button("button", data, cx));
     div()
         .id(id)
@@ -361,7 +359,7 @@ fn tastebuilder(id: Id, data: &MusicTastebuilderShelfRenderer, window: &mut Wind
             div()
                 .flex_1()
                 .min_w_0()
-                .child(div().display(24.).mb_1().child(rich("primary", [&data.primary_text], window, cx)))
+                .child(div().display(24.).mb_1().child(rich("primary", [&data.primary_text])))
                 .children(secondary.map(|text| div().text_color(theme.muted_foreground).child(text))),
         )
         .children(button)
@@ -373,7 +371,7 @@ fn card_shelf(id: Id, data: &MusicCardShelfRenderer, env: Env, window: &mut Wind
     let theme = cx.theme().clone();
     let beside = !env.metrics.narrow() && !data.contents.is_empty();
     let half = if beside { env.width / 2. } else { env.width };
-    let subtitle = data.subtitle.as_ref().map(|text| rich("subtitle", [text], window, cx));
+    let subtitle = data.subtitle.as_ref().map(|text| rich("subtitle", [text]));
     let buttons: Vec<_> = data.buttons.iter().enumerate().filter_map(|(i, data)| button(("button", i), data, cx)).collect();
     let open = data.on_tap.clone();
     let art = data.thumbnail.as_deref().map(|art| {
@@ -401,8 +399,8 @@ fn card_shelf(id: Id, data: &MusicCardShelfRenderer, env: Env, window: &mut Wind
             div()
                 .flex_1()
                 .min_w_0()
-                .child(div().display(24.).mb_2().line_clamp(2).child(rich("title", [&data.title], window, cx)))
-                .children(subtitle.map(|text| div().text_color(theme.muted_foreground).line_clamp(2).child(text)))
+                .child(div().display(24.).mb_2().line_clamp(2).text_ellipsis().child(rich("title", [&data.title])))
+                .children(subtitle.map(|text| div().text_color(theme.muted_foreground).line_clamp(2).text_ellipsis().child(text)))
                 .child(div().flex().flex_wrap().gap_2().mt_3().children(buttons)),
         );
     let songs: Vec<_> = data
@@ -412,7 +410,7 @@ fn card_shelf(id: Id, data: &MusicCardShelfRenderer, env: Env, window: &mut Wind
         .filter_map(|(i, data)| match data {
             Renderer::MusicResponsiveListItemRenderer(song) => {
                 let look = RowLook { width: half - 16., height: 64., stacked: false };
-                Some(row(("song", i), &Rc::new((**song).clone()), look, window, cx))
+                Some(row(("song", i), &Rc::new((**song).clone()), look))
             }
             other => node(("song", i), other, env, window, cx),
         })
@@ -437,11 +435,11 @@ fn responsive_header(id: Id, data: &MusicResponsiveHeaderRenderer, env: Env, win
     let art = (env.width - 16.).min(245.);
     let owner = data.facepile.as_ref().and_then(|pile| pile.avatar_stack_view_model.text.as_ref()).map(|text| text.content.clone());
     let muted = || div().text_color(theme.muted_foreground);
-    let by = data.strapline_text_one.as_ref().map(|text| rich("by", [text], window, cx));
-    let title = rich("title", [&data.title], window, cx);
-    let subtitle = data.subtitle.as_ref().map(|text| rich("subtitle", [text], window, cx));
-    let second = data.second_subtitle.as_ref().map(|text| rich("second", [text], window, cx));
-    let about = data.description.as_ref().map(|about| description(("about", 0), about, window, cx));
+    let by = data.strapline_text_one.as_ref().map(|text| rich("by", [text]));
+    let title = rich("title", [&data.title]);
+    let subtitle = data.subtitle.as_ref().map(|text| rich("subtitle", [text]));
+    let second = data.second_subtitle.as_ref().map(|text| rich("second", [text]));
+    let about = data.description.as_ref().map(|about| description(("about", 0), about));
     let buttons = nodes("button", &data.buttons, env, window, cx);
     div()
         .id(id)
@@ -476,14 +474,14 @@ fn immersive_header(id: Id, data: &MusicImmersiveHeaderRenderer, env: Env, windo
     });
     let page = theme.background;
     let fade = linear_gradient(180., linear_color_stop(page.opacity(0.), 0.), linear_color_stop(page, 1.));
-    let audience = data.monthly_listener_count.as_ref().map(|text| rich("audience", [text], window, cx));
+    let audience = data.monthly_listener_count.as_ref().map(|text| rich("audience", [text]));
     let about = data.description.as_ref().filter(|text| !text.is_empty());
     let more = about.map(|body| {
         let (title, body) = (data.title.plain(), body.clone());
         let more = pill("more", Pill::Text, cx).px_0().h_8().child("More");
         more.on_click(move |_, window, cx| dialogs::open(Dialog::Text { title: title.clone(), body: body.clone() }, window, cx))
     });
-    let about = about.map(|text| rich("about", [text], window, cx));
+    let about = about.map(|text| rich("about", [text]));
     let named = |name: &'static str, data: &Option<Renderer>, window: &mut Window, cx: &mut App| match data {
         // Here the play button is a pill or a round one next to others, not the large one of a playlist
         Some(Renderer::MusicPlayButtonRenderer(play)) => {
@@ -514,9 +512,11 @@ fn immersive_header(id: Id, data: &MusicImmersiveHeaderRenderer, env: Env, windo
                 .flex()
                 .flex_col()
                 .items_start()
-                .child(div().display(28.).child(rich("title", [&data.title], window, cx)))
+                .child(div().display(28.).child(rich("title", [&data.title])))
                 .children(audience.map(|text| div().mt_1().text_sm().text_color(theme.muted_foreground).child(text)))
-                .children(about.map(|text| div().mt_6().max_w(u(640.)).text_sm().line_height(u(20.)).line_clamp(2).child(text)))
+                .children(
+                    about.map(|text| div().mt_6().max_w(u(640.)).text_sm().line_height(u(20.)).line_clamp(2).text_ellipsis().child(text)),
+                )
                 .children(more)
                 .child(
                     div()

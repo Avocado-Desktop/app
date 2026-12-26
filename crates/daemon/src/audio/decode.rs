@@ -12,7 +12,7 @@ use std::{
 
 use symphonia::core::{
     codecs::{audio::AudioDecoder, registry::CodecRegistry},
-    errors::Error,
+    errors::{Error, SeekErrorKind},
     formats::{FormatReader, SeekMode, SeekTo, TrackType, probe::Hint},
     io::{MediaSource, MediaSourceStream},
     units::Time,
@@ -204,14 +204,15 @@ impl Reader {
         let mut epoch = 0;
         let mut stretch = Stretch::new(shared.speed(), self.channels, self.rate);
         while !shared.closed.load(SeqCst) {
+            let mut past_end = false;
             let wanted = shared.epoch.load(SeqCst);
             if wanted != epoch {
                 epoch = wanted;
                 let to = *shared.seek_to.lock().unwrap_or_else(|e| e.into_inner());
-                self.seek(to);
+                past_end = !self.seek(to);
                 stretch = Stretch::new(shared.speed(), self.channels, self.rate);
             }
-            let decoded = self.decode();
+            let decoded = if past_end { None } else { self.decode() };
             let at_end = decoded.is_none();
             let (start, samples) = match decoded {
                 Some((start, samples)) => stretch.push(start, samples),
@@ -241,13 +242,18 @@ impl Reader {
             }
         }
     }
-    fn seek(&mut self, seconds: f64) {
-        let Some(time) = Time::try_from_secs_f64(seconds) else { return };
+    /// Whether there is something to play from there on.
+    fn seek(&mut self, seconds: f64) -> bool {
+        let Some(time) = Time::try_from_secs_f64(seconds) else { return true };
         let to = SeekTo::Time { time, track_id: Some(self.track) };
-        if let Err(error) = self.format.seek(SeekMode::Accurate, to) {
-            tracing::warn!("Seeking to {seconds:.1} s: {error}");
-        }
+        let result = self.format.seek(SeekMode::Accurate, to);
         self.decoder.reset();
+        match result {
+            Err(Error::SeekError(SeekErrorKind::OutOfRange)) => return false,
+            Err(error) => tracing::warn!("Seeking to {seconds:.1} s: {error}"),
+            Ok(_) => {}
+        }
+        true
     }
     /// The next packet with sound in it, and where it is in the song. A file that was cut short ends with an error, which is as good as its end.
     fn decode(&mut self) -> Option<(f64, Vec<f32>)> {
@@ -278,8 +284,8 @@ mod tests {
 
     use super::*;
 
-    /// Where the first sound is, and how many seconds there are until the end.
-    fn hear(track: &Track) -> (f64, f64) {
+    /// Where the first sound is, if there is any, and how many seconds there are until the end.
+    fn hear(track: &Track) -> (Option<f64>, f64) {
         let (feed, since) = (track.feed(), Instant::now());
         let (mut first, mut samples) = (None, 0);
         while !track.shared.has_ended() {
@@ -292,7 +298,7 @@ mod tests {
                 None => thread::sleep(Duration::from_millis(1)),
             }
         }
-        (first.expect("some sound"), samples as f64 / f64::from(track.channels) / f64::from(track.rate))
+        (first, samples as f64 / f64::from(track.channels) / f64::from(track.rate))
     }
 
     #[test]
@@ -300,14 +306,25 @@ mod tests {
         for file in [include_bytes!("tone.webm").as_slice(), include_bytes!("tone.m4a")] {
             let track = Track::open(Box::new(Cursor::new(file)), 0., 1.).unwrap();
             let whole = hear(&track);
-            assert!(whole.0.abs() < 0.1 && (whole.1 - 2.).abs() < 0.2, "{whole:?}");
+            assert!(whole.0.is_some_and(|first| first.abs() < 0.1) && (whole.1 - 2.).abs() < 0.2, "{whole:?}");
             for _ in 0..2 {
                 track.seek(0.);
                 assert_eq!(hear(&track), whole);
             }
             track.seek(1.);
             let (first, length) = hear(&track);
-            assert!((first - 1.).abs() < 0.2 && (length - 1.).abs() < 0.2, "from {first} for {length}");
+            assert!(first.is_some_and(|first| (first - 1.).abs() < 0.2) && (length - 1.).abs() < 0.2, "from {first:?} for {length}");
+        }
+    }
+    #[test]
+    fn going_to_the_end_ends_a_song() {
+        for file in [include_bytes!("tone.webm").as_slice(), include_bytes!("tone.m4a")] {
+            let track = Track::open(Box::new(Cursor::new(file)), 0., 1.).unwrap();
+            for to in [2.1, 0., 2.1] {
+                track.seek(to);
+                let (_, length) = hear(&track);
+                assert_eq!(length > 0.1, to == 0., "{length} s from {to}");
+            }
         }
     }
 }

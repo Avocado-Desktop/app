@@ -1,62 +1,86 @@
-# Avocado: server-driven UI, YouTube Music style
+# Avocado
 
-An experiment recreating how music.youtube.com works: the server describes the page as a tree of
-`*Renderer` objects, and the frontend draws whatever arrives. A [Hono](https://hono.dev) API answers in the
-InnerTube response format; a [Lit](https://lit.dev) app renders it.
+A native desktop client for YouTube Music, written in Rust with [GPUI Kit](https://gpui-kit.com).
+
+YouTube Music's server describes each page as a tree of `*Renderer` objects, and the client draws whatever arrives.
+Avocado works the same way, so anything that speaks that format (InnerTube) can be behind it. The long-term goal is
+one client that streams both straight from YouTube Music and from a backend of its own, through the same interface.
+
+## Run it
 
 ```sh
-pnpm install
-pnpm dev        # API on :8787, app on http://localhost:5173
-pnpm test       # API tests, including parsing every page with YouTube.js
-pnpm typecheck
-pnpm capture    # record real responses for fixtures mode (optional: pnpm capture <search query>)
+cargo run -p avocado --release
 ```
+
+This opens the window and starts a background process, if none is running. Music lives in the background process, so it
+goes on when the window is closed. The tray icon opens the window again, controls playback, and quits. Without a tray,
+closing the window ends both.
+
+| Command | Does |
+|---|---|
+| `avocado` | Opens the window, or brings the open one forward |
+| `avocado serve` | Only the background process: backend, queue, playback, tray icon, media keys |
+| `avocado capture [search query]` | Records signed-out YouTube Music responses, for `fixtures` |
+
+Press `?` in the window for keyboard shortcuts. On Linux, building needs the development files of ALSA, fontconfig,
+Wayland, X11 and xkbcommon.
+
+## Where the music comes from
+
+The `AVOCADO_SOURCE` environment variable decides, at startup. There is no switch in the app.
+
+| Value | Source |
+|---|---|
+| `live` (default) | The real YouTube Music API, signed out and without cookies. Anything that writes is refused before it leaves the computer |
+| `catalog` | The mock backend: an invented library with generated covers and songs composed on the fly. Likes and playlists are kept |
+| `fixtures` | Replays recorded responses. Only the recorded pages exist |
+
+```sh
+AVOCADO_SOURCE=catalog cargo run -p avocado
+```
+
+Real songs stop after about a minute: that is all YouTube sends to a client that is signed out and has no
+proof-of-origin token.
 
 ## How it fits together
 
-| Step | Where |
+| Crate | Holds |
 |---|---|
-| A URL maps to a request (`browse`, `search`) | `apps/web/src/router.ts` |
-| The API builds a renderer tree | `apps/server/src/pages/`, using `src/build/` |
-| Each renderer key maps to a custom element | `apps/web/src/registry.ts`, elements in `src/renderers/` |
-| Clicks run the `*Endpoint` object the server attached | `apps/web/src/endpoints.ts` |
-| Scrolling posts the server's continuation token | `ytm-section-list` in `src/renderers/shelves.ts` |
-| Play posts `next`, which returns the queue and the player tabs | `apps/web/src/player-store.ts` |
-| Lyrics and Related are `browse` pages named by those tabs | `apps/web/src/app/ytm-player-page.ts` |
-| ⋮ menus arrive with each item, as endpoints | `apps/server/src/build/menus.ts` |
+| `crates/avocado` | The program: its command line, and which process to be |
+| `crates/ui` | The window. Asks for pages over HTTP, sends commands and hears about playback over a WebSocket |
+| `crates/daemon` | The background process: sources, queue, playback, tray, media keys |
+| `crates/innertube` | The format's types, and a YouTube client ported from [YouTube.js](https://ytjs.dev) (MIT) |
+| `crates/catalog` | The mock backend |
 
-To see the point of it, reorder the shelves in `apps/server/src/pages/home.ts` and reload. To support a new
-renderer, add its type to `packages/innertube-types` and `register()` an element for it. Until then it shows
-up as a dashed box naming the missing key.
+To see the point of it, reorder the shelves in `crates/catalog/src/pages` and run with `AVOCADO_SOURCE=catalog`. A
+renderer the app doesn't know shows up as a dashed box with its name; to support it, add its type in
+`crates/innertube/src/renderer.rs` and draw it in `crates/ui/src/view/nodes.rs`.
 
-## Data sources
+On Linux, files are in `~/.local/share/avocado` (`library.json`, `fixtures/`), `~/.config/avocado` and
+`~/.cache/avocado`. Recordings are YouTube's content, and an optional `fixtures/account.json` is personal: keep both out
+of the repository. `AVOCADO_HOME` puts everything in one folder instead.
 
-The ⋮ menu in the top bar switches between three sources. It sends an `x-source` header (`SOURCE=fixtures` or `SOURCE=live` changes the server's default).
+## Tests
 
-- **Catalog**: an invented library in `apps/server/src/catalog/seed.ts`, with generated cover art and original
-  lyrics. Likes, subscriptions and playlists are saved in `apps/server/data/library.json`; delete it to start over.
-- **Fixtures**: real logged-out responses recorded by `pnpm capture` through [YouTube.js](https://ytjs.dev).
-  An optional `apps/server/fixtures/account.json` in the same format adds signed-in pages, and wins where both have one.
-  They are YouTube's content, so `apps/server/fixtures/*.json` is gitignored. Only the recorded pages exist;
-  anything else answers with an error saying so, and anything that writes asks you to sign in. Images load from Google's servers.
-- **Live**: the server forwards each request to the real API at `music.youtube.com/youtubei/v1` as the web client
-  (`WEB_REMIX`, id 67), signed out and without cookies. The client version and visitor id are read from the site's
-  `sw.js_data`, so they follow its releases. Anything that writes is refused before it leaves the server.
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
 
-## Audio
+The window's tests run the real background process, muted, and need a sound device. More tests need YouTube too; add
+`-- --ignored` for those. `--features driver` lets a script operate the running app (see
+[GPUI Kit's driver](https://gpui-kit.com/docs/driver.md)).
 
-Pressing play posts `player`, which answers with an audio address under `streamingData.adaptiveFormats`, as YouTube's does.
-The page plays it with an `<audio>` element and turns loud songs down by `loudnessDb`.
+## Roadmap
 
-- **Catalog**: `apps/server/src/audio/synth.ts` composes each song from its id and the artist's moods. Nothing is stored:
-  any byte range of the WAV is rendered when asked for, which is what makes seeking work.
-- **Fixtures and Live**: `apps/server/src/youtube-audio.ts` finds and deciphers the stream with YouTube.js. Signed out and
-  without a proof-of-origin token, YouTube sends about the first minute of a song and refuses the rest, so that is what plays.
+The MVP is what the earlier web version could do: browse, search, play, queue, lyrics, likes and playlists. Next:
 
-## Limits
+- Full-length playback of real songs
+- Signing in
+- A custom backend on another machine
+- Downloads
+- macOS and Windows. The code is meant to be portable, but nothing is tested there, and the tray icon and media keys
+  are Linux only
 
-- Real songs stop after about a minute (see Audio).
-- No accounts, comments, downloads, podcasts or uploads.
-- Layout and behaviour follow YouTube Music's web app; name, logo, accent colour and heading font are Avocado's own.
-
-Press `?` in the app for keyboard shortcuts.
+The layout follows YouTube Music's web app. The name, logo, accent colour and heading font are Avocado's own.

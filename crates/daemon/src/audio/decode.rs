@@ -55,6 +55,10 @@ pub struct Shared {
     ended: AtomicU64,
     position: AtomicU64,
     volume: AtomicU32,
+    /// How much of the way from silence to full volume is covered in a second. Negative for the way back, 0 for no fading.
+    fade: AtomicU32,
+    /// Faded out completely.
+    pub faded: AtomicBool,
 }
 impl Shared {
     pub fn has_ended(&self) -> bool {
@@ -74,6 +78,12 @@ impl Shared {
     }
     pub fn set_volume(&self, volume: f32) {
         self.volume.store(volume.to_bits(), SeqCst);
+    }
+    pub fn fade(&self) -> f32 {
+        f32::from_bits(self.fade.load(SeqCst))
+    }
+    pub fn set_fade(&self, fade: f32) {
+        self.fade.store(fade.to_bits(), SeqCst);
     }
 }
 

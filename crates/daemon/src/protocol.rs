@@ -201,6 +201,8 @@ pub struct Part<T = Value> {
     pub answer: T,
 }
 
+pub const LONGEST_CROSSFADE: u8 = 12;
+
 /// What the listener chose in the settings, apart from what the player's own buttons change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -213,10 +215,12 @@ pub struct Preferences {
     pub notify: bool,
     /// Loud songs are turned down.
     pub even_loudness: bool,
+    /// Seconds in which a song goes over into the next one. 0 for not at all.
+    pub crossfade: u8,
 }
 impl Default for Preferences {
     fn default() -> Self {
-        Self { resume: true, keep_playing: true, notify: false, even_loudness: true }
+        Self { resume: true, keep_playing: true, notify: false, even_loudness: true, crossfade: 0 }
     }
 }
 /// A change to one of the [`Preferences`].
@@ -226,6 +230,8 @@ pub enum Preference {
     KeepPlaying(bool),
     Notify(bool),
     EvenLoudness(bool),
+    /// Up to [`LONGEST_CROSSFADE`].
+    Crossfade(u8),
 }
 
 /// About the programs that find songs, which are installed apart from this one. They are told apart by their ids.

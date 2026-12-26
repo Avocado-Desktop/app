@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
 use crate::{
-    audio::{self, LoadId, Output},
+    audio::{self, Load, LoadId, Output},
     backend::{Audio, Backend, Body},
     instance::write_atomically,
-    protocol::{Command, Event, ItemId, Preference, Preferences, Repeat, SPEEDS, Status, Tabs},
+    protocol::{Command, Event, ItemId, LONGEST_CROSSFADE, Preference, Preferences, Repeat, SPEEDS, Status, Tabs},
     queue::{More, Page, Queue, Song},
     settings::Settings,
 };
@@ -150,6 +150,8 @@ pub struct Player {
     buffering: bool,
     /// The current song is in the output.
     loaded: bool,
+    /// Until it is, the one before it goes on, and then fades out.
+    fading: bool,
     seconds: Option<f64>,
     loudness_db: f64,
     /// Where to start once loaded.
@@ -199,6 +201,7 @@ impl Player {
             loading: false,
             buffering: false,
             loaded: false,
+            fading: false,
             seconds: None,
             loudness_db: 0.,
             start_at: 0.,
@@ -212,6 +215,7 @@ impl Player {
             kept: Instant::now(),
         };
         player.apply_volume();
+        player.apply_crossfade();
         player.now.send_modify(|now| now.preferences = player.settings.preferences);
         player.restore();
         player.queue_changed();
@@ -381,12 +385,14 @@ impl Player {
             Preference::KeepPlaying(on) => chosen.keep_playing = on,
             Preference::Notify(on) => chosen.notify = on,
             Preference::EvenLoudness(on) => chosen.even_loudness = on,
+            Preference::Crossfade(seconds) => chosen.crossfade = seconds.min(LONGEST_CROSSFADE),
         }
         let chosen = *chosen;
         self.settings.save();
         self.now.send_modify(|now| now.preferences = chosen);
         self.emit(Event::Preferences(chosen));
-        self.apply_volume();
+        self.output.set_level(self.level());
+        self.apply_crossfade();
         self.keep();
     }
 
@@ -580,10 +586,15 @@ impl Player {
     // The sound
 
     fn unload(&mut self) {
+        self.let_go();
+        self.fading = false;
+        self.output.unload();
+    }
+    /// The output may still play it, but it isn't the current one any more.
+    fn let_go(&mut self) {
         self.opening += 1;
         self.loaded = false;
         (self.seconds, self.loudness_db, self.start_at) = (None, 0., 0.);
-        self.output.unload();
     }
     fn stop(&mut self) {
         self.unload();
@@ -592,6 +603,17 @@ impl Player {
     /// Starts the current song.
     fn begin(&mut self, play: bool) {
         self.unload();
+        self.start_current(play);
+    }
+    /// Goes on to the next song while the current one still plays.
+    fn crossfade(&mut self) {
+        if self.queue.repeat != Repeat::One && self.queue.next() {
+            self.let_go();
+            self.fading = true;
+            self.start_current(true);
+        }
+    }
+    fn start_current(&mut self, play: bool) {
         self.queue_changed();
         self.set_playing(play);
         self.extend(false);
@@ -602,9 +624,10 @@ impl Player {
         self.playing = playing;
         self.stopped &= !playing;
         self.buffering = playing && !self.loaded;
-        if self.loaded {
+        if self.loaded || self.fading {
             self.output.set_playing(playing);
-        } else if playing {
+        }
+        if !self.loaded && playing {
             self.opening += 1;
             if self.backend.components().state().borrow().getting_ready {
                 self.toast("Getting ready to play songs. This happens once.");
@@ -632,8 +655,15 @@ impl Player {
     fn play_audio(&mut self, audio: Audio) {
         (self.seconds, self.loudness_db) = (audio.seconds, audio.loudness_db);
         self.loaded = true;
-        self.apply_volume();
-        self.output.load(self.opening, audio.media, self.start_at, self.playing);
+        self.output.load(Load {
+            id: self.opening,
+            media: audio.media,
+            seconds: audio.seconds,
+            level: self.level(),
+            at: self.start_at,
+            play: self.playing,
+            crossfade: std::mem::take(&mut self.fading),
+        });
         self.publish();
     }
     fn hear(&mut self, event: audio::Event) {
@@ -643,6 +673,7 @@ impl Player {
                 self.buffering = false;
             }
             audio::Event::Waiting => self.buffering = self.playing,
+            audio::Event::Ending => self.crossfade(),
             audio::Event::Ended => self.ended(),
             audio::Event::Failed(reason) => self.failed(reason),
         }
@@ -691,11 +722,16 @@ impl Player {
         });
         self.emit(Event::Status(status));
     }
-    /// Turns loud songs down to the common level. Quiet ones stay, as on YouTube: there is no headroom to raise them.
     fn apply_volume(&self) {
+        self.output.set_volume(if self.settings.muted { 0. } else { self.settings.volume / 100. });
+    }
+    fn apply_crossfade(&self) {
+        self.output.set_crossfade(self.settings.preferences.crossfade.into());
+    }
+    /// Turns loud songs down to the common level. Quiet ones stay, as on YouTube: there is no headroom to raise them.
+    fn level(&self) -> f32 {
         let excess = if self.settings.preferences.even_loudness { self.loudness_db.max(0.) } else { 0. };
-        let gain = 10f64.powf(-excess / 20.) as f32;
-        self.output.set_volume(if self.settings.muted { 0. } else { self.settings.volume / 100. * gain });
+        10f64.powf(-excess / 20.) as f32
     }
 }
 

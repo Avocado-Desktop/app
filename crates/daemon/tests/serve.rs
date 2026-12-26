@@ -254,6 +254,33 @@ async fn a_song_plays_seeks_and_goes_on_to_the_next() {
     window.until("the next song", |window| window.status.current != current && window.status.position > 0.).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a sound device"]
+async fn the_next_song_starts_before_the_end() {
+    let running = start(Source::Catalog).await;
+    let mut window = Window::open(&running).await;
+    window.send(Command::Prefer(Preference::Crossfade(4)));
+    window.send(playlist());
+    let plays = |window: &Window| window.status.playing && !window.status.buffering && window.status.position > 0.;
+    window.until("sound", plays).await;
+    let first = window.status.current;
+    window.send(Command::Seek(window.status.duration - 6.));
+    let since = Instant::now();
+    window.until("the next song", |window| window.status.current != first && plays(window)).await;
+    let took = since.elapsed().as_secs_f64();
+    assert!((1.5..4.).contains(&took), "it came after {took} s instead of 2");
+    // Not while the same song repeats
+    let second = window.status.current;
+    window.send(Command::SetRepeat(Repeat::One));
+    window.send(Command::Seek(window.status.duration - 3.));
+    window.until("the seek", |window| window.status.position > 10.).await;
+    let since = Instant::now();
+    window.until("the start again", |window| window.status.position < 2.).await;
+    assert_eq!(window.status.current, second);
+    let took = since.elapsed().as_secs_f64();
+    assert!((2.5..4.).contains(&took), "it started over after {took} s instead of 3");
+}
+
 /// Asks YouTube itself.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a sound device and YouTube"]

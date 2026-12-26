@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use avocado_daemon::{
     instance::{self, Paths},
-    protocol::{Command, Component, ComponentState, ComponentsCommand, Preference},
+    protocol::{Command, Component, ComponentState, ComponentsCommand, LONGEST_CROSSFADE, Preference},
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -119,6 +119,7 @@ struct Settings {
     section: Section,
     search: Entity<InputState>,
     start: Entity<SelectState<Vec<&'static str>>>,
+    crossfade: Entity<SelectState<Vec<SharedString>>>,
 }
 impl Settings {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -142,7 +143,19 @@ impl Settings {
             }
         })
         .detach();
-        Self { section: Section::General, search, start }
+        let lengths: Vec<u8> = (0..=LONGEST_CROSSFADE).step_by(2).collect();
+        let chosen = stores.player.read(cx).preferences().crossfade;
+        let at = lengths.iter().position(|seconds| *seconds == chosen).map(IndexPath::new);
+        let names = lengths.iter().map(|seconds| crossfade_name(*seconds)).collect();
+        let crossfade = cx.new(|cx| SelectState::new(names, at, window, cx));
+        cx.subscribe(&crossfade, move |_, _, event, cx| {
+            let SelectEvent::Confirm(name) = event;
+            if let Some(seconds) = lengths.iter().find(|seconds| Some(crossfade_name(**seconds)) == *name) {
+                send(Command::Prefer(Preference::Crossfade(*seconds)), cx);
+            }
+        })
+        .detach();
+        Self { section: Section::General, search, start, crossfade }
     }
     fn query(&self, cx: &App) -> String {
         self.search.read(cx).value().trim().to_lowercase()
@@ -166,6 +179,7 @@ impl Settings {
             more: vec![],
         };
         let start = Select::new(&self.start).accessibility_label("Starting page").w(px(160.));
+        let crossfade = Select::new(&self.crossfade).accessibility_label("Crossfade").w(px(160.));
         let mut entries = vec![
             switch(
                 Section::General,
@@ -202,6 +216,14 @@ impl Settings {
                 chosen.even_loudness,
                 |on| Command::Prefer(Preference::EvenLoudness(on)),
             ),
+            Entry {
+                section: Section::Playback,
+                group: "Sound",
+                name: "Crossfade".into(),
+                about: "Fades the end of a song into the start of the next. Skipping stays instant.".into(),
+                control: Some(div().w(px(160.)).child(crossfade).into_any_element()),
+                more: vec![],
+            },
             switch(
                 Section::Playback,
                 "Queue",
@@ -333,6 +355,9 @@ impl Render for Settings {
     }
 }
 
+fn crossfade_name(seconds: u8) -> SharedString {
+    if seconds == 0 { "Off".into() } else { format!("{seconds} seconds").into() }
+}
 fn toggle(name: &'static str, on: bool, command: fn(bool) -> Command) -> AnyElement {
     Switch::new(name).checked(on).accessibility_label(name).on_change(move |on, _, cx| send(command(*on), cx)).into_any_element()
 }

@@ -1,14 +1,17 @@
 //! Owns the queue and the sound. Everything reaches it as a message, so nothing in here can happen at the same time as something else.
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use avocado_innertube::{LikeTarget, WatchEndpoint, youtube::Reply};
 use serde_json::{Value, json};
-use tokio::sync::{Notify, broadcast, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
 use crate::{
     audio::{self, LoadId, Output},
     backend::{Audio, Backend, Body},
-    protocol::{Command, Event, ItemId, Repeat, Status, Tabs},
+    protocol::{Command, Event, ItemId, Repeat, SPEEDS, Status, Tabs},
     queue::{More, Page, Queue, Song},
     settings::Settings,
 };
@@ -20,15 +23,45 @@ const RESYNC: Duration = Duration::from_secs(1);
 
 pub enum Message {
     Command(Command),
+    /// The same, for who wants to know when it was done.
+    Obey(Command, oneshot::Sender<()>),
+    /// No window is left.
+    NoWindow,
     Audio(LoadId, audio::Event),
-    Loaded { request: u64, wanted: Option<String>, result: Answer },
-    Retuned { request: u64, result: Answer },
-    Extended { request: u64, by_automix: bool, result: Answer },
-    Added { next: bool, result: Answer },
-    Tabs { video_id: String, result: Answer },
-    Opened { opening: LoadId, result: Result<Audio, String> },
+    Loaded {
+        request: u64,
+        wanted: Option<String>,
+        result: Answer,
+    },
+    Retuned {
+        request: u64,
+        result: Answer,
+    },
+    Extended {
+        request: u64,
+        by_automix: bool,
+        result: Answer,
+    },
+    Added {
+        place: Place,
+        result: Answer,
+    },
+    Tabs {
+        video_id: String,
+        result: Answer,
+    },
+    Opened {
+        opening: LoadId,
+        result: Result<Audio, String>,
+    },
 }
 type Answer = Result<Value, String>;
+#[derive(Clone, Copy)]
+pub enum Place {
+    Next,
+    Last,
+    After { row: Option<ItemId>, play: bool },
+}
 
 /// What the rest of the process sees of the player.
 #[derive(Clone)]
@@ -39,17 +72,41 @@ pub struct Handle {
     window_closed: Arc<Notify>,
 }
 /// Everything a newly connected window has to know, and all that the desktop shows.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Now {
     pub status: Status,
     pub queue: Arc<crate::protocol::QueueState>,
     pub tabs: Arc<Tabs>,
     pub song: Option<Song>,
+    /// When `status` was true.
+    pub at: Instant,
+    /// Counts jumps to another position in the song.
+    pub seeks: u64,
+    /// None without a window.
+    pub fullscreen: Option<bool>,
+}
+impl Default for Now {
+    fn default() -> Self {
+        let (status, queue, tabs) = Default::default();
+        Self { status, queue, tabs, song: None, at: Instant::now(), seeks: 0, fullscreen: None }
+    }
+}
+impl Now {
+    /// Seconds into the song, at this moment.
+    pub fn position(&self) -> f64 {
+        self.status.position_after(self.at.elapsed())
+    }
 }
 impl Handle {
     pub fn send(&self, command: Command) {
         // Fails only while shutting down
         let _ = self.messages.send(Message::Command(command));
+    }
+    /// Waits until it was carried out. What had to be asked for may still be on its way.
+    pub async fn obey(&self, command: Command) {
+        let (done, wait) = oneshot::channel();
+        let _ = self.messages.send(Message::Obey(command, done));
+        let _ = wait.await;
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
@@ -57,7 +114,10 @@ impl Handle {
     pub fn now(&self) -> watch::Receiver<Now> {
         self.now.clone()
     }
-    pub fn window_closed(&self) {
+    pub fn window_closed(&self, was_last: bool) {
+        if was_last {
+            let _ = self.messages.send(Message::NoWindow);
+        }
         self.window_closed.notify_one();
     }
     pub async fn on_window_closed(&self) {
@@ -75,6 +135,8 @@ pub struct Player {
     now: watch::Sender<Now>,
 
     playing: bool,
+    stopped: bool,
+    speed: f64,
     loading: bool,
     buffering: bool,
     /// The current song is in the output.
@@ -111,6 +173,8 @@ impl Player {
             events,
             now,
             playing: false,
+            stopped: true,
+            speed: 1.,
             loading: false,
             buffering: false,
             loaded: false,
@@ -144,6 +208,12 @@ impl Player {
     fn handle(&mut self, message: Message) {
         match message {
             Message::Command(command) => self.obey(command),
+            Message::Obey(command, done) => {
+                self.obey(command);
+                // Fails when nobody waits any more
+                let _ = done.send(());
+            }
+            Message::NoWindow => self.set_fullscreen(None),
             Message::Audio(id, event) if id == self.opening && self.loaded => self.hear(event),
             Message::Opened { opening, result } if opening == self.opening => match result {
                 Ok(audio) => self.play_audio(audio),
@@ -168,7 +238,7 @@ impl Player {
                     self.queue_changed();
                 }
             }
-            Message::Added { next, result } => self.added(next, result),
+            Message::Added { place, result } => self.added(place, result),
             Message::Tabs { video_id, result } => self.got_tabs(&video_id, result),
             // About something that was replaced meanwhile
             Message::Audio(..) | Message::Opened { .. } | Message::Loaded { .. } | Message::Retuned { .. } => {}
@@ -189,7 +259,12 @@ impl Player {
                 self.ask("next", watch_body(&endpoint), move |result| Message::Retuned { request, result });
             }
             Command::Add { target, next } => {
-                self.ask("music/get_queue", queue_body(&target), move |result| Message::Added { next, result });
+                let place = if next { Place::Next } else { Place::Last };
+                self.ask("music/get_queue", queue_body(&target), move |result| Message::Added { place, result });
+            }
+            Command::Insert { target, after, play } => {
+                let place = Place::After { row: after, play };
+                self.ask("music/get_queue", queue_body(&target), move |result| Message::Added { place, result });
             }
             Command::Remove(id) => self.remove(id),
             Command::Move { item, to } => {
@@ -200,18 +275,28 @@ impl Player {
             Command::Toggle => self.set_playing(!self.playing),
             Command::Play => self.set_playing(true),
             Command::Pause => self.set_playing(false),
+            Command::Stop => self.stop(),
             Command::Next if self.queue.next() => self.begin(true),
+            Command::SkipNext if self.queue.next() => self.begin(self.playing),
             // Like most players: restarts the song unless it has only just begun
-            Command::Previous if self.position() > 3. || !self.queue.previous() => self.seek(0.),
+            Command::Previous | Command::SkipPrevious if self.position() > 3. || !self.queue.previous() => self.seek(0.),
             Command::Previous => self.begin(true),
+            Command::SkipPrevious => self.begin(self.playing),
             Command::Seek(seconds) => self.seek(seconds),
             Command::SeekBy(seconds) => self.seek(self.position() + seconds),
-            Command::Shuffle if self.queue.current().is_some() => {
-                self.queue.shuffle();
-                self.toast("Queue shuffled");
+            Command::SetShuffle(on) => {
+                self.queue.set_shuffled(on);
                 self.queue_changed();
             }
+            Command::SetRepeat(repeat) => self.queue.repeat = repeat,
             Command::CycleRepeat => self.queue.cycle_repeat(),
+            Command::SetSpeed(speed) if speed.is_finite() => {
+                let speed = speed.clamp(SPEEDS[0], SPEEDS[SPEEDS.len() - 1]);
+                if speed != self.speed {
+                    self.speed = speed;
+                    self.output.set_speed(speed);
+                }
+            }
             Command::SetAutoplay(on) => {
                 self.settings.autoplay = on;
                 self.settings.save();
@@ -227,8 +312,15 @@ impl Player {
             Command::RefreshTabs => self.refresh_tabs(),
             // For the rest of the process
             Command::Show { token } => self.emit(Event::Show { token }),
+            Command::SetFullscreen(on) => self.emit(Event::Fullscreen(on)),
+            Command::WindowIsFullscreen(on) => self.set_fullscreen(Some(on)),
             Command::Quit => self.emit(Event::Quit),
-            Command::Retune(_) | Command::Jump(_) | Command::Next | Command::Shuffle | Command::SetVolume { .. } => {}
+            Command::Retune(_)
+            | Command::Jump(_)
+            | Command::Next
+            | Command::SkipNext
+            | Command::SetVolume { .. }
+            | Command::SetSpeed(_) => {}
         }
         self.publish();
     }
@@ -263,6 +355,7 @@ impl Player {
             if changed {
                 now.song = self.queue.current().cloned();
                 now.status = status.clone();
+                now.at = Instant::now();
                 self.emit(Event::Status(status));
             }
             changed
@@ -275,6 +368,9 @@ impl Player {
         self.emit(Event::Queue(queue));
         self.publish();
     }
+    fn set_fullscreen(&self, fullscreen: Option<bool>) {
+        self.now.send_if_modified(|now| std::mem::replace(&mut now.fullscreen, fullscreen) != fullscreen);
+    }
     fn set_tabs(&mut self, tabs: Tabs) {
         self.tabs = Arc::new(tabs);
         self.now.send_modify(|now| now.tabs = self.tabs.clone());
@@ -285,9 +381,12 @@ impl Player {
             current: self.queue.current().map(|song| song.id),
             loading: self.loading,
             playing: self.playing,
+            stopped: self.stopped,
             buffering: self.buffering,
             position: self.position(),
             duration: self.duration(),
+            speed: self.speed,
+            shuffle: self.queue.is_shuffled(),
             repeat: self.queue.repeat,
             autoplay: self.settings.autoplay,
             volume: self.settings.volume,
@@ -321,7 +420,7 @@ impl Player {
         }
         self.publish();
     }
-    fn added(&mut self, next: bool, result: Answer) {
+    fn added(&mut self, place: Place, result: Answer) {
         let response = match result {
             Ok(response) => response,
             Err(error) => return self.toast(error),
@@ -332,8 +431,19 @@ impl Player {
             return;
         }
         let what = if songs.len() == 1 { "Song".into() } else { format!("{} songs", songs.len()) };
-        self.toast(format!("{what} {}", if next { "will play next" } else { "added to queue" }));
-        if self.queue.insert(songs, next) { self.begin(true) } else { self.queue_changed() }
+        self.toast(format!("{what} {}", if matches!(place, Place::Next) { "will play next" } else { "added to queue" }));
+        let started = match place {
+            Place::Next | Place::Last => self.queue.insert(songs, matches!(place, Place::Next)),
+            Place::After { row, play } => {
+                let was_empty = self.queue.current().is_none();
+                let first = self.queue.insert_after(songs, row);
+                if was_empty && !play {
+                    return self.begin(false);
+                }
+                play && first.is_some_and(|first| self.queue.jump(first))
+            }
+        };
+        if started { self.begin(true) } else { self.queue_changed() }
     }
     fn remove(&mut self, id: ItemId) {
         if !self.queue.remove(id) {
@@ -382,7 +492,7 @@ impl Player {
     }
     fn stop(&mut self) {
         self.unload();
-        (self.playing, self.buffering) = (false, false);
+        (self.playing, self.buffering, self.stopped) = (false, false, true);
     }
     /// Starts the current song.
     fn begin(&mut self, play: bool) {
@@ -395,6 +505,7 @@ impl Player {
         let Some(song) = self.queue.current() else { return };
         let video_id = song.video_id.clone();
         self.playing = playing;
+        self.stopped &= !playing;
         self.buffering = playing && !self.loaded;
         if self.loaded {
             self.output.set_playing(playing);
@@ -432,7 +543,7 @@ impl Player {
     }
     fn ended(&mut self) {
         if self.queue.repeat == Repeat::One {
-            return self.output.seek(0.);
+            return self.jump_to(0.);
         }
         if self.served.is_some() {
             self.explain_cut();
@@ -441,8 +552,7 @@ impl Player {
             self.begin(true);
         } else {
             // Pressing play starts it over
-            self.unload();
-            self.playing = false;
+            self.stop();
         }
     }
     /// Skips a song that won't play, but gives up after a few.
@@ -464,11 +574,21 @@ impl Player {
         if self.served.is_some_and(|served| to >= served) {
             return self.explain_cut();
         }
+        self.jump_to(to);
+    }
+    fn jump_to(&mut self, to: f64) {
         self.start_at = to;
         if self.loaded {
             self.output.seek(to);
         }
-        self.emit(Event::Status(Status { position: to, ..self.status() }));
+        let status = self.status();
+        // Told even if it is where it was: a window may have moved ahead
+        self.now.send_modify(|now| {
+            now.status = status.clone();
+            now.at = Instant::now();
+            now.seeks += 1;
+        });
+        self.emit(Event::Status(status));
     }
     fn explain_cut(&self) {
         let served = self.served.unwrap_or_default().floor();

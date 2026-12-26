@@ -44,7 +44,8 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
     let settings = Settings::load(paths.config.join("settings.json"));
     let backend = Arc::new(Backend::new(paths, source, YouTube::new(Some(paths.cache.clone()))));
     let player = Player::start(backend.clone(), settings).context("starting the audio thread")?;
-    let desktop = if options.headless { None } else { Some(Desktop::start(player.clone(), paths.cache.join("covers")).await) };
+    let desktop =
+        if options.headless { None } else { Some(Desktop::start(player.clone(), backend.clone(), paths.cache.join("covers")).await) };
 
     let listener = TcpListener::bind(options.listen.unwrap_or((Ipv4Addr::LOCALHOST, 0).into())).await.context("opening a port")?;
     let address = Address { url: format!("http://{}", listener.local_addr()?), token: format!("{:032x}", rand::random::<u128>()) };

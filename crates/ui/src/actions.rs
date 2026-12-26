@@ -1,7 +1,7 @@
 //! What clicks and keys do.
 use std::collections::HashSet;
 
-use avocado_daemon::protocol::{Command, ItemId};
+use avocado_daemon::protocol::{Command, ItemId, SPEEDS};
 use avocado_innertube::{Endpoint, LikeStatus, LikeTarget, Renderer};
 use gpui_kit::{App, AsyncWindowContext, FocusHandle, InteractiveElement, KeyBinding, Window, actions};
 use serde::Deserialize;
@@ -25,6 +25,10 @@ actions!(
         Forward10WithArrow,
         Shuffle,
         ChangeRepeat,
+        Faster,
+        Slower,
+        Stop,
+        ToggleFullscreen,
         VolumeUp,
         VolumeDown,
         Mute,
@@ -50,14 +54,17 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("K", "Next song"),
     ("H or ←", "Back 10 seconds"),
     ("L or →", "Forward 10 seconds"),
-    ("S", "Shuffle"),
+    ("S", "Turn shuffle on or off"),
     ("R", "Change repeat"),
+    ("< or >", "Slower or faster"),
+    ("X", "Stop"),
     ("=", "Volume up"),
     ("-", "Volume down"),
     ("M", "Mute"),
     ("+", "Like"),
     ("_", "Dislike"),
     ("Q", "Open or close the player page"),
+    ("F or F11", "Enter or leave full screen"),
     ("/", "Search"),
     ("?", "Show shortcuts"),
     ("G then H", "Go to home"),
@@ -86,6 +93,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", Forward10WithArrow, idle),
         KeyBinding::new("s", Shuffle, idle),
         KeyBinding::new("r", ChangeRepeat, idle),
+        KeyBinding::new("<", Slower, idle),
+        KeyBinding::new(">", Faster, idle),
+        KeyBinding::new("x", Stop, idle),
+        KeyBinding::new("f", ToggleFullscreen, idle),
+        KeyBinding::new("f11", ToggleFullscreen, anywhere),
         KeyBinding::new("=", VolumeUp, idle),
         KeyBinding::new("-", VolumeDown, idle),
         KeyBinding::new("m", Mute, idle),
@@ -127,8 +139,12 @@ pub fn handle<E: InteractiveElement>(element: E, resting: &FocusHandle) -> E {
         .on_action(|_: &NextSong, _, cx| send(Command::Next, cx))
         .on_action(|_: &Back10, _, cx| send(Command::SeekBy(-10.), cx))
         .on_action(|_: &Forward10, _, cx| send(Command::SeekBy(10.), cx))
-        .on_action(|_: &Shuffle, _, cx| send(Command::Shuffle, cx))
+        .on_action(|_: &Shuffle, _, cx| toggle_shuffle(cx))
         .on_action(|_: &ChangeRepeat, _, cx| send(Command::CycleRepeat, cx))
+        .on_action(|_: &Faster, _, cx| change_speed(true, cx))
+        .on_action(|_: &Slower, _, cx| change_speed(false, cx))
+        .on_action(|_: &Stop, _, cx| send(Command::Stop, cx))
+        .on_action(|_: &ToggleFullscreen, window, _| window.toggle_fullscreen())
         .on_action(|_: &VolumeUp, _, cx| change_volume(10., cx))
         .on_action(|_: &VolumeDown, _, cx| change_volume(-10., cx))
         .on_action(|_: &Mute, _, cx| toggle_mute(cx))
@@ -159,6 +175,21 @@ pub fn toggle_player_page(cx: &mut App) {
             router.watch(cx);
         }
     });
+}
+pub fn toggle_shuffle(cx: &mut App) {
+    send(Command::SetShuffle(!stores(cx).player.read(cx).status().shuffle), cx);
+}
+fn change_speed(up: bool, cx: &mut App) {
+    let now = stores(cx).player.read(cx).status().speed;
+    let next = if up { SPEEDS.into_iter().find(|speed| *speed > now) } else { SPEEDS.into_iter().rfind(|speed| *speed < now) };
+    if let Some(speed) = next {
+        send(Command::SetSpeed(speed), cx);
+        // The button that shows it may be folded away
+        toast(format!("Speed: {}", speed_label(speed)), cx);
+    }
+}
+pub fn speed_label(speed: f64) -> String {
+    if speed == 1. { "Normal".into() } else { format!("{speed}×") }
 }
 fn change_volume(by: f32, cx: &mut App) {
     stores(cx).player.clone().update(cx, |player, cx| player.set_volume(player.status().volume + by, false, cx));

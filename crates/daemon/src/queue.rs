@@ -10,6 +10,8 @@ use crate::protocol::{ItemId, QueueItem, QueueState, Repeat};
 
 /// Songs before the end at which more are asked for.
 const NEAR_END: usize = 3;
+/// Rows are numbered from 1, so this is never found.
+pub const END: ItemId = 0;
 /// A station may repeat what it just sent.
 const RECENT: usize = 15;
 
@@ -122,6 +124,8 @@ pub struct Queue {
     header: Value,
     chips: Value,
     pub repeat: Repeat,
+    /// While shuffled: the order to go back to.
+    unshuffled: Option<Vec<ItemId>>,
     last_id: ItemId,
 }
 
@@ -159,7 +163,7 @@ impl Queue {
         self.songs.iter().position(|song| song.id == id)
     }
 
-    /// Starts at the wanted song, or where the server says. False when there is nothing to play, which changes nothing.
+    /// Starts at the wanted song, or where the server says, or anywhere when shuffling. False when there is nothing to play, which changes nothing.
     pub fn load(&mut self, page: Page, wanted: Option<&str>) -> bool {
         let selected = page.songs.iter().position(|song| song.get("selected") == Some(&Value::Bool(true)));
         let songs = self.adopt(page.songs);
@@ -167,8 +171,12 @@ impl Queue {
             return false;
         }
         let wanted = wanted.and_then(|id| songs.iter().position(|song| song.video_id == id));
-        self.index = Some(wanted.or(selected).unwrap_or(0).min(songs.len() - 1));
+        let anywhere = self.is_shuffled().then(|| rand::random_range(0..songs.len()));
+        self.index = Some(wanted.or(anywhere).or(selected).unwrap_or(0).min(songs.len() - 1));
         self.songs = songs;
+        if self.is_shuffled() {
+            self.shuffle();
+        }
         self.origin = page.origin;
         self.header = page.header;
         self.chips = page.chips;
@@ -179,7 +187,8 @@ impl Queue {
         let current = self.songs[index].video_id.clone();
         let songs = self.adopt(page.songs);
         self.songs.truncate(index + 1);
-        self.songs.extend(songs.into_iter().filter(|song| song.video_id != current));
+        let songs = songs.into_iter().filter(|song| song.video_id != current).collect();
+        self.append(songs);
         if !page.chips.is_null() {
             self.chips = page.chips;
         }
@@ -187,14 +196,33 @@ impl Queue {
     }
     /// True when it was empty, so the first of these is now current.
     pub fn insert(&mut self, songs: Vec<Value>, next: bool) -> bool {
+        let was_empty = self.current().is_none();
+        let after = if next { self.current().map(|song| song.id) } else { Some(END) };
+        self.insert_after(songs, after).is_some() && was_empty
+    }
+    /// None is the start, and an unknown id the end. Returns the first of the new rows.
+    pub fn insert_after(&mut self, songs: Vec<Value>, after: Option<ItemId>) -> Option<ItemId> {
         let songs = self.adopt(songs);
-        let at = self.index.filter(|_| next).map_or(self.songs.len(), |index| index + 1);
-        self.songs.splice(at..at, songs);
-        let started = self.index.is_none() && !self.songs.is_empty();
-        if started {
-            self.index = Some(0);
+        let first = songs.first()?.id;
+        if let Some(order) = &mut self.unshuffled {
+            let place = |id| order.iter().position(|other| *other == id).map_or(order.len(), |at| at + 1);
+            let at = after.map_or(0, place);
+            order.splice(at..at, songs.iter().map(|song| song.id));
         }
-        started
+        let at = after.map_or(0, |id| self.position(id).map_or(self.songs.len(), |at| at + 1));
+        self.index = Some(self.index.map_or(0, |index| if at <= index { index + songs.len() } else { index }));
+        self.songs.splice(at..at, songs);
+        Some(first)
+    }
+    /// New ones at the end, mixed up among themselves when shuffling.
+    fn append(&mut self, mut songs: Vec<Song>) {
+        if let Some(order) = &mut self.unshuffled {
+            // Some may have been dropped since
+            order.retain(|id| self.songs.iter().any(|song| song.id == *id));
+            order.extend(songs.iter().map(|song| song.id));
+            songs.shuffle(&mut rand::rng());
+        }
+        self.songs.extend(songs);
     }
     /// True when that was the current song: the one after it takes its place, if there is any.
     pub fn remove(&mut self, id: ItemId) -> bool {
@@ -213,8 +241,25 @@ impl Queue {
         self.songs.insert(to.min(self.songs.len()), song);
         self.index = self.position(current);
     }
+    pub fn is_shuffled(&self) -> bool {
+        self.unshuffled.is_some()
+    }
+    /// On mixes up the queue, and off brings back its order. Stays on for queues loaded later.
+    pub fn set_shuffled(&mut self, on: bool) {
+        if on == self.is_shuffled() {
+            return;
+        }
+        if on {
+            return self.shuffle();
+        }
+        let order = self.unshuffled.take().unwrap_or_default();
+        let current = self.current().map(|song| song.id);
+        self.songs.sort_by_key(|song| order.iter().position(|id| *id == song.id).unwrap_or(usize::MAX));
+        self.index = current.and_then(|id| self.position(id));
+    }
     /// Moves the current song to the top and mixes up the rest.
-    pub fn shuffle(&mut self) {
+    fn shuffle(&mut self) {
+        self.unshuffled = Some(self.songs.iter().map(|song| song.id).collect());
         let Some(index) = self.index else { return };
         self.songs.swap(0, index);
         self.songs[1..].shuffle(&mut rand::rng());
@@ -268,7 +313,7 @@ impl Queue {
     pub fn extend(&mut self, page: Page) {
         let songs = self.adopt(page.songs);
         let recent: HashSet<_> = self.songs.iter().rev().take(RECENT).map(|song| song.video_id.clone()).collect();
-        self.songs.extend(songs.into_iter().filter(|song| !recent.contains(&song.video_id)));
+        self.append(songs.into_iter().filter(|song| !recent.contains(&song.video_id)).collect());
         self.origin.continuation = page.origin.continuation;
     }
     /// Asking failed: the queue simply ends.
@@ -373,8 +418,44 @@ mod tests {
         assert!(queue.next());
         assert_eq!(current(&queue), "a");
         assert!(!queue.previous());
-        queue.shuffle();
-        assert_eq!((current(&queue), order(&queue).len()), ("a", 2));
+    }
+
+    #[test]
+    fn inserts_anywhere() {
+        let mut queue = queue("abc", "b");
+        assert_eq!(queue.insert_after(vec![], None), None);
+        let first = queue.insert_after(vec![song("x"), song("y")], None);
+        assert_eq!((order(&queue).as_str(), current(&queue)), ("xyabc", "b"));
+        assert_eq!(first, Some(id(&queue, "x")));
+        queue.insert_after(vec![song("z")], Some(id(&queue, "b")));
+        queue.insert_after(vec![song("w")], Some(9999));
+        assert_eq!((order(&queue).as_str(), current(&queue)), ("xyabzcw", "b"));
+    }
+
+    #[test]
+    fn shuffling_can_be_undone() {
+        const LETTERS: &str = "abcdefghijklmnopqrstuvwxyz";
+        let mut queue = queue(LETTERS, "m");
+        queue.set_shuffled(true);
+        assert!(order(&queue).starts_with('m') && order(&queue) != LETTERS && order(&queue).len() == 26);
+        // What happens meanwhile is kept
+        queue.insert(vec![song("1")], true);
+        queue.insert(vec![song("2")], false);
+        queue.remove(id(&queue, "c"));
+        assert!(order(&queue).starts_with("m1") && order(&queue).ends_with('2'));
+        queue.extend(page("34"));
+        queue.set_shuffled(false);
+        assert_eq!((order(&queue).as_str(), current(&queue)), ("abdefghijklm1nopqrstuvwxyz234", "m"));
+
+        // It stays on for the next queue, which then begins anywhere unless a song was chosen
+        queue.set_shuffled(true);
+        assert!(queue.load(page(LETTERS), Some("q")) && order(&queue).starts_with('q'));
+        assert!(queue.load(page(LETTERS), None) && order(&queue) != LETTERS);
+        queue.set_shuffled(false);
+        assert_eq!(order(&queue), LETTERS);
+        let mut empty = Queue::default();
+        empty.set_shuffled(true);
+        assert!(empty.is_shuffled() && empty.current().is_none());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The window: which page is shown, and everything around it.
 use std::time::Duration;
 
+use avocado_daemon::protocol::Command;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AnyView, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, base::TestSupportExt,
@@ -45,6 +46,8 @@ pub struct Shell {
     player_bar: Entity<PlayerBar>,
     player_page: Entity<PlayerPage>,
     title: String,
+    /// As last reported.
+    fullscreen: Option<bool>,
     lost: bool,
 }
 
@@ -59,7 +62,12 @@ impl Shell {
             cx.notify();
         })
         .detach();
-        cx.observe(&stores.player, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&stores.player, window, |this, _, window, cx| {
+            this.report_fullscreen(window, cx);
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_bounds(window, |this, window, cx| this.report_fullscreen(window, cx)).detach();
         cx.observe(&stores.prefs, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.notices, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&stores.library, |this, _, event, cx| match event {
@@ -79,18 +87,29 @@ impl Shell {
             player_bar: cx.new(PlayerBar::new),
             player_page: cx.new(PlayerPage::new),
             title: String::new(),
+            fullscreen: None,
             lost: false,
         };
         this.visit(cx);
         this
     }
 
+    /// The desktop's media controls can show and change it.
+    fn report_fullscreen(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let now = window.is_fullscreen();
+        if self.fullscreen != Some(now) && stores(cx).player.read(cx).is_connected() {
+            self.fullscreen = Some(now);
+            actions::send(Command::WindowIsFullscreen(now), cx);
+        }
+    }
     fn on_player(&mut self, event: &PlayerEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stores = stores(cx).clone();
         match event {
             PlayerEvent::Loaded => stores.router.update(cx, |router, cx| router.watch(cx)),
             PlayerEvent::Toast(text) => toast(text.clone(), cx),
             PlayerEvent::Show => window.activate_window(),
+            PlayerEvent::Fullscreen(on) if *on != window.is_fullscreen() => window.toggle_fullscreen(),
+            PlayerEvent::Fullscreen(_) => {}
             PlayerEvent::Quit => cx.quit(),
             PlayerEvent::Lost => {
                 self.lost = true;

@@ -42,7 +42,6 @@ rodio = { version = "0.23", default-features = false, features = ["playback"] }
 rust-embed = "8"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 symphonia = { version = "0.6", default-features = false, features = ["mkv", "wav", "pcm", "isomp4", "aac", "opt-simd"] }
 symphonia-adapter-libopus = "0.3"
 tempfile = "3"
@@ -55,6 +54,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-normalization = "0.1"
 url = "2"
 wiremock = "0.6"
+# The version ksni uses
+zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

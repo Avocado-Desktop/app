@@ -17,6 +17,8 @@ use symphonia::core::{
     units::Time,
 };
 
+use super::stretch::Stretch;
+
 /// Packets decoded ahead: a second or so.
 const AHEAD: usize = 48;
 
@@ -24,6 +26,8 @@ pub struct Chunk {
     epoch: u64,
     /// Seconds into the song.
     pub start: f64,
+    /// Seconds of the song in each second of this.
+    pub speed: f64,
     pub samples: Vec<f32>,
 }
 
@@ -38,6 +42,8 @@ pub struct Shared {
     /// Raised by every seek; samples from before it are dropped.
     epoch: AtomicU64,
     seek_to: Mutex<f64>,
+    /// Taken up at the next seek.
+    speed: AtomicU64,
     closed: AtomicBool,
     /// 1 + the epoch in which everything was decoded and sent. Tagged, so a seek at that moment can't be mistaken for the end.
     drained: AtomicU64,
@@ -58,6 +64,9 @@ impl Shared {
     }
     pub fn set_position(&self, seconds: f64) {
         self.position.store(seconds.to_bits(), SeqCst);
+    }
+    fn speed(&self) -> f64 {
+        f64::from_bits(self.speed.load(SeqCst))
     }
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(SeqCst))
@@ -80,11 +89,13 @@ struct Reader {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     track: u32,
+    channels: u16,
+    rate: u32,
 }
 
 impl Track {
     /// Blocks until the start of the file was read.
-    pub fn open(media: Box<dyn MediaSource>, at: f64) -> Result<Self, Error> {
+    pub fn open(media: Box<dyn MediaSource>, at: f64, speed: f64) -> Result<Self, Error> {
         let stream = MediaSourceStream::new(media, Default::default());
         let format = symphonia::default::get_probe().probe(&Hint::new(), stream, Default::default(), Default::default())?;
         let track = format.default_track(TrackType::Audio).ok_or(Error::Unsupported("no audio in this file"))?;
@@ -95,9 +106,10 @@ impl Track {
         let decoder = codecs.make_audio_decoder(codec, &Default::default())?;
         let channels = codec.channels.as_ref().map_or(2, |channels| channels.count() as u16).max(1);
         let rate = codec.sample_rate.filter(|rate| *rate > 0).ok_or(Error::Unsupported("unknown sample rate"))?;
-        let reader = Reader { track: track.id, format, decoder };
+        let reader = Reader { track: track.id, format, decoder, channels, rate };
 
         let shared = Arc::new(Shared::default());
+        shared.speed.store(speed.to_bits(), SeqCst);
         if at > 0. {
             *shared.seek_to.lock().unwrap_or_else(|e| e.into_inner()) = at;
             shared.set_position(at);
@@ -118,6 +130,11 @@ impl Track {
         let chunks = self.chunks.lock().unwrap_or_else(|e| e.into_inner());
         while chunks.try_recv().is_ok() {}
         self.decoder.unpark();
+    }
+    /// Goes on from where it is: what was decoded ahead has the old speed.
+    pub fn set_speed(&self, speed: f64) {
+        self.shared.speed.store(speed.to_bits(), SeqCst);
+        self.seek(self.shared.position());
     }
     pub fn feed(&self) -> Feed {
         Feed { shared: self.shared.clone(), chunks: self.chunks.clone() }
@@ -175,26 +192,33 @@ impl Feed {
 impl Reader {
     fn run(mut self, shared: &Shared, chunks: &SyncSender<Chunk>) {
         let mut epoch = 0;
+        let mut stretch = Stretch::new(shared.speed(), self.channels, self.rate);
         while !shared.closed.load(SeqCst) {
             let wanted = shared.epoch.load(SeqCst);
             if wanted != epoch {
                 epoch = wanted;
                 let to = *shared.seek_to.lock().unwrap_or_else(|e| e.into_inner());
                 self.seek(to);
+                stretch = Stretch::new(shared.speed(), self.channels, self.rate);
             }
-            match self.decode(epoch) {
-                Some(chunk) => {
-                    // Fails when the song was closed
-                    if chunks.send(chunk).is_err() {
-                        return;
-                    }
+            let decoded = self.decode();
+            let at_end = decoded.is_none();
+            let (start, samples) = match decoded {
+                Some((start, samples)) => stretch.push(start, samples),
+                None => stretch.finish(),
+            };
+            if !samples.is_empty() {
+                let chunk = Chunk { epoch, start, speed: stretch.speed(), samples };
+                // Fails when the song was closed
+                if chunks.send(chunk).is_err() {
+                    return;
                 }
-                None => {
-                    shared.drained.store(epoch + 1, SeqCst);
-                    // Until a seek, for repeating the song
-                    while shared.epoch.load(SeqCst) == epoch && !shared.closed.load(SeqCst) {
-                        thread::park_timeout(Duration::from_millis(500));
-                    }
+            }
+            if at_end {
+                shared.drained.store(epoch + 1, SeqCst);
+                // Until a seek, for repeating the song
+                while shared.epoch.load(SeqCst) == epoch && !shared.closed.load(SeqCst) {
+                    thread::park_timeout(Duration::from_millis(500));
                 }
             }
         }
@@ -207,8 +231,8 @@ impl Reader {
         }
         self.decoder.reset();
     }
-    /// The next packet with sound in it. A file that was cut short ends with an error, which is as good as its end.
-    fn decode(&mut self, epoch: u64) -> Option<Chunk> {
+    /// The next packet with sound in it, and where it is in the song. A file that was cut short ends with an error, which is as good as its end.
+    fn decode(&mut self) -> Option<(f64, Vec<f32>)> {
         loop {
             let packet = self.format.next_packet().ok()??;
             if packet.track_id != self.track {
@@ -221,7 +245,7 @@ impl Reader {
             }
             let mut samples = vec![0.; audio.samples_interleaved()];
             audio.copy_to_slice_interleaved(&mut samples);
-            return Some(Chunk { epoch, start, samples });
+            return Some((start, samples));
         }
     }
     fn seconds(&self, at: symphonia::core::units::Timestamp) -> f64 {

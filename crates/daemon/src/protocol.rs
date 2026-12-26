@@ -1,5 +1,5 @@
 //! What goes over the WebSocket: commands one way, events the other. Pages go over HTTP, in the InnerTube format.
-use std::{fmt, str::FromStr, sync::Arc};
+use std::{fmt, str::FromStr, sync::Arc, time::Duration};
 
 use avocado_innertube::{LikeTarget, WatchEndpoint};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,9 @@ pub enum Repeat {
     One,
 }
 
+/// Playback speeds to choose from. Anything from the first to the last is possible.
+pub const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.];
+
 /// Tells rows of the queue apart: the same song can be in it twice.
 pub type ItemId = u64;
 
@@ -59,6 +62,12 @@ pub enum Command {
         target: LikeTarget,
         next: bool,
     },
+    /// After any row, or at the start.
+    Insert {
+        target: LikeTarget,
+        after: Option<ItemId>,
+        play: bool,
+    },
     Remove(ItemId),
     Move {
         item: ItemId,
@@ -68,12 +77,21 @@ pub enum Command {
     Toggle,
     Play,
     Pause,
+    /// Back to the start of the song, and lets go of it.
+    Stop,
+    /// These two start playing.
     Next,
     Previous,
+    /// These two leave a paused player paused.
+    SkipNext,
+    SkipPrevious,
     Seek(f64),
     SeekBy(f64),
-    Shuffle,
+    SetShuffle(bool),
+    SetRepeat(Repeat),
     CycleRepeat,
+    /// Limited to what [`SPEEDS`] covers.
+    SetSpeed(f64),
     SetAutoplay(bool),
     SetVolume {
         volume: f32,
@@ -87,6 +105,9 @@ pub enum Command {
     Show {
         token: Option<String>,
     },
+    SetFullscreen(bool),
+    /// From a window: whether it fills the screen.
+    WindowIsFullscreen(bool),
     Quit,
 }
 
@@ -101,6 +122,8 @@ pub enum Event {
     Show {
         token: Option<String>,
     },
+    /// The window should fill the screen, or stop doing so.
+    Fullscreen(bool),
     Quit,
 }
 
@@ -128,15 +151,28 @@ pub struct Status {
     pub current: Option<ItemId>,
     pub loading: bool,
     pub playing: bool,
+    /// Not merely paused: playing starts the song over.
+    pub stopped: bool,
     /// Wants to play but is waiting for sound.
     pub buffering: bool,
     pub position: f64,
     pub duration: f64,
+    /// 1 is normal.
+    pub speed: f64,
+    pub shuffle: bool,
     pub repeat: Repeat,
     pub autoplay: bool,
     pub volume: f32,
     pub muted: bool,
     pub has_next: bool,
+}
+impl Status {
+    /// The position moves on by itself between two reports.
+    pub fn position_after(&self, elapsed: Duration) -> f64 {
+        let moving = self.playing && !self.loading && !self.buffering;
+        let since = if moving { elapsed.as_secs_f64() * self.speed } else { 0. };
+        (self.position + since).min(self.duration.max(0.))
+    }
 }
 
 /// `tabRenderer` nodes of the player page, without the queue's own.

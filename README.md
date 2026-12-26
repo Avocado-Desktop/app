@@ -19,11 +19,26 @@ closing the window ends both.
 | Command | Does |
 |---|---|
 | `avocado` | Opens the window, or brings the open one forward |
-| `avocado serve` | Only the background process: backend, queue, playback, tray icon, media keys |
+| `avocado serve` | Only the background process: backend, queue, playback, tray icon, media controls |
 | `avocado capture [search query]` | Records signed-out YouTube Music responses, for `fixtures` |
 
 Press `?` in the window for keyboard shortcuts. On Linux, building needs the development files of ALSA, fontconfig,
 Wayland, X11 and xkbcommon.
+
+## Control it from elsewhere
+
+On Linux, Avocado is a complete [MPRIS](https://specifications.freedesktop.org/mpris-spec/latest/) player,
+`org.mpris.MediaPlayer2.avocado`. Media keys, the desktop's media widget and `playerctl` all work, and so do the queue
+(`TrackList`) and the library's playlists (`Playlists`).
+
+```sh
+playerctl -p avocado play-pause
+playerctl -p avocado shuffle on
+playerctl -p avocado loop Playlist
+playerctl -p avocado open "https://music.youtube.com/playlist?list=<id>"
+```
+
+`open` takes links to songs and playlists: `https://` ones with `live` and `fixtures`, `avocado://` ones with `catalog`.
 
 ## Where the music comes from
 
@@ -48,7 +63,7 @@ proof-of-origin token.
 |---|---|
 | `crates/avocado` | The program: its command line, and which process to be |
 | `crates/ui` | The window. Asks for pages over HTTP, sends commands and hears about playback over a WebSocket |
-| `crates/daemon` | The background process: sources, queue, playback, tray, media keys |
+| `crates/daemon` | The background process: sources, queue, playback, tray, media controls |
 | `crates/innertube` | The format's types, and a YouTube client ported from [YouTube.js](https://ytjs.dev) (MIT) |
 | `crates/catalog` | The mock backend |
 
@@ -68,7 +83,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The window's tests run the real background process, muted, and need a sound device. More tests need YouTube too; add
+The window's tests run the real background process, muted, and need a sound device. Those of the media controls need
+`dbus-daemon`, and run on a bus of their own. More tests need YouTube too; add
 `-- --ignored` for those. `--features driver` lets a script operate the running app (see
 [GPUI Kit's driver](https://gpui-kit.com/docs/driver.md)).
 
@@ -80,7 +96,7 @@ The MVP is what the earlier web version could do: browse, search, play, queue, l
 - Signing in
 - A custom backend on another machine
 - Downloads
-- macOS and Windows. The code is meant to be portable, but nothing is tested there, and the tray icon and media keys
-  are Linux only
+- macOS and Windows. The code is meant to be portable, but nothing is tested there, and the tray icon and media
+  controls are Linux only
 
 The layout follows YouTube Music's web app. The name, logo, accent colour and heading font are Avocado's own.

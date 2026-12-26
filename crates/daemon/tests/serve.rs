@@ -1,5 +1,8 @@
 //! The background process as the window sees it: over its socket, muted, in a home of its own.
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 
 use avocado_daemon::{
     Options,
@@ -57,11 +60,20 @@ struct Window {
     status: Status,
     toasts: Vec<String>,
     loaded: bool,
+    fullscreen: bool,
 }
 impl Window {
     async fn open(running: &Running) -> Self {
         let (commands, events) = running.client.connect().await.unwrap();
-        let mut window = Self { commands, events, queue: Default::default(), status: Status::default(), toasts: vec![], loaded: false };
+        let mut window = Self {
+            commands,
+            events,
+            queue: Default::default(),
+            status: Status::default(),
+            toasts: vec![],
+            loaded: false,
+            fullscreen: false,
+        };
         // Zero until the first status
         window.until("the first status", |window| window.status.volume > 0.).await;
         window
@@ -77,6 +89,7 @@ impl Window {
                     Event::Status(status) => self.status = status,
                     Event::Toast(text) => self.toasts.push(text),
                     Event::Loaded => self.loaded = true,
+                    Event::Fullscreen(on) => self.fullscreen = on,
                     Event::Tabs(_) | Event::Show { .. } | Event::Quit => {}
                 }
             }
@@ -167,6 +180,31 @@ async fn a_queue_is_loaded_and_changed() {
     assert_eq!(other.queue, window.queue);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn modes_apply_to_every_window() {
+    let running = start(Source::Catalog).await;
+    let mut window = Window::open(&running).await;
+    let mut other = Window::open(&running).await;
+    window.send(playlist());
+    window.until("loading", |window| window.loaded).await;
+    let order = window.queue.items.clone();
+    window.send(Command::SetShuffle(true));
+    window.send(Command::SetSpeed(9.));
+    window.send(Command::SetRepeat(Repeat::One));
+    window.send(Command::SetFullscreen(true));
+    window.send(Command::Stop);
+    let set = |window: &Window| {
+        let status = &window.status;
+        status.shuffle && status.speed == 2. && status.repeat == Repeat::One && status.stopped && window.fullscreen
+    };
+    window.until("all modes", set).await;
+    other.until("all modes there too", set).await;
+    assert_eq!((window.status.playing, window.status.position), (false, 0.));
+    window.send(Command::SetShuffle(false));
+    window.until("the old order", |window| !window.status.shuffle).await;
+    assert_eq!(window.queue.items, order);
+}
+
 /// Needs a sound device, which a build server does not have.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a sound device"]
@@ -185,6 +223,13 @@ async fn a_song_plays_seeks_and_goes_on_to_the_next() {
     window.send(Command::Toggle);
     window.until("it goes on", |window| window.status.playing).await;
     assert!((window.status.position - paused_at).abs() < 0.5, "{} {paused_at}", window.status.position);
+    window.send(Command::SetSpeed(2.));
+    window.until("double speed", |window| window.status.speed == 2.).await;
+    // Reports come once a second
+    let (from, since) = (window.status.position, Instant::now());
+    window.until("a few seconds", |window| window.status.position > from + 4.).await;
+    let took = since.elapsed().as_secs_f64();
+    assert!((1.5..3.5).contains(&took), "4 seconds at double speed took {took}");
     window.send(Command::Seek(window.status.duration - 1.));
     window.until("the next song", |window| window.status.current != current && window.status.position > 0.).await;
 }

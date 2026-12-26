@@ -141,9 +141,9 @@ async fn events(State(server): Shared, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(async move |socket| {
         server.windows.fetch_add(1, SeqCst);
         talk(&server, socket).await;
-        server.windows.fetch_sub(1, SeqCst);
+        let was_last = server.windows.fetch_sub(1, SeqCst) == 1;
         // The process may have nothing left to run for
-        server.player.window_closed();
+        server.player.window_closed(was_last);
     })
 }
 async fn talk(server: &Server, mut socket: WebSocket) {

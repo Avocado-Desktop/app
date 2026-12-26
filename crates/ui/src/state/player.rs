@@ -21,6 +21,8 @@ pub enum PlayerEvent {
     Toast(SharedString),
     /// The window should come forward.
     Show,
+    /// The window should fill the screen, or stop doing so.
+    Fullscreen(bool),
     Quit,
     /// The background process went away.
     Lost,
@@ -81,6 +83,9 @@ impl Player {
         }
     }
 
+    pub fn is_connected(&self) -> bool {
+        self.commands.is_some()
+    }
     pub fn queue(&self) -> &[Rc<Item>] {
         &self.queue
     }
@@ -119,9 +124,7 @@ impl Player {
     }
     /// Moves on by itself between two reports.
     pub fn position(&self) -> f64 {
-        let moving = self.status.playing && !self.is_waiting();
-        let since = if moving { self.at.elapsed().as_secs_f64() } else { 0. };
-        (self.status.position + since).min(self.status.duration.max(0.))
+        self.status.position_after(self.at.elapsed())
     }
     /// Whether playing this would mean what is already on.
     pub fn matches(&self, endpoint: Option<&Endpoint>) -> bool {
@@ -175,6 +178,7 @@ impl Player {
             Event::Loaded => cx.emit(PlayerEvent::Loaded),
             Event::Toast(text) => cx.emit(PlayerEvent::Toast(text.into())),
             Event::Show { .. } => cx.emit(PlayerEvent::Show),
+            Event::Fullscreen(on) => cx.emit(PlayerEvent::Fullscreen(on)),
             Event::Quit => cx.emit(PlayerEvent::Quit),
         }
     }

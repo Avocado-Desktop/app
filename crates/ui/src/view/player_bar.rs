@@ -1,10 +1,14 @@
 //! Controls for what is playing, at the bottom of every page.
-use avocado_daemon::protocol::{Command, Repeat};
+use avocado_daemon::protocol::{Command, Repeat, SPEEDS};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    Anchor, AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
     StatefulInteractiveElement, Styled, Transformation, Window,
     base::TestSupportExt,
-    component::{ActiveTheme, button::Button},
+    component::{
+        ActiveTheme,
+        button::Button,
+        menu::{DropdownMenu, PopupMenuItem},
+    },
     div, percentage,
     prelude::FluentBuilder,
     px,
@@ -17,7 +21,7 @@ use super::{
     text::rich,
 };
 use crate::{
-    actions::{send, toggle_mute, toggle_player_page},
+    actions::{send, speed_label, toggle_mute, toggle_player_page, toggle_shuffle},
     assets::icon,
     state::{like_button_of, stores},
     theme::{Metrics, u},
@@ -27,9 +31,11 @@ pub struct PlayerBar {
     seek: Entity<Slider>,
     volume: Entity<Slider>,
     clock: Entity<Clock>,
-    /// In a narrower window, volume, repeat and shuffle fold away behind a button.
+    /// In a narrower window, volume, speed, repeat and shuffle fold away behind a button.
     expanded: bool,
     extras_hovered: bool,
+    /// Its menu lies outside of the folded part, which must stay for as long.
+    choosing_speed: bool,
 }
 impl PlayerBar {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -43,6 +49,7 @@ impl PlayerBar {
             clock: cx.new(Clock::new),
             expanded: false,
             extras_hovered: false,
+            choosing_speed: false,
         }
     }
 
@@ -58,6 +65,8 @@ impl PlayerBar {
             Repeat::One => ("REPEAT_ONE", "Repeat one"),
         };
         let repeat_look = if status.repeat == Repeat::None { look } else { look.color(theme.foreground) };
+        let shuffle = if status.shuffle { "Shuffle on" } else { "Shuffle off" };
+        let shuffle_look = if status.shuffle { look.color(theme.foreground) } else { look };
         let mute = if status.muted { "Unmute" } else { "Mute" };
         let shown = folds || self.extras_hovered || self.volume.read(cx).is_in_use();
         let level = div().w(u(68.)).mr_2().child(self.volume.clone()).when(!shown, |this| this.opacity(0.));
@@ -74,17 +83,34 @@ impl PlayerBar {
             .when(folds, |this| {
                 this.absolute().right_10().h_full().gap_2().px_3().bg(theme.status_bar).occlude().on_mouse_down_out(cx.listener(
                     |this, _, _, cx| {
-                        this.expanded = false;
+                        this.expanded = this.choosing_speed;
                         cx.notify();
                     },
                 ))
             })
             .child(level)
             .child(act(round("mute", if silent { "VOLUME_OFF" } else { "VOLUME_UP" }, mute, look, cx).tooltip(mute), toggle_mute))
+            .child(speed_button(status.speed, look, cx.listener(|this, open, _, _| this.choosing_speed = *open), cx))
             .child(act(round("repeat", repeat, label, repeat_look, cx).tooltip(label), |cx| send(Command::CycleRepeat, cx)))
-            .child(act(round("shuffle", "MUSIC_SHUFFLE", "Shuffle", look, cx).tooltip("Shuffle"), |cx| send(Command::Shuffle, cx)))
+            .child(act(
+                round("shuffle", "MUSIC_SHUFFLE", shuffle, shuffle_look, cx).tooltip(shuffle).toggled(status.shuffle),
+                toggle_shuffle,
+            ))
             .into_any_element()
     }
+}
+/// Shows the speed, and opens a menu of others.
+fn speed_button(speed: f64, look: Round, on_open_change: impl Fn(&bool, &mut Window, &mut App) + 'static, cx: &App) -> impl IntoElement {
+    let look = if speed == 1. { look } else { look.color(cx.theme().foreground) };
+    let text = div().text_sm().font_weight(FontWeight::MEDIUM).child(format!("{speed}×"));
+    let button = round_with("speed", text, "Playback speed", look, cx).w(u(44.)).tooltip("Playback speed");
+    let menu = button.dropdown_menu_with_anchor(Anchor::BottomRight, move |popup, _, _| {
+        SPEEDS.into_iter().fold(popup, |popup, choice| {
+            let item = PopupMenuItem::new(speed_label(choice)).checked(choice == speed);
+            popup.item(item.on_click(move |_, _, cx| send(Command::SetSpeed(choice), cx)))
+        })
+    });
+    menu.on_open_change(on_open_change)
 }
 /// The bar itself is a button as well, which these aren't part of.
 fn act(button: Button, run: impl Fn(&mut App) + 'static) -> Button {
@@ -144,7 +170,7 @@ impl Render for PlayerBar {
         let middle = div().flex().items_center().min_w_0().max_w(u(metrics.width * 0.5)).px_4().children(art).child(text).child(buttons);
 
         let expand = folds.then(|| {
-            let label = "Show volume, repeat and shuffle";
+            let label = "Show volume, speed, repeat and shuffle";
             let look = look.color(theme.foreground.opacity(0.55));
             round("expand", "CHEVRON_LEFT", label, look, cx).tooltip(label).on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();

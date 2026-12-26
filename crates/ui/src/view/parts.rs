@@ -9,7 +9,7 @@ use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, ElementId, FontFeatures, FontWeight, Hsla, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, RenderOnce, SharedString, Styled, StyledImage, Window,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         spinner::Spinner,
     },
@@ -71,7 +71,7 @@ impl Round {
 pub fn round(id: impl Into<ElementId>, kind: &'static str, label: impl Into<SharedString>, look: Round, cx: &App) -> Button {
     round_with(id, icon(kind, look.glyph), label, look, cx)
 }
-pub fn round_with(id: impl Into<ElementId>, glyph: Icon, label: impl Into<SharedString>, look: Round, cx: &App) -> Button {
+pub fn round_with(id: impl Into<ElementId>, glyph: impl IntoElement, label: impl Into<SharedString>, look: Round, cx: &App) -> Button {
     let theme = cx.theme();
     let color = look.color.unwrap_or(theme.foreground);
     let hover = look.hover.unwrap_or(theme.secondary);

@@ -140,6 +140,33 @@ async fn plays_a_song(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn changes_how_it_plays(cx: &mut TestAppContext) {
+    fn status(cx: &App) -> avocado_daemon::protocol::Status {
+        stores(cx).player.read(cx).status().clone()
+    }
+    let mut session = Session::start(cx).await;
+    session.click("Play Kettle");
+    session.until("a queue", |_, cx| queue(cx).len() > 5);
+    let order = session.queue();
+    session.click("Shuffle off");
+    session.until("shuffle", |window, cx| status(cx).shuffle && queue(cx) != order && shows(window, "Shuffle on"));
+    session.press("s");
+    session.until("the old order", |_, cx| !status(cx).shuffle && queue(cx) == order);
+
+    session.click("Playback speed");
+    session.click("1.5×");
+    session.until("speed", |_, cx| status(cx).speed == 1.5);
+    session.press(">");
+    session.until("more speed", |_, cx| status(cx).speed == 1.75);
+    session.press("x");
+    session.until("the stop", |_, cx| status(cx).stopped && !status(cx).playing);
+
+    let before = session.on_window(|window, _| window.is_fullscreen());
+    session.press("f");
+    assert_ne!(session.on_window(|window, _| window.is_fullscreen()), before);
+}
+
+#[gpui_kit::test]
 async fn searches(cx: &mut TestAppContext) {
     let mut session = Session::start(cx).await;
     session.press("/");

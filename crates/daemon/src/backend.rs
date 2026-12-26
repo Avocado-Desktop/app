@@ -7,12 +7,13 @@ use std::{
 
 use avocado_catalog::{Catalog, Song};
 use avocado_innertube::{
-    PlayerResponse,
+    LikeStatus, PlayerResponse,
     youtube::{Reply, SongError, YouTube},
 };
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio::sync::broadcast;
 
 use crate::{audio::MediaSource, fixtures::Fixtures, instance::Paths, protocol::Source};
 
@@ -33,6 +34,12 @@ pub struct Audio {
     pub served: Option<f64>,
     pub loudness_db: f64,
 }
+/// Something in the library was changed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Edit {
+    Rated { video_id: String, status: LikeStatus },
+    Playlists,
+}
 pub enum File {
     Synthesized(Arc<Song>),
     Fetched(Bytes, String),
@@ -44,6 +51,7 @@ pub struct Backend {
     fixtures_folder: PathBuf,
     youtube: YouTube,
     source: Source,
+    edits: broadcast::Sender<Edit>,
 }
 impl Backend {
     pub fn new(paths: &Paths, source: Source, youtube: YouTube) -> Self {
@@ -53,10 +61,31 @@ impl Backend {
             fixtures_folder: paths.fixtures(),
             youtube,
             source,
+            edits: broadcast::channel(64).0,
         }
+    }
+    pub fn source(&self) -> Source {
+        self.source
+    }
+    pub fn edits(&self) -> broadcast::Receiver<Edit> {
+        self.edits.subscribe()
+    }
+    /// Where the app says a page is, from a path such as `/watch?v=…`.
+    pub fn link(&self, path: &str) -> String {
+        let origin = if self.source == Source::Catalog { SHARE_ORIGIN } else { "https://music.youtube.com" };
+        format!("{origin}{path}")
     }
 
     pub async fn post(&self, endpoint: &str, body: Body) -> Reply {
+        let edit = edit_of(endpoint, &body);
+        let reply = self.answer(endpoint, body).await;
+        if let Some(edit) = edit.filter(|_| (200..300).contains(&reply.status)) {
+            // Fails when nobody wants to know
+            let _ = self.edits.send(edit);
+        }
+        reply
+    }
+    async fn answer(&self, endpoint: &str, body: Body) -> Reply {
         if !avocado_catalog::ENDPOINTS.contains(&endpoint) {
             return failure(404, "There is no such endpoint.", "NOT_FOUND");
         }
@@ -134,6 +163,18 @@ impl Backend {
     }
 }
 
+fn edit_of(endpoint: &str, body: &Body) -> Option<Edit> {
+    let status = match endpoint {
+        "like/like" => LikeStatus::Like,
+        "like/dislike" => LikeStatus::Dislike,
+        "like/removelike" => LikeStatus::Indifferent,
+        "playlist/create" | "playlist/delete" | "browse/edit_playlist" => return Some(Edit::Playlists),
+        _ => return None,
+    };
+    let video_id = body.get("target")?.get("videoId").and_then(Value::as_str);
+    // Rating a playlist puts it into the library, or takes it out
+    Some(video_id.map_or(Edit::Playlists, |id| Edit::Rated { video_id: id.into(), status }))
+}
 fn is_video_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }

@@ -1,5 +1,6 @@
 //! Plays one song at a time. All of it happens on a thread that owns the sound card, driven by messages.
 mod decode;
+mod stretch;
 
 use std::{
     num::NonZero,
@@ -40,21 +41,33 @@ enum Message {
     SetPlaying(bool),
     Seek(f64),
     SetVolume(f32),
+    SetSpeed(f64),
 }
 
 /// A handle; the thread ends with the last of them.
 pub struct Output {
     messages: Sender<Message>,
     position: Arc<Mutex<Option<Arc<decode::Shared>>>>,
+    /// A seek that the thread has not carried out yet.
+    seeking: Arc<Mutex<Option<f64>>>,
 }
 impl Output {
     pub fn new(on_event: impl Fn(LoadId, Event) + Send + 'static) -> std::io::Result<Self> {
         let (messages, received) = channel();
         let position = Arc::new(Mutex::new(None));
-        let deck =
-            Deck { on_event: Box::new(on_event), position: position.clone(), device: None, song: None, volume: 1., idle_since: None };
+        let seeking = Arc::new(Mutex::new(None));
+        let deck = Deck {
+            on_event: Box::new(on_event),
+            position: position.clone(),
+            seeking: seeking.clone(),
+            device: None,
+            song: None,
+            volume: 1.,
+            speed: 1.,
+            idle_since: None,
+        };
         thread::Builder::new().name("audio".into()).spawn(move || deck.run(&received))?;
-        Ok(Self { messages, position })
+        Ok(Self { messages, position, seeking })
     }
     fn send(&self, message: Message) {
         // Fails only if the thread panicked, which was reported
@@ -70,14 +83,22 @@ impl Output {
         self.send(Message::SetPlaying(playing));
     }
     pub fn seek(&self, seconds: f64) {
+        *self.seeking.lock().unwrap_or_else(|e| e.into_inner()) = Some(seconds);
         self.send(Message::Seek(seconds));
     }
     /// From 0 to 1.
     pub fn set_volume(&self, volume: f32) {
         self.send(Message::SetVolume(volume));
     }
+    /// Keeps the pitch.
+    pub fn set_speed(&self, speed: f64) {
+        self.send(Message::SetSpeed(speed));
+    }
     /// Seconds into the loaded song.
     pub fn position(&self) -> Option<f64> {
+        if let Some(to) = *self.seeking.lock().unwrap_or_else(|e| e.into_inner()) {
+            return Some(to);
+        }
         let shared = self.position.lock().unwrap_or_else(|e| e.into_inner());
         shared.as_ref().map(|shared| shared.position())
     }
@@ -93,9 +114,11 @@ struct Song {
 struct Deck {
     on_event: Box<dyn Fn(LoadId, Event) + Send>,
     position: Arc<Mutex<Option<Arc<decode::Shared>>>>,
+    seeking: Arc<Mutex<Option<f64>>>,
     device: Option<MixerDeviceSink>,
     song: Option<Song>,
     volume: f32,
+    speed: f64,
     idle_since: Option<Instant>,
 }
 impl Deck {
@@ -113,7 +136,7 @@ impl Deck {
         match message {
             Message::Load { id, media, at, play } => {
                 self.set_song(None);
-                match Track::open(media, at) {
+                match Track::open(media, at, self.speed) {
                     Ok(track) => {
                         track.shared.set_volume(self.volume);
                         self.set_song(Some(Song { id, track, reported: None }));
@@ -134,6 +157,17 @@ impl Deck {
                 if let Some(song) = &mut self.song {
                     song.track.seek(seconds);
                     song.reported = None;
+                }
+                // Unless there was another one since
+                let mut seeking = self.seeking.lock().unwrap_or_else(|e| e.into_inner());
+                if *seeking == Some(seconds) {
+                    *seeking = None;
+                }
+            }
+            Message::SetSpeed(speed) => {
+                self.speed = speed;
+                if let Some(song) = &self.song {
+                    song.track.set_speed(speed);
                 }
             }
             Message::SetVolume(volume) => {
@@ -237,7 +271,7 @@ impl Player {
             self.chunk = self.feed.next();
         }
         if let Some(chunk) = self.chunk.as_ref().filter(|_| self.at.is_multiple_of(256)) {
-            shared.set_position(chunk.start + (self.at / usize::from(self.channels)) as f64 / f64::from(self.rate));
+            shared.set_position(chunk.start + (self.at / usize::from(self.channels)) as f64 / f64::from(self.rate) * chunk.speed);
         }
         self.chunk.is_some()
     }

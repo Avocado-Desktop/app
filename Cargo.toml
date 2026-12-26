@@ -17,10 +17,9 @@ avocado-ui = { path = "crates/ui" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
-# 0.21 and later need icu ~2.x, which can't be resolved next to the icu ^2.4 of gpui-kit 1.1. 0.20 uses icu 1.x.
-boa_engine = "0.20"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
+deno_core = "0.415"
 directories = "6"
 flate2 = "1"
 futures = "0.3"

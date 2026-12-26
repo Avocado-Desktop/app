@@ -228,13 +228,13 @@ async fn a_song_is_read_in_order_up_to_where_youtube_refuses() {
     let (server, asked) = song_server(1_000_000, 524_288).await;
     let youtube = client(&server);
     // At the same time, then once more
-    let (a, b) = tokio::join!(youtube.opening("song"), youtube.opening("song"));
+    let (a, b) = tokio::join!(youtube.song("song"), youtube.song("song"));
     let (a, b) = (a.unwrap(), b.unwrap());
-    let c = youtube.opening("song").await.unwrap();
+    let c = youtube.song("song").await.unwrap();
     assert!(Arc::ptr_eq(&a, &b) && Arc::ptr_eq(&a, &c));
-    assert_eq!(a.bytes.len(), 524_288);
+    assert_eq!(a.audio.len(), 524_288);
     // It was cut short, so it no longer says how long it is
-    assert_eq!(a.bytes[10..12], [0x7f, 0xff]);
+    assert_eq!(a.audio.read(10, 2).unwrap()[..], [0x7f, 0xff]);
     assert_eq!(a.mime_type, "audio/webm; codecs=\"opus\"");
     assert_eq!(*asked.lock().unwrap(), ["0-262143", "262144-524287", "524288-786431"]);
     assert_eq!(requests(&server, "/youtubei/v1/player").await.len(), 1);
@@ -256,11 +256,65 @@ async fn a_song_is_read_in_order_up_to_where_youtube_refuses() {
 }
 
 #[tokio::test]
+async fn with_a_token_a_song_plays_while_it_downloads() {
+    // Without a token there would be nothing
+    let (server, asked) = song_server(2_000_000, 0).await;
+    let guard = r#"globalThis.guard = { a(program, ready) {
+        ready((report, [, , signals]) => {
+            signals.push(async (integrity) => async (binding) => new Uint8Array([...integrity, ...binding]));
+            report(program + "!");
+        });
+        return [];
+    } }"#;
+    Mock::given(path("/api/jnn/v1/Create"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([["id", [guard], null, "hash", "program", "guard"]])))
+        .mount(&server)
+        .await;
+    Mock::given(path("/api/jnn/v1/GenerateIT"))
+        .and(body_partial_json(json!(["O43z0dpjhgX20SCx4KAo", "program!"])))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(["AAEC", 43200, 100])))
+        .mount(&server)
+        .await;
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let parts = log.clone();
+    Mock::given(path("/videoplayback"))
+        // The integrity token's bytes, then the id
+        .and(query_param("pot", "AAECc29uZw"))
+        .respond_with(move |request: &Request| {
+            let (_, range) = request.url.query_pairs().find(|(key, _)| key == "range").unwrap();
+            let (from, to) = range.split_once('-').unwrap();
+            let (from, to): (usize, usize) = (from.parse().unwrap(), to.parse().unwrap());
+            parts.lock().unwrap().push(from / 262_144);
+            ResponseTemplate::new(200).set_body_bytes(vec![(from / 262_144) as u8; to + 1 - from]).set_delay(Duration::from_millis(50))
+        })
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let youtube = client(&server);
+    let song = youtube.song("song").await.unwrap();
+    assert_eq!(song.player_response["streamingData"]["adaptiveFormats"][0].get("servedDurationMs"), None);
+    // Its start and its end are there first, and then what is listened to
+    let audio = song.audio.clone();
+    let read = move || (audio.read(5 * 262_144 + 10, 4).unwrap(), audio.read(262_144 - 1, 9).unwrap(), audio.read(1_999_999, 9).unwrap());
+    let (middle, edge, end) = tokio::task::spawn_blocking(read).await.unwrap();
+    assert_eq!((&middle[..], &edge[..], &end[..]), (&[5; 4][..], &[0][..], &[7][..]));
+    assert!(song.audio.read(2_000_000, 1).unwrap().is_empty());
+    let audio = song.audio.clone();
+    tokio::task::spawn_blocking(move || (0..8).for_each(|part| drop(audio.read(part * 262_144, 1).unwrap()))).await.unwrap();
+    let mut parts = log.lock().unwrap().clone();
+    assert!(parts.iter().position(|part| *part == 5) < parts.iter().position(|part| *part == 4), "{parts:?}");
+    parts.sort_unstable();
+    assert_eq!(parts, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert!(asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_whole_song_ends_with_a_short_range_and_stays_as_it_is() {
     let (server, asked) = song_server(300_000, usize::MAX).await;
-    let song = client(&server).opening("song").await.unwrap();
-    assert_eq!(song.bytes.len(), 300_000);
-    assert_eq!(song.bytes[10..12], [0x41, 0x00]);
+    let song = client(&server).song("song").await.unwrap();
+    assert_eq!(song.audio.len(), 300_000);
+    assert_eq!(song.audio.read(10, 2).unwrap()[..], [0x41, 0x00]);
     assert_eq!(*asked.lock().unwrap(), ["0-262143", "262144-299999"]);
     let format = &song.player_response["streamingData"]["adaptiveFormats"][0];
     assert_eq!(format.get("servedDurationMs"), None);
@@ -271,7 +325,7 @@ async fn a_song_refused_from_the_first_byte_is_not_kept_and_has_the_player_looke
     let (server, asked) = song_server(300_000, 0).await;
     let youtube = client(&server);
     for _ in 0..2 {
-        let refused = youtube.opening("song").await.err().unwrap();
+        let refused = youtube.song("song").await.err().unwrap();
         let reason = "YouTube refused to send this song.";
         assert_eq!(refused, SongError::Refused(reason.into()));
     }
@@ -297,10 +351,10 @@ async fn a_song_that_youtube_wont_play_says_why() {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "playabilityStatus": status })))
             .mount_as_scoped(&server)
             .await;
-        let refused = youtube.opening("other").await.err().unwrap();
+        let refused = youtube.song("other").await.err().unwrap();
         assert_eq!(refused, SongError::Refused(reason.into()));
     }
-    let result = youtube.opening("unknown").await.err().unwrap();
+    let result = youtube.song("unknown").await.err().unwrap();
     assert!(matches!(result, SongError::Unreachable(_)), "{result:?}");
 }
 
@@ -312,7 +366,7 @@ async fn the_player_script_is_kept_on_disk_and_replaced_when_damaged() {
     let play = async || {
         let cache = Some(cache.clone());
         let youtube = YouTube::with_origins(&server.uri(), &server.uri(), cache);
-        youtube.opening("song").await.unwrap();
+        youtube.song("song").await.unwrap();
         requests(&server, BASE_JS).await.len()
     };
     assert_eq!(play().await, 1);
@@ -336,13 +390,25 @@ async fn a_real_song_plays() {
         let youtube = YouTube::new(Some(directory.path().to_owned()));
         if state == "warm" {
             // Leaves only the song to be fetched
-            let other = youtube.opening("zABLecsR5UE").await.unwrap();
-            println!("another song: {} bytes", other.bytes.len());
+            let other = youtube.song("zABLecsR5UE").await.unwrap();
+            println!("another song: {} bytes", other.audio.len());
         }
         let start = Instant::now();
-        let song = youtube.opening("hLQl3WQQoQ0").await.unwrap();
-        println!("{state}: {} bytes in {:?}, {}", song.bytes.len(), start.elapsed(), song.player_response);
-        assert!(song.bytes.len() > 500_000);
+        let song = youtube.song("hLQl3WQQoQ0").await.unwrap();
+        println!("{state}: {} bytes, starts after {:?}, {}", song.audio.len(), start.elapsed(), song.player_response);
+        let format = &song.player_response["streamingData"]["adaptiveFormats"][0];
+        assert_eq!(format.get("servedDurationMs"), None, "it was cut short");
+        // Every part of it arrives
+        let audio = song.audio.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let mut at = 0;
+            while at < audio.len() {
+                at += audio.read(at, usize::MAX).unwrap().len() as u64;
+            }
+            at
+        });
+        assert_eq!(read.await.unwrap(), song.audio.len());
+        println!("{state}: whole after {:?}", start.elapsed());
         assert!(song.mime_type.starts_with("audio/"));
         let reply = youtube.forward("guide", Map::new()).await;
         assert_eq!(reply.status, 200);

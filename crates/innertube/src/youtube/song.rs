@@ -1,6 +1,6 @@
-//! Audio of real songs. Signed out, YouTube sends about the first minute of a song and answers 403 to the rest, so
-//! that opening is fetched whole and served from memory as a file of its own.
-use bytes::{Bytes, BytesMut};
+//! Audio of real songs. YouTube sends all of a song to those who show a token for it. Without one it sends about the
+//! first minute and answers 403 to the rest, so that opening is fetched whole and becomes a file of its own.
+use bytes::BytesMut;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -9,12 +9,12 @@ use url::Url;
 use super::api::{Api, ApiError};
 use super::decipher::{Address, decipher};
 use super::player::Players;
+use super::proof::Proofs;
+use super::stream::{CHUNK, Stream, read_chunk};
 use super::webm;
 
-const CHUNK: u64 = 256 * 1024;
-
 pub struct Song {
-    pub bytes: Bytes,
+    pub audio: Stream,
     pub mime_type: String,
     /// The player response to give out for this song.
     pub player_response: Value,
@@ -76,9 +76,10 @@ impl Format {
     }
 }
 
-pub async fn fetch(http: &Client, api: &Api, players: &Players, video_id: &str) -> Result<Song, SongError> {
+pub async fn fetch(http: &Client, api: &Api, players: &Players, proofs: &Proofs, video_id: &str) -> Result<Song, SongError> {
     let player = players.get().await.map_err(unreachable)?;
-    let answer = api.post("player", request(video_id, player.signature_timestamp)).await.map_err(unreachable)?;
+    let (answer, token) = tokio::join!(api.post("player", request(video_id, player.signature_timestamp)), proofs.token(video_id));
+    let answer = answer.map_err(unreachable)?;
     if !answer.status.is_success() {
         let status = answer.status.as_u16();
         return Err(unreachable(ApiError::Status(status)));
@@ -97,13 +98,25 @@ pub async fn fetch(http: &Client, api: &Api, players: &Players, video_id: &str) 
     let total: u64 =
         format.content_length.as_ref().and_then(|it| it.parse().ok()).filter(|&it| it > 0).ok_or_else(SongError::unavailable)?;
     let address = format.address().ok_or_else(|| SongError::Unreachable("the format has no address".into()))?;
-    let url = match decipher(&player.runtime, address, &answer.session.version).await {
+    let mut url = match decipher(&player.runtime, address, &answer.session.version).await {
         Ok(url) => url,
         Err(error) => {
             players.discard(&player).await;
             return Err(unreachable(error));
         }
     };
+    match token {
+        Ok(token) => {
+            url.query_pairs_mut().append_pair("pot", &token);
+            if let Some(audio) = Stream::open(http, &url, total).await.map_err(unreachable)? {
+                let player_response = describe(video_id, &format, total, total, response);
+                return Ok(Song { audio, mime_type: format.mime_type, player_response });
+            }
+            tracing::warn!("YouTube did not accept the token for {video_id}");
+            proofs.discard().await;
+        }
+        Err(error) => tracing::warn!("No token for {video_id}: {error}"),
+    }
     let mut bytes = read_opening(http, &url, total).await.map_err(unreachable)?;
     if bytes.is_empty() {
         players.doubt(&player).await;
@@ -114,7 +127,7 @@ pub async fn fetch(http: &Client, api: &Api, players: &Players, video_id: &str) 
         webm::forget_length(&mut bytes);
     }
     let player_response = describe(video_id, &format, bytes.len() as u64, total, response);
-    Ok(Song { bytes: bytes.freeze(), mime_type: format.mime_type, player_response })
+    Ok(Song { audio: Stream::complete(bytes.freeze()), mime_type: format.mime_type, player_response })
 }
 
 fn request(video_id: &str, signature_timestamp: u32) -> Map<String, Value> {
@@ -146,31 +159,15 @@ fn best_audio(response: &Value) -> Option<Format> {
 /// Reads in order, as a player would, until the end or the first refusal. Fails only if nothing could be asked.
 async fn read_opening(http: &Client, url: &Url, length: u64) -> Result<BytesMut, reqwest::Error> {
     let mut opening = BytesMut::new();
-    loop {
-        let at = opening.len() as u64;
-        if at >= length {
-            break;
-        }
-        let mut url = url.clone();
-        let range = format!("{at}-{}", length.min(at + CHUNK) - 1);
-        url.query_pairs_mut().append_pair("range", &range);
-        match read_chunk(http, url).await {
+    for index in 0..length.div_ceil(CHUNK) as usize {
+        match read_chunk(http, url, index, length).await {
             Ok(Some(chunk)) => opening.extend_from_slice(&chunk),
             Ok(None) => break,
-            // The address is a secret of sorts, and long
-            Err(error) if at == 0 => return Err(error.without_url()),
+            Err(error) if index == 0 => return Err(error),
             Err(_) => break,
         }
     }
     Ok(opening)
-}
-
-async fn read_chunk(http: &Client, url: Url) -> Result<Option<Bytes>, reqwest::Error> {
-    let response = http.get(url).send().await?;
-    if !response.status().is_success() {
-        return Ok(None);
-    }
-    Ok(Some(response.bytes().await?).filter(|it| !it.is_empty()))
 }
 
 fn describe(video_id: &str, format: &Format, served: u64, total: u64, from: &Value) -> Value {

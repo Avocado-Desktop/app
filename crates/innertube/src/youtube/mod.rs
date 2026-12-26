@@ -1,9 +1,12 @@
 //! A client for the real API, signed out: no cookies, no account.
 mod api;
 mod decipher;
+mod js;
 mod player;
+mod proof;
 mod session;
 mod song;
+mod stream;
 mod webm;
 
 use std::path::PathBuf;
@@ -18,7 +21,9 @@ use serde_json::{Map, Value, json};
 
 use api::{Api, ApiError};
 use player::Players;
+use proof::Proofs;
 pub use song::{Song, SongError};
+pub use stream::Stream;
 
 use crate::LyricsData;
 
@@ -27,8 +32,8 @@ const WWW: &str = "https://www.youtube.com";
 /// A current desktop browser, since the API is asked as its web client.
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0";
 const TIMEOUT: Duration = Duration::from_secs(15);
-/// Each takes about a megabyte.
-const MAX_SONGS: u64 = 12;
+/// Of songs, which are kept in memory. One takes a few of them.
+const MAX_MEGABYTES: u64 = 128;
 
 /// What ids of lyrics start with.
 pub const LYRICS: &str = "MPLYt";
@@ -55,6 +60,7 @@ struct Inner {
     http: Client,
     api: Api,
     players: Players,
+    proofs: Proofs,
     songs: Cache<String, Arc<Song>>,
 }
 
@@ -74,8 +80,9 @@ impl YouTube {
         Self(Arc::new(Inner {
             api: Api::new(http.clone(), music.to_owned()),
             players: Players::new(http.clone(), www.to_owned(), cache),
+            proofs: Proofs::new(http.clone(), www.to_owned()),
             http,
-            songs: Cache::builder().max_capacity(MAX_SONGS).eviction_policy(EvictionPolicy::lru()).build(),
+            songs: Cache::builder().weigher(megabytes).max_capacity(MAX_MEGABYTES).eviction_policy(EvictionPolicy::lru()).build(),
         }))
     }
 
@@ -118,11 +125,18 @@ impl YouTube {
         Some(json!({ "contents": { "elementRenderer": { "newElement": { "type": { "componentType": { "model": model } } } } } }))
     }
 
-    /// The first minute of a song. Requests for the same song at the same time share one download, and only
-    /// successes are kept, since refusals may pass.
-    pub async fn opening(&self, video_id: &str) -> Result<Arc<Song>, SongError> {
+    /// A song, or its first minute if YouTube won't send more. Requests for the same song at the same time share one
+    /// download, and only successes are kept, since refusals may pass.
+    pub async fn song(&self, video_id: &str) -> Result<Arc<Song>, SongError> {
         let inner = &self.0;
-        let fetch = async { song::fetch(&inner.http, &inner.api, &inner.players, video_id).await.map(Arc::new) };
+        if inner.songs.get(video_id).await.is_some_and(|song| song.audio.has_failed()) {
+            inner.songs.invalidate(video_id).await;
+        }
+        let fetch = async { song::fetch(&inner.http, &inner.api, &inner.players, &inner.proofs, video_id).await.map(Arc::new) };
         inner.songs.try_get_with_by_ref(video_id, fetch).await.map_err(|error: Arc<SongError>| (*error).clone())
     }
+}
+
+fn megabytes(_: &String, song: &Arc<Song>) -> u32 {
+    u32::try_from(song.audio.len().div_ceil(1 << 20)).unwrap_or(u32::MAX)
 }

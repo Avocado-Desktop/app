@@ -52,15 +52,15 @@ async fn failures_and_endless_loops_end_and_the_next_call_works() {
     let runtime = Runtime::start(reduce(PLAYER).unwrap().script).await.unwrap();
     for n in ["broken", "stuck"] {
         let result = sign(&runtime, n, None).await;
-        assert!(matches!(result, Err(DecipherError::Script(_))), "{result:?}");
+        assert!(matches!(result, Err(DecipherError::Engine(_))), "{result:?}");
     }
     let signed = sign(&runtime, "abc", None).await.unwrap();
     assert_eq!(signed.n.as_deref(), Some("cba!"));
 
     let result = Runtime::start("(function(){ for(;;); })()".into()).await;
-    assert!(matches!(result, Err(DecipherError::Script(_))));
+    assert!(matches!(result, Err(DecipherError::Engine(_))));
     let result = Runtime::start("(function a(){ a(); })()".into()).await;
-    assert!(matches!(result, Err(DecipherError::Script(_))));
+    assert!(matches!(result, Err(DecipherError::Engine(_))));
 }
 
 #[tokio::test]

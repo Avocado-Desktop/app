@@ -62,8 +62,16 @@ The `AVOCADO_SOURCE` environment variable decides, at startup. There is no switc
 AVOCADO_SOURCE=catalog cargo run -p avocado
 ```
 
-Real songs stop after about a minute: that is all YouTube sends to a client that is signed out and has no
-proof-of-origin token.
+YouTube sends whole songs only to clients that show a proof-of-origin token, signed in or not. Google's BotGuard makes
+them, a script that inspects the page it runs in. The background process runs it in V8 (`deno_core`), in a page by
+[jsdom](https://github.com/jsdom/jsdom) (MIT) that has no access to the network or to files. The steps come from
+[BgUtils](https://github.com/LuanRT/BgUtils) (MIT). If it fails, songs stop after about a minute, and the app says so.
+
+The page is `crates/innertube/page/page.min.js.gz`, built from the files next to it. Only changing those needs Node:
+
+```sh
+cd crates/innertube/page && npm ci && npm run build
+```
 
 ## How it fits together
 
@@ -100,7 +108,6 @@ The window's tests run the real background process, muted, and need a sound devi
 
 The MVP is what the earlier web version could do: browse, search, play, queue, lyrics, likes and playlists. Next:
 
-- Full-length playback of real songs
 - Signing in
 - A custom backend on another machine
 - Downloads

@@ -14,6 +14,8 @@ pub use runtime::Runtime;
 
 use url::Url;
 
+use super::js::JsError;
+
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum DecipherError {
     #[error("the player script could not be parsed: {0}")]
@@ -22,14 +24,14 @@ pub enum DecipherError {
     Shape(&'static str),
     #[error("the player script failed: {0}")]
     Script(String),
-    #[error("the player script took too long")]
-    Timeout,
+    #[error("the player script failed: {0}")]
+    Engine(#[from] JsError),
     #[error("the stream address is not valid")]
     Address,
 }
 
 /// What the player script makes of the `n` parameter and the signature of an address.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct Signed {
     pub n: Option<String>,
     pub sig: Option<String>,

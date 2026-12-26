@@ -25,7 +25,7 @@ use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
-    backend::{Backend, File, failure},
+    backend::{Backend, failure},
     player::Handle,
     protocol::{Command, Event, Health, Source},
 };
@@ -91,33 +91,25 @@ struct Wanted {
 }
 async fn videoplayback(State(server): Shared, Query(wanted): Query<Wanted>, headers: HeaderMap) -> Response {
     let Some(file) = server.backend.file(&wanted.id).await else { return StatusCode::NOT_FOUND.into_response() };
-    let (len, kind) = match &file {
-        File::Synthesized(song) => (song.len() as usize, "audio/wav"),
-        File::Fetched(bytes, kind) => (bytes.len(), kind.as_str()),
-    };
+    let (len, kind) = (file.len() as usize, file.mime_type().to_owned());
     let range = headers.get(RANGE).and_then(|range| range.to_str().ok());
     let Some((start, end)) = part_of(range, len) else {
         return (StatusCode::RANGE_NOT_SATISFIABLE, [(CONTENT_RANGE, format!("bytes */{len}"))]).into_response();
     };
-    let common = [(CONTENT_TYPE, kind.to_owned()), (ACCEPT_RANGES, "bytes".to_owned())];
-    let bytes = match file {
-        File::Synthesized(song) => {
-            // Composes what is asked for, on the spot
-            let compose = move || {
-                let mut bytes = Vec::with_capacity(end - start);
-                while bytes.len() < end - start {
-                    let part = song.read((start + bytes.len()) as u64, end - start - bytes.len());
-                    if part.is_empty() {
-                        break;
-                    }
-                    bytes.extend(part);
-                }
-                bytes
-            };
-            tokio::task::spawn_blocking(compose).await.unwrap_or_default().into()
+    let common = [(CONTENT_TYPE, kind), (ACCEPT_RANGES, "bytes".to_owned())];
+    // Composes or waits for what is asked for
+    let read = move || {
+        let mut bytes = Vec::with_capacity(end - start);
+        while bytes.len() < end - start {
+            let part = file.read((start + bytes.len()) as u64, end - start - bytes.len())?;
+            if part.is_empty() {
+                break;
+            }
+            bytes.extend(part);
         }
-        File::Fetched(bytes, _) => bytes.slice(start..end),
+        std::io::Result::Ok(bytes)
     };
+    let Ok(Ok(bytes)) = tokio::task::spawn_blocking(read).await else { return StatusCode::BAD_GATEWAY.into_response() };
     if range.is_none() {
         return (common, bytes).into_response();
     }

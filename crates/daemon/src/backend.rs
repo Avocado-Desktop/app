@@ -1,6 +1,6 @@
 //! Answers requests in the InnerTube format from whichever source it was started with. Everything above it is unaware of the difference.
 use std::{
-    io::{self, Cursor, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -8,7 +8,7 @@ use std::{
 use avocado_catalog::{Catalog, Song};
 use avocado_innertube::{
     LikeStatus, PageResponse, PlayerResponse,
-    youtube::{LYRICS, Reply, SongError, YouTube},
+    youtube::{LYRICS, Reply, SongError, Stream, YouTube},
 };
 use bytes::Bytes;
 use serde::Deserialize;
@@ -50,7 +50,28 @@ pub enum Edit {
 }
 pub enum File {
     Synthesized(Arc<Song>),
-    Fetched(Bytes, String),
+    Fetched(Stream, String),
+}
+impl File {
+    pub fn len(&self) -> u64 {
+        match self {
+            Self::Synthesized(song) => song.len(),
+            Self::Fetched(stream, _) => stream.len(),
+        }
+    }
+    pub fn mime_type(&self) -> &str {
+        match self {
+            Self::Synthesized(_) => "audio/wav",
+            Self::Fetched(_, kind) => kind,
+        }
+    }
+    /// Up to `count` bytes, and none only at the end. Blocks while they are composed or downloaded.
+    pub fn read(&self, at: u64, count: usize) -> io::Result<Bytes> {
+        match self {
+            Self::Synthesized(song) => Ok(song.read(at, count).into()),
+            Self::Fetched(stream, _) => stream.read(at, count),
+        }
+    }
 }
 
 pub struct Backend {
@@ -133,7 +154,7 @@ impl Backend {
         if !is_video_id(video_id) {
             return failure(400, "Not a video id.", "INVALID_ARGUMENT");
         }
-        match self.youtube.opening(video_id).await {
+        match self.youtube.song(video_id).await {
             Ok(song) => Reply { status: 200, json: song.player_response.clone() },
             Err(SongError::Refused(reason)) => {
                 Reply { status: 200, json: json!({ "playabilityStatus": { "status": "UNPLAYABLE", "reason": reason } }) }
@@ -150,8 +171,8 @@ impl Backend {
         if self.source == Source::Catalog {
             return self.catalog.song(video_id).map(File::Synthesized);
         }
-        let song = self.youtube.opening(video_id).await.ok().filter(|_| is_video_id(video_id))?;
-        Some(File::Fetched(song.bytes.clone(), song.mime_type.clone()))
+        let song = self.youtube.song(video_id).await.ok().filter(|_| is_video_id(video_id))?;
+        Some(File::Fetched(song.audio.clone(), song.mime_type.clone()))
     }
     /// Errors are fit to be shown.
     pub async fn audio(&self, video_id: &str) -> Result<Audio, String> {
@@ -164,10 +185,7 @@ impl Backend {
         let format = format.filter(|_| response.playability_status.status == "OK").find(|f| f.url.is_some());
         let unavailable = || response.playability_status.reason.clone().unwrap_or_else(|| "This song is not available.".into());
         let format = format.ok_or_else(unavailable)?;
-        let media: Box<dyn MediaSource> = match self.file(video_id).await.ok_or_else(unavailable)? {
-            File::Synthesized(song) => Box::new(SongReader { song, at: 0 }),
-            File::Fetched(bytes, _) => Box::new(Cursor::new(bytes)),
-        };
+        let media = Box::new(FileReader { file: self.file(video_id).await.ok_or_else(unavailable)?, at: 0 });
         let seconds = |field: Option<String>| field?.parse::<f64>().ok().map(|ms| ms / 1000.);
         Ok(Audio {
             media,
@@ -194,34 +212,34 @@ fn is_video_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-struct SongReader {
-    song: Arc<Song>,
+struct FileReader {
+    file: File,
     at: u64,
 }
-impl Read for SongReader {
+impl Read for FileReader {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        let bytes = self.song.read(self.at, into.len());
+        let bytes = self.file.read(self.at, into.len())?;
         into[..bytes.len()].copy_from_slice(&bytes);
         self.at += bytes.len() as u64;
         Ok(bytes.len())
     }
 }
-impl Seek for SongReader {
+impl Seek for FileReader {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         let at = match to {
             SeekFrom::Start(at) => Some(at),
-            SeekFrom::End(by) => self.song.len().checked_add_signed(by),
+            SeekFrom::End(by) => self.file.len().checked_add_signed(by),
             SeekFrom::Current(by) => self.at.checked_add_signed(by),
         };
         self.at = at.ok_or(io::ErrorKind::InvalidInput)?;
         Ok(self.at)
     }
 }
-impl MediaSource for SongReader {
+impl MediaSource for FileReader {
     fn is_seekable(&self) -> bool {
         true
     }
     fn byte_len(&self) -> Option<u64> {
-        Some(self.song.len())
+        Some(self.file.len())
     }
 }

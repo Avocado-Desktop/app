@@ -10,6 +10,7 @@ mod parts;
 mod player_bar;
 mod player_page;
 mod queue;
+mod settings;
 mod shell;
 mod slider;
 mod text;

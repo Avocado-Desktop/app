@@ -32,3 +32,4 @@ avocado-catalog.workspace = true
 avocado-daemon = { workspace = true, default-features = true }
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+wiremock.workspace = true

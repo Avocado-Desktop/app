@@ -6,11 +6,11 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use avocado_innertube::youtube::YouTube;
 use tokio::{net::TcpListener, sync::broadcast::error::RecvError, time::sleep};
 
 use crate::{
     backend::Backend,
+    components::{Components, MANIFEST},
     desktop::Desktop,
     http::{self, Server},
     instance::{self, Address, Paths},
@@ -32,6 +32,8 @@ pub struct Options {
     pub headless: bool,
     /// Instead of what `AVOCADO_SOURCE` says.
     pub source: Option<Source>,
+    /// Where the list of components is, instead of what `AVOCADO_COMPONENTS` says.
+    pub components: Option<String>,
 }
 
 /// Runs until it is told to quit.
@@ -42,7 +44,12 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
     };
     let source = options.source.map_or_else(instance::source, Ok)?;
     let settings = Settings::load(paths.config.join("settings.json"));
-    let backend = Arc::new(Backend::new(paths, source, YouTube::new(Some(paths.cache.clone()))));
+    let backend = {
+        let manifest = options.components.clone().or_else(instance::components).unwrap_or_else(|| MANIFEST.into());
+        let components = Components::open(paths.components(), (source != Source::Catalog).then_some(manifest));
+        components.start();
+        Arc::new(Backend::new(paths, source, components))
+    };
     let player = Player::start(backend.clone(), settings).context("starting the audio thread")?;
     let desktop =
         if options.headless { None } else { Some(Desktop::start(player.clone(), backend.clone(), paths.cache.join("covers")).await) };

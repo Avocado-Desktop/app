@@ -8,14 +8,22 @@ use std::{
 use avocado_catalog::{Catalog, Song};
 use avocado_innertube::{
     LikeStatus, PageResponse, PlayerResponse,
-    youtube::{LYRICS, Reply, SongError, Stream, YouTube},
+    youtube::{LYRICS, Reply, YouTube},
 };
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
-use crate::{audio::MediaSource, fixtures::Fixtures, instance::Paths, protocol::Source};
+use crate::{
+    audio::MediaSource,
+    components::Components,
+    fixtures::Fixtures,
+    instance::Paths,
+    protocol::Source,
+    songs::{SongError, Songs},
+    stream::Stream,
+};
 
 /// Links of the catalog lead nowhere outside this app, so they get a scheme of their own.
 const SHARE_ORIGIN: &str = "avocado:/";
@@ -30,8 +38,6 @@ pub fn failure(status: u16, message: &str, name: &str) -> Reply {
 pub struct Audio {
     pub media: Box<dyn MediaSource>,
     pub seconds: Option<f64>,
-    /// Seconds there is audio for, when that is not the whole song.
-    pub served: Option<f64>,
     pub loudness_db: f64,
 }
 /// Something passed through here that the desktop may show too.
@@ -79,22 +85,27 @@ pub struct Backend {
     fixtures: Mutex<Fixtures>,
     fixtures_folder: PathBuf,
     youtube: YouTube,
+    songs: Songs,
     source: Source,
     edits: broadcast::Sender<Edit>,
 }
 impl Backend {
-    pub fn new(paths: &Paths, source: Source, youtube: YouTube) -> Self {
+    pub fn new(paths: &Paths, source: Source, components: Components) -> Self {
         Self {
             catalog: Arc::new(Catalog::open(Some(paths.data.join("library.json")))),
             fixtures: Mutex::default(),
             fixtures_folder: paths.fixtures(),
-            youtube,
+            youtube: YouTube::new(),
+            songs: Songs::new(components),
             source,
             edits: broadcast::channel(64).0,
         }
     }
     pub fn source(&self) -> Source {
         self.source
+    }
+    pub fn components(&self) -> &Components {
+        self.songs.components()
     }
     pub fn edits(&self) -> broadcast::Receiver<Edit> {
         self.edits.subscribe()
@@ -154,15 +165,12 @@ impl Backend {
         if !is_video_id(video_id) {
             return failure(400, "Not a video id.", "INVALID_ARGUMENT");
         }
-        match self.youtube.song(video_id).await {
+        match self.songs.get(video_id).await {
             Ok(song) => Reply { status: 200, json: song.player_response.clone() },
             Err(SongError::Refused(reason)) => {
                 Reply { status: 200, json: json!({ "playabilityStatus": { "status": "UNPLAYABLE", "reason": reason } }) }
             }
-            Err(error) => {
-                tracing::warn!("Audio of {video_id}: {error}");
-                failure(502, "YouTube could not be reached for this song.", "UNAVAILABLE")
-            }
+            Err(SongError::NotFound(reason)) => failure(502, &reason, "UNAVAILABLE"),
         }
     }
 
@@ -171,8 +179,18 @@ impl Backend {
         if self.source == Source::Catalog {
             return self.catalog.song(video_id).map(File::Synthesized);
         }
-        let song = self.youtube.song(video_id).await.ok().filter(|_| is_video_id(video_id))?;
+        if !is_video_id(video_id) {
+            return None;
+        }
+        let song = self.songs.get(video_id).await.ok()?;
         Some(File::Fetched(song.audio.clone(), song.mime_type.clone()))
+    }
+    /// Has a song at hand that is about to be needed.
+    pub async fn prepare(&self, video_id: &str) {
+        if self.source != Source::Catalog && is_video_id(video_id) {
+            // If it fails, it is asked for again when its turn comes
+            let _ = self.songs.get(video_id).await;
+        }
     }
     /// Errors are fit to be shown.
     pub async fn audio(&self, video_id: &str) -> Result<Audio, String> {
@@ -187,12 +205,7 @@ impl Backend {
         let format = format.ok_or_else(unavailable)?;
         let media = Box::new(FileReader { file: self.file(video_id).await.ok_or_else(unavailable)?, at: 0 });
         let seconds = |field: Option<String>| field?.parse::<f64>().ok().map(|ms| ms / 1000.);
-        Ok(Audio {
-            media,
-            seconds: seconds(format.approx_duration_ms),
-            served: seconds(format.served_duration_ms),
-            loudness_db: format.loudness_db.unwrap_or_default(),
-        })
+        Ok(Audio { media, seconds: seconds(format.approx_duration_ms), loudness_db: format.loudness_db.unwrap_or_default() })
     }
 }
 

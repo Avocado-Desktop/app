@@ -10,6 +10,8 @@ mod backend;
 #[cfg(feature = "server")]
 pub mod capture;
 #[cfg(feature = "server")]
+mod components;
+#[cfg(feature = "server")]
 mod desktop;
 #[cfg(feature = "server")]
 mod fixtures;
@@ -23,6 +25,10 @@ mod queue;
 mod serve;
 #[cfg(feature = "server")]
 mod settings;
+#[cfg(feature = "server")]
+mod songs;
+#[cfg(feature = "server")]
+mod stream;
 
 #[cfg(feature = "server")]
 pub use serve::{Options, serve};

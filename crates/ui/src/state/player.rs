@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::stores;
 use crate::net::Api;
 
 /// A row of the queue.
@@ -175,6 +176,7 @@ impl Player {
                 self.tabs = tabs.iter().filter_map(|node| read(node.get("tabRenderer")?)).map(Rc::new).collect();
                 cx.notify();
             }
+            Event::Components(state) => stores(cx).components.clone().update(cx, |components, cx| components.receive(&state, cx)),
             Event::Loaded => cx.emit(PlayerEvent::Loaded),
             Event::Toast(text) => cx.emit(PlayerEvent::Toast(text.into())),
             Event::Show { .. } => cx.emit(PlayerEvent::Show),

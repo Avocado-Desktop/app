@@ -73,7 +73,7 @@ impl Recorder {
 
 /// Returns the file it wrote.
 pub async fn capture(paths: &Paths, query: &str) -> Result<PathBuf> {
-    let mut recorder = Recorder { youtube: YouTube::new(Some(paths.cache.clone())), fixtures: Vec::new() };
+    let mut recorder = Recorder { youtube: YouTube::new(), fixtures: Vec::new() };
     recorder.record("guide", &[]).await;
     let home = recorder.browse("FEmusic_home").await;
     if let Some(continuation) = field(&home, "nextContinuationData", "continuation") {

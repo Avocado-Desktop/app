@@ -62,16 +62,25 @@ The `AVOCADO_SOURCE` environment variable decides, at startup. There is no switc
 AVOCADO_SOURCE=catalog cargo run -p avocado
 ```
 
-YouTube sends whole songs only to clients that show a proof-of-origin token, signed in or not. Google's BotGuard makes
-them, a script that inspects the page it runs in. The background process runs it in V8 (`deno_core`), in a page by
-[jsdom](https://github.com/jsdom/jsdom) (MIT) that has no access to the network or to files. The steps come from
-[BgUtils](https://github.com/LuanRT/BgUtils) (MIT). If it fails, songs stop after about a minute, and the app says so.
+### Components
 
-The page is `crates/innertube/page/page.min.js.gz`, built from the files next to it. Only changing those needs Node:
+Where a song can be downloaded changes whenever YouTube does, so finding that out isn't part of the app. Small programs
+do it, one after the other until one succeeds. They live in
+[Avocado-Desktop/components](https://github.com/Avocado-Desktop/components), which explains how they work:
 
-```sh
-cd crates/innertube/page && npm ci && npm run build
-```
+1. The YouTube resolver, with YouTube.js and BgUtils, in Deno
+2. yt-dlp, in a Python that uv sets up
+
+With the `live` and `fixtures` sources, Avocado downloads them, Deno, uv and Python on its first start (about 330 MB on
+the disk, in `components/` of its data folder). A Deno, uv or Python of your own is neither used nor changed. After that
+it looks for updates at every start and once a day, and tries each one on a song before it switches over. Settings, at
+the bottom of the sidebar, shows the components, can go back to the version before, and turns automatic updates off.
+
+Every download is checked against the checksum in the list of components, and that list comes over HTTPS from the latest
+release over there. So whoever can publish there can run code on your computer. Deno only lets its resolver reach
+YouTube and its own folders; yt-dlp has no such limits.
+
+To try out another list, set `AVOCADO_COMPONENTS` to its address.
 
 ## How it fits together
 
@@ -79,15 +88,15 @@ cd crates/innertube/page && npm ci && npm run build
 |---|---|
 | `crates/avocado` | The program: its command line, and which process to be |
 | `crates/ui` | The window. Asks for pages over HTTP, sends commands and hears about playback over a WebSocket |
-| `crates/daemon` | The background process: sources, queue, playback, tray, media controls |
-| `crates/innertube` | The format's types, and a YouTube client ported from [YouTube.js](https://ytjs.dev) (MIT) |
+| `crates/daemon` | The background process: sources, components, queue, playback, tray, media controls |
+| `crates/innertube` | The format's types, and a client for YouTube Music's pages, ported from [YouTube.js](https://ytjs.dev) (MIT) |
 | `crates/catalog` | The mock backend |
 
 To see the point of it, reorder the shelves in `crates/catalog/src/pages` and run with `AVOCADO_SOURCE=catalog`. A
 renderer the app doesn't know shows up as a dashed box with its name; to support it, add its type in
 `crates/innertube/src/renderer.rs` and draw it in `crates/ui/src/view/nodes.rs`.
 
-On Linux, files are in `~/.local/share/avocado` (`library.json`, `fixtures/`), `~/.config/avocado` and
+On Linux, files are in `~/.local/share/avocado` (`library.json`, `fixtures/`, `components/`), `~/.config/avocado` and
 `~/.cache/avocado`. Recordings are YouTube's content, and an optional `fixtures/account.json` is personal: keep both out
 of the repository. `AVOCADO_HOME` puts everything in one folder instead.
 
@@ -108,7 +117,7 @@ The window's tests run the real background process, muted, and need a sound devi
 
 The MVP is what the earlier web version could do: browse, search, play, queue, lyrics, likes and playlists. Next:
 
-- Signing in
+- Signing in. Resolvers can already be given more than the song's id, but only those that say they accept it
 - A custom backend on another machine
 - Downloads
 - macOS and Windows. The code is meant to be portable, but nothing is tested there, and the tray icon and media

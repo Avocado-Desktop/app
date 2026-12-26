@@ -38,6 +38,7 @@ actions!(
         ClosePlayerPage,
         Search,
         ShowShortcuts,
+        ShowSettings,
         GoHome,
         GoExplore,
         GoLibrary,
@@ -67,6 +68,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("F or F11", "Enter or leave full screen"),
     ("/", "Search"),
     ("?", "Show shortcuts"),
+    ("Ctrl+,", "Settings"),
     ("G then H", "Go to home"),
     ("G then E", "Go to explore"),
     ("G then L", "Go to library"),
@@ -81,7 +83,7 @@ pub fn bind_keys(cx: &mut App) {
     // Letters are for typing while a text field, or a menu, has the focus
     let idle = Some("Avocado && !Input && !PopupMenu");
     let anywhere = Some(CONTEXT);
-    let (search, close) = if cfg!(target_os = "macos") { ("cmd-f", "cmd-w") } else { ("ctrl-f", "ctrl-w") };
+    let (search, close, settings) = if cfg!(target_os = "macos") { ("cmd-f", "cmd-w", "cmd-,") } else { ("ctrl-f", "ctrl-w", "ctrl-,") };
     cx.bind_keys([
         KeyBinding::new("space", PlayPauseWithSpace, idle),
         KeyBinding::new(";", PlayPause, idle),
@@ -115,6 +117,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", GoForward, anywhere),
         KeyBinding::new(search, Search, anywhere),
         KeyBinding::new(close, CloseWindow, anywhere),
+        KeyBinding::new(settings, ShowSettings, anywhere),
     ]);
 }
 
@@ -153,6 +156,7 @@ pub fn handle<E: InteractiveElement>(element: E, resting: &FocusHandle) -> E {
         .on_action(|_: &TogglePlayerPage, _, cx| toggle_player_page(cx))
         .on_action(|_: &ClosePlayerPage, _, cx| stores(cx).router.clone().update(cx, |router, cx| router.close_watch(cx)))
         .on_action(|_: &ShowShortcuts, window, cx| dialogs::open(Dialog::Shortcuts, window, cx))
+        .on_action(|_: &ShowSettings, window, cx| dialogs::open(Dialog::Settings, window, cx))
         .on_action(|_: &GoHome, _, cx| go(Place::home(), cx))
         .on_action(|_: &GoExplore, _, cx| go(Place::browse(crate::state::EXPLORE), cx))
         .on_action(|_: &GoLibrary, _, cx| go(Place::browse(crate::state::LIBRARY), cx))

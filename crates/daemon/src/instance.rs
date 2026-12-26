@@ -52,6 +52,9 @@ impl Paths {
     pub fn fixtures(&self) -> PathBuf {
         self.data.join("fixtures")
     }
+    pub fn components(&self) -> PathBuf {
+        self.data.join("components")
+    }
     pub fn log(&self) -> PathBuf {
         self.cache.join("serve.log")
     }
@@ -80,6 +83,11 @@ pub fn source() -> Result<Source> {
         Ok(name) if !name.trim().is_empty() => name.parse().map_err(|error| anyhow::anyhow!("{SOURCE_VAR}: {error}")),
         _ => Ok(Source::default()),
     }
+}
+
+/// Another list of components than the published one, for trying it out.
+pub fn components() -> Option<String> {
+    env::var("AVOCADO_COMPONENTS").ok().filter(|url| !url.trim().is_empty())
 }
 
 /// How to reach the process. Any web page can send requests to a local port, hence the token.

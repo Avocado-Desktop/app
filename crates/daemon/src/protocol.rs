@@ -99,6 +99,7 @@ pub enum Command {
     },
     /// The end of the queue is in view.
     LoadMore,
+    Components(ComponentsCommand),
     /// Lyrics, Related and so on are wanted for the current song.
     RefreshTabs,
     /// Brings the window forward, or opens it. The token allows that on Wayland.
@@ -116,6 +117,7 @@ pub enum Event {
     Queue(Arc<QueueState>),
     Status(Status),
     Tabs(Arc<Tabs>),
+    Components(Arc<ComponentsState>),
     /// A new queue was loaded on request.
     Loaded,
     Toast(String),
@@ -180,6 +182,54 @@ impl Status {
 pub struct Tabs {
     pub video_id: Option<String>,
     pub tabs: Vec<Value>,
+}
+
+/// About the programs that find songs, which are installed apart from this one. They are told apart by their ids.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ComponentsCommand {
+    /// Looks for updates and installs them.
+    Check,
+    /// The newest version, even if it is there already.
+    Install(String),
+    GoBack(String),
+    SetAutomatic(bool),
+}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ComponentsState {
+    /// The source needs them.
+    pub used: bool,
+    pub automatic: bool,
+    /// Being installed, or looked for.
+    pub checking: bool,
+    /// When that last worked, in seconds since 1970.
+    pub checked: Option<u64>,
+    /// Why it didn't.
+    pub problem: Option<String>,
+    /// Songs have to wait for the first installation.
+    pub getting_ready: bool,
+    pub components: Vec<Component>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Component {
+    pub id: String,
+    pub name: String,
+    pub purpose: String,
+    pub version: Option<String>,
+    /// Can be gone back to.
+    pub previous: Option<String>,
+    /// In bytes, on the disk.
+    pub size: Option<u64>,
+    pub state: ComponentState,
+}
+/// While it is updated, and if that fails, the old version goes on working.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ComponentState {
+    Missing,
+    /// In percent.
+    Downloading(u8),
+    Preparing,
+    Ready,
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

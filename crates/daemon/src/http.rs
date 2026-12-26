@@ -167,7 +167,8 @@ async fn talk(server: &Server, mut socket: WebSocket) {
 }
 async fn snapshot(server: &Server, socket: &mut WebSocket) -> Result<(), axum::Error> {
     let now = server.player.now().borrow().clone();
-    for event in [Event::Queue(now.queue), Event::Tabs(now.tabs), Event::Status(now.status)] {
+    let components = server.backend.components().state().borrow().clone();
+    for event in [Event::Queue(now.queue), Event::Tabs(now.tabs), Event::Status(now.status), Event::Components(components)] {
         send(socket, &event).await?;
     }
     Ok(())

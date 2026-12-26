@@ -4,13 +4,20 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
-use reqwest::Client;
-use url::Url;
+use reqwest::{Client, Url, header::HeaderMap};
 
-pub const CHUNK: u64 = 256 * 1024;
+const CHUNK: u64 = 256 * 1024;
 const TRIES: u32 = 4;
 /// Before the second try; the later ones wait longer.
 const PAUSE: Duration = Duration::from_millis(500);
+
+/// Where a song comes from.
+pub struct Source {
+    pub http: Client,
+    pub url: Url,
+    pub headers: HeaderMap,
+    pub len: u64,
+}
 
 /// Clones share what was downloaded. The download ends with the last of them.
 #[derive(Clone)]
@@ -35,25 +42,20 @@ impl Inner {
 }
 
 impl Stream {
-    pub fn complete(bytes: Bytes) -> Self {
-        let len = bytes.len() as u64;
-        let chunks = (0..len).step_by(CHUNK as usize).map(|at| Some(bytes.slice(at as usize..(at + CHUNK).min(len) as usize))).collect();
-        Self::new(len, chunks)
-    }
     fn new(len: u64, chunks: Vec<Option<Bytes>>) -> Self {
         Self(Arc::new(Inner { len, state: Mutex::new(State { chunks, wanted: 0, failed: false }), arrived: Condvar::new() }))
     }
 
-    /// Starts to download a file of this length. `None` if YouTube won't send all of it, which shows at its end.
-    pub async fn open(http: &Client, url: &Url, len: u64) -> Result<Option<Self>, reqwest::Error> {
-        let mut chunks = vec![None; usize::try_from(len.div_ceil(CHUNK)).unwrap_or_default()];
+    /// Starts to download it. `None` if YouTube won't send all of it, which shows at its end.
+    pub async fn open(source: Source) -> Result<Option<Self>, reqwest::Error> {
+        let mut chunks = vec![None; usize::try_from(source.len.div_ceil(CHUNK)).unwrap_or_default()];
         let Some(last) = chunks.len().checked_sub(1) else { return Ok(None) };
-        let (start, end) = tokio::join!(read_chunk(http, url, 0, len), read_chunk(http, url, last, len));
+        let (start, end) = tokio::join!(source.read_chunk(0), source.read_chunk(last));
         let (Some(start), Some(end)) = (start?, end?) else { return Ok(None) };
         chunks[last] = Some(end);
         chunks[0] = Some(start);
-        let stream = Self::new(len, chunks);
-        tokio::spawn(download(http.clone(), url.clone(), Arc::downgrade(&stream.0)));
+        let stream = Self::new(source.len, chunks);
+        tokio::spawn(download(source, Arc::downgrade(&stream.0)));
         Ok(Some(stream))
     }
 
@@ -87,19 +89,19 @@ impl Stream {
     }
 }
 
-async fn download(http: Client, url: Url, stream: Weak<Inner>) {
+async fn download(source: Source, stream: Weak<Inner>) {
     loop {
-        let (index, len) = {
+        let index = {
             let Some(stream) = stream.upgrade() else { return };
             let state = stream.state();
             let missing = |from: usize| state.chunks[from..].iter().position(Option::is_none).map(|at| from + at);
             let Some(index) = missing(state.wanted).or_else(|| missing(0)) else { return };
-            (index, stream.len)
+            index
         };
         let mut chunk = None;
         for tried in 0..TRIES {
             tokio::time::sleep(PAUSE * tried * tried).await;
-            match read_chunk(&http, &url, index, len).await {
+            match source.read_chunk(index).await {
                 Ok(Some(bytes)) => {
                     chunk = Some(bytes);
                     break;
@@ -119,19 +121,21 @@ async fn download(http: Client, url: Url, stream: Weak<Inner>) {
     }
 }
 
-/// `None` if it was refused.
-pub async fn read_chunk(http: &Client, url: &Url, index: usize, len: u64) -> Result<Option<Bytes>, reqwest::Error> {
-    let start = index as u64 * CHUNK;
-    let end = len.min(start + CHUNK);
-    let mut url = url.clone();
-    url.query_pairs_mut().append_pair("range", &format!("{start}-{}", end - 1));
-    // The address is a secret of sorts, and long
-    let response = http.get(url).send().await.map_err(reqwest::Error::without_url)?;
-    if !response.status().is_success() {
-        return Ok(None);
+impl Source {
+    /// `None` if it was refused.
+    async fn read_chunk(&self, index: usize) -> Result<Option<Bytes>, reqwest::Error> {
+        let start = index as u64 * CHUNK;
+        let end = self.len.min(start + CHUNK);
+        let mut url = self.url.clone();
+        url.query_pairs_mut().append_pair("range", &format!("{start}-{}", end - 1));
+        // The address gives access to the song, so it isn't for the log
+        let response = self.http.get(url).headers(self.headers.clone()).send().await.map_err(reqwest::Error::without_url)?;
+        if !response.status().is_success() {
+            return Ok(None);
+        }
+        let bytes = response.bytes().await.map_err(reqwest::Error::without_url)?;
+        Ok(Some(bytes).filter(|bytes| bytes.len() as u64 == end - start))
     }
-    let bytes = response.bytes().await.map_err(reqwest::Error::without_url)?;
-    Ok(Some(bytes).filter(|bytes| bytes.len() as u64 == end - start))
 }
 
 #[cfg(test)]
@@ -152,7 +156,8 @@ mod tests {
         }
         // Everything else is a 404
         let url = Url::parse(&server.uri()).unwrap();
-        let stream = Stream::open(&Client::new(), &url, len).await.unwrap().unwrap();
+        let source = Source { http: Client::new(), url, headers: HeaderMap::new(), len };
+        let stream = Stream::open(source).await.unwrap().unwrap();
         assert!(!stream.has_failed());
         let reader = stream.clone();
         let missing = tokio::task::spawn_blocking(move || reader.read(CHUNK, 1)).await.unwrap();

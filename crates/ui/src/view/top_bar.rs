@@ -252,8 +252,8 @@ impl TopBar {
             .into_any_element()
     }
 
-    fn settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        round("settings", "MORE_VERT", "Settings", Round::default(), cx)
+    fn more(&self, cx: &mut Context<Self>) -> AnyElement {
+        round("more", "MORE_VERT", "More", Round::default(), cx)
             .dropdown_menu_with_anchor(Anchor::TopRight, |menu, _, _| {
                 let shortcuts = menu_item("Keyboard shortcuts", Some("KEYBOARD"));
                 menu.item(shortcuts.on_click(|_, window, cx| dialogs::open(Dialog::Shortcuts, window, cx)))
@@ -344,7 +344,7 @@ impl Render for TopBar {
                                 div().absolute().left(u(start - INSET - HISTORY + 4.)).flex().gap_1().child(step_back).child(step_forward),
                             )
                             .child(div().absolute().left(u(start - INSET)).w(u(field_width)).child(self.field(field_width, window, cx)))
-                            .child(self.settings(cx)),
+                            .child(self.more(cx)),
                     ),
             )
             .children(progress)

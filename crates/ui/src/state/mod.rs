@@ -1,4 +1,5 @@
 //! What the whole window shares. Each part is an entity that announces its own changes.
+mod components;
 mod library;
 mod notices;
 mod player;
@@ -7,6 +8,7 @@ mod router;
 
 use gpui_kit::{App, AppContext, Entity, Global, SharedString};
 
+pub use components::Components;
 pub use library::{Library, LibraryEvent, like_button_of, press};
 pub use notices::Notices;
 pub use player::{Item, Player, PlayerEvent};
@@ -21,6 +23,7 @@ pub struct Stores {
     pub router: Entity<Router>,
     pub player: Entity<Player>,
     pub library: Entity<Library>,
+    pub components: Entity<Components>,
     pub notices: Entity<Notices>,
     pub prefs: Entity<Prefs>,
 }
@@ -32,6 +35,7 @@ impl Stores {
             router: cx.new(|_| Router::default()),
             player: cx.new(|cx| Player::new(api.clone(), cx)),
             library: cx.new(|_| Library::default()),
+            components: cx.new(|_| Components::default()),
             notices: cx.new(|_| Notices::default()),
             prefs: cx.new(|_| prefs),
             api,

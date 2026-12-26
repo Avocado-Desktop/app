@@ -8,7 +8,7 @@ use avocado_daemon::{
     Options,
     client::Client,
     instance::{Address, Paths},
-    protocol::Source,
+    protocol::{Component, ComponentState, Source},
     serve,
 };
 use avocado_innertube::{LikeStatus, PageResponse, Renderer};
@@ -19,6 +19,7 @@ use gpui_kit::{
 use serde::Deserialize;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 use crate::{
     install,
@@ -38,15 +39,20 @@ struct Session<'a> {
 }
 impl<'a> Session<'a> {
     async fn start(cx: &'a mut TestAppContext) -> Self {
+        let options = Options { source: Some(Source::Catalog), ..Options::default() };
+        let mut session = Self::start_with(options, Runtime::new().unwrap(), cx).await;
+        session.until("the home page", |window, _| shows(window, "Play Kettle"));
+        session
+    }
+    async fn start_with(options: Options, runtime: Runtime, cx: &'a mut TestAppContext) -> Self {
         cx.background_executor.allow_parking();
         let home = tempfile::tempdir().unwrap();
         let paths = Paths::inside(home.path());
         fs::create_dir_all(&paths.config).unwrap();
         fs::write(paths.config.join("settings.json"), r#"{ "muted": true }"#).unwrap();
-        let runtime = Runtime::new().unwrap();
         runtime.spawn({
             let paths = paths.clone();
-            async move { serve(&paths, Options { headless: true, source: Some(Source::Catalog), ..Options::default() }).await }
+            async move { serve(&paths, Options { headless: true, ..options }).await }
         });
         let started = Instant::now();
         let address = loop {
@@ -66,9 +72,7 @@ impl<'a> Session<'a> {
             gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(window, cx)))
         });
         let (window, _) = opening.await.unwrap();
-        let mut session = Self { cx, window, _runtime: runtime, _home: home };
-        session.until("the home page", |window, _| shows(window, "Play Kettle"));
-        session
+        Self { cx, window, _runtime: runtime, _home: home }
     }
 
     fn on_window<T>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> T) -> T {
@@ -250,4 +254,47 @@ async fn creates_a_playlist(cx: &mut TestAppContext) {
     session.until("its page", |window, cx| {
         stores(cx).router.read(cx).place().playlist_id().is_some() && shows(window, "Night bus") && shows(window, "Edit")
     });
+}
+
+#[gpui_kit::test]
+async fn manages_components(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().unwrap();
+    let site = runtime.block_on(async {
+        let site = MockServer::start().await;
+        let missing = serde_json::json!({ "url": format!("{}/missing.zip", site.uri()), "sha256": "00", "size": 1, "program": "tool" });
+        let platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+        let manifest = serde_json::json!({ "trial": { "videoId": "trial" }, "resolvers": [], "tools": [
+            { "id": "tool", "name": "Hammer", "purpose": "Hits things", "version": "1", "downloads": { platform: missing } },
+        ] });
+        Mock::given(path("/manifest")).respond_with(ResponseTemplate::new(200).set_body_json(manifest)).mount(&site).await;
+        site
+    });
+    let checks = |session: &Session| {
+        let requests = session._runtime.block_on(site.received_requests()).unwrap();
+        requests.iter().filter(|request| request.url.path() == "/manifest").count()
+    };
+    let options = Options { source: Some(Source::Fixtures), components: Some(format!("{}/manifest", site.uri())), ..Options::default() };
+    let mut session = Session::start_with(options, runtime, cx).await;
+    session.click("Settings");
+    // Why it isn't there, and a way out
+    session.until("the failure", |window, cx| {
+        let state = stores(cx).components.read(cx).state();
+        !state.checking
+            && matches!(state.components[..], [Component { state: ComponentState::Failed(_), .. }])
+            && shows(window, "Try again")
+    });
+    let before = checks(&session);
+    session.click("Check for updates");
+    session.until("another check", |_, cx| !stores(cx).components.read(cx).state().checking);
+    let started = Instant::now();
+    while checks(&session) == before {
+        assert!(started.elapsed() < PATIENCE, "nothing was checked");
+        thread::sleep(Duration::from_millis(10));
+    }
+    session.click("Update automatically");
+    session.until("the switch", |_, cx| !stores(cx).components.read(cx).state().automatic);
+    session.press("escape");
+    session.until("the window", |window, _| !shows(window, "Check for updates"));
+    session.press("ctrl-,");
+    session.until("the dialog", |window, _| shows(window, "Check for updates"));
 }

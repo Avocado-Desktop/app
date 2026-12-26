@@ -43,7 +43,7 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("starting the async runtime")?;
     match cli.command {
         Some(Task::Serve { listen, headless }) => {
-            runtime.block_on(avocado_daemon::serve(&paths, avocado_daemon::Options { listen, headless, source: None }))
+            runtime.block_on(avocado_daemon::serve(&paths, avocado_daemon::Options { listen, headless, ..Default::default() }))
         }
         Some(Task::Capture { query }) => runtime.block_on(avocado_daemon::capture::capture(&paths, &query.join(" "))).map(drop),
         None => {

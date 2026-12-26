@@ -90,7 +90,7 @@ impl Window {
                     Event::Toast(text) => self.toasts.push(text),
                     Event::Loaded => self.loaded = true,
                     Event::Fullscreen(on) => self.fullscreen = on,
-                    Event::Tabs(_) | Event::Show { .. } | Event::Quit => {}
+                    Event::Tabs(_) | Event::Components(_) | Event::Show { .. } | Event::Quit => {}
                 }
             }
         };
@@ -237,17 +237,28 @@ async fn a_song_plays_seeks_and_goes_on_to_the_next() {
 /// Asks YouTube itself.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a sound device and YouTube"]
-async fn a_real_song_plays_and_the_cut_is_explained() {
+async fn a_real_song_plays_to_its_end() {
     let running = start(Source::Live).await;
     let mut window = Window::open(&running).await;
     window.send(Command::Load(WatchEndpoint { video_id: Some("hLQl3WQQoQ0".into()), ..WatchEndpoint::default() }));
-    window.until("sound", |window| window.status.playing && !window.status.buffering && window.status.position > 0.).await;
+    // The components are installed first
+    timeout(Duration::from_secs(300), async {
+        while !window.toasts.iter().any(|text| text.starts_with("Getting ready")) || window.status.buffering || window.status.position == 0.
+        {
+            let Some(event) = window.events.recv().await else { panic!("the connection was lost") };
+            match event {
+                Event::Status(status) => window.status = status,
+                Event::Toast(text) => window.toasts.push(text),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("sound");
     assert!(window.status.duration > 200.);
-    window.send(Command::Seek(150.));
-    window.until("an explanation", |window| window.toasts.iter().any(|text| text.starts_with("YouTube only sends the first"))).await;
     let current = window.status.current;
-    window.send(Command::Seek(55.));
-    window.until("the next song", |window| window.status.current != current).await;
+    window.send(Command::Seek(window.status.duration - 3.));
+    window.until("the next song", |window| window.status.current != current && window.status.position > 0.).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -20,6 +20,8 @@ use crate::{
 const MAX_FAILURES: u32 = 3;
 /// How often the position is told. Windows count in between; the media controls of the desktop do not.
 const RESYNC: Duration = Duration::from_secs(1);
+/// Seconds into a song when the next one is fetched. Not sooner, for those who skip through a list.
+const SETTLED: f64 = 5.;
 
 pub enum Message {
     Command(Command),
@@ -142,7 +144,6 @@ pub struct Player {
     /// The current song is in the output.
     loaded: bool,
     seconds: Option<f64>,
-    served: Option<f64>,
     loudness_db: f64,
     /// Where to start once loaded.
     start_at: f64,
@@ -152,6 +153,8 @@ pub struct Player {
     /// Each tells late answers from current ones.
     request: u64,
     opening: LoadId,
+    /// The song that was fetched ahead of its turn.
+    prepared: Option<String>,
 }
 
 impl Player {
@@ -179,7 +182,6 @@ impl Player {
             buffering: false,
             loaded: false,
             seconds: None,
-            served: None,
             loudness_db: 0.,
             start_at: 0.,
             tabs: Arc::default(),
@@ -187,9 +189,20 @@ impl Player {
             extending: false,
             request: 0,
             opening: 0,
+            prepared: None,
         };
         player.apply_volume();
         player.publish();
+        tokio::spawn({
+            let (events, mut components) = (player.events.clone(), player.backend.components().state());
+            async move {
+                while components.changed().await.is_ok() {
+                    let state = components.borrow_and_update().clone();
+                    // Fails without a window
+                    let _ = events.send(Event::Components(state));
+                }
+            }
+        });
         tokio::spawn(async move {
             let mut resync = tokio::time::interval(RESYNC);
             loop {
@@ -198,7 +211,10 @@ impl Player {
                         Some(message) => player.handle(message),
                         None => return,
                     },
-                    _ = resync.tick(), if player.playing => player.publish(),
+                    _ = resync.tick(), if player.playing => {
+                        player.publish();
+                        player.prepare_next();
+                    }
                 }
             }
         });
@@ -310,6 +326,7 @@ impl Player {
             }
             Command::LoadMore => self.extend(true),
             Command::RefreshTabs => self.refresh_tabs(),
+            Command::Components(command) => self.backend.components().obey(command),
             // For the rest of the process
             Command::Show { token } => self.emit(Event::Show { token }),
             Command::SetFullscreen(on) => self.emit(Event::Fullscreen(on)),
@@ -487,7 +504,7 @@ impl Player {
     fn unload(&mut self) {
         self.opening += 1;
         self.loaded = false;
-        (self.seconds, self.served, self.loudness_db, self.start_at) = (None, None, 0., 0.);
+        (self.seconds, self.loudness_db, self.start_at) = (None, 0., 0.);
         self.output.unload();
     }
     fn stop(&mut self) {
@@ -511,6 +528,9 @@ impl Player {
             self.output.set_playing(playing);
         } else if playing {
             self.opening += 1;
+            if self.backend.components().state().borrow().getting_ready {
+                self.toast("Getting ready to play songs. This happens once.");
+            }
             let (opening, backend, messages) = (self.opening, self.backend.clone(), self.messages.clone());
             tokio::spawn(async move {
                 let result = backend.audio(&video_id).await;
@@ -519,11 +539,20 @@ impl Player {
         }
         self.publish();
     }
-    fn play_audio(&mut self, audio: Audio) {
-        (self.seconds, self.served, self.loudness_db) = (audio.seconds, audio.served, audio.loudness_db);
-        if self.served.is_some_and(|served| self.start_at >= served) {
-            self.start_at = 0.;
+    /// So that it follows without a pause.
+    fn prepare_next(&mut self) {
+        if !self.loaded || self.buffering || self.position() < SETTLED {
+            return;
         }
+        let Some(next) = self.queue.peek_next().map(|song| song.video_id.clone()) else { return };
+        if self.prepared.as_ref() != Some(&next) {
+            self.prepared = Some(next.clone());
+            let backend = self.backend.clone();
+            tokio::spawn(async move { backend.prepare(&next).await });
+        }
+    }
+    fn play_audio(&mut self, audio: Audio) {
+        (self.seconds, self.loudness_db) = (audio.seconds, audio.loudness_db);
         self.loaded = true;
         self.apply_volume();
         self.output.load(self.opening, audio.media, self.start_at, self.playing);
@@ -544,9 +573,6 @@ impl Player {
     fn ended(&mut self) {
         if self.queue.repeat == Repeat::One {
             return self.jump_to(0.);
-        }
-        if self.served.is_some() {
-            self.explain_cut();
         }
         if self.queue.next() {
             self.begin(true);
@@ -571,9 +597,6 @@ impl Player {
             return;
         }
         let to = seconds.clamp(0., self.duration());
-        if self.served.is_some_and(|served| to >= served) {
-            return self.explain_cut();
-        }
         self.jump_to(to);
     }
     fn jump_to(&mut self, to: f64) {
@@ -589,10 +612,6 @@ impl Player {
             now.seeks += 1;
         });
         self.emit(Event::Status(status));
-    }
-    fn explain_cut(&self) {
-        let served = self.served.unwrap_or_default().floor();
-        self.toast(format!("YouTube only sends the first {served} seconds of this song."));
     }
     /// Turns loud songs down to the common level. Quiet ones stay, as on YouTube: there is no headroom to raise them.
     fn apply_volume(&self) {

@@ -29,8 +29,6 @@ pub enum ApiError {
 pub struct Answer {
     pub status: StatusCode,
     pub json: Value,
-    /// The client that asked.
-    pub session: Arc<Session>,
 }
 
 pub struct Api {
@@ -78,7 +76,7 @@ impl Api {
         }
         let body = response.bytes().await?;
         match serde_json::from_slice(&body) {
-            Ok(json @ (Value::Object(_) | Value::Array(_))) => Ok(Answer { status, json, session }),
+            Ok(json @ (Value::Object(_) | Value::Array(_))) => Ok(Answer { status, json }),
             _ => Err(ApiError::NotJson(status.as_u16())),
         }
     }

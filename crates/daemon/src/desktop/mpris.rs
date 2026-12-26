@@ -726,7 +726,6 @@ mod tests {
         time::Duration,
     };
 
-    use avocado_innertube::youtube::YouTube;
     use futures::StreamExt;
     use serde_json::json;
     use tempfile::TempDir;
@@ -734,6 +733,7 @@ mod tests {
     use zbus::{MessageStream, message::Type as Kind, proxy::CacheProperties};
 
     use super::*;
+    use crate::components::Components;
     use crate::{instance::Paths, settings::Settings};
 
     const PLAYLIST: &str = "PLinboxzero";
@@ -772,7 +772,7 @@ mod tests {
 
             let home = tempfile::tempdir().unwrap();
             let paths = Paths::inside(home.path());
-            let backend = Arc::new(Backend::new(&paths, Source::Catalog, YouTube::new(None)));
+            let backend = Arc::new(Backend::new(&paths, Source::Catalog, Components::open(paths.components(), None)));
             let mut settings = Settings::default();
             settings.muted = true;
             let player = crate::player::Player::start(backend.clone(), settings).unwrap();

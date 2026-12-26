@@ -291,6 +291,13 @@ impl Queue {
         }
         moves
     }
+    /// What [`next`](Self::next) would lead to by itself. None while the same song repeats.
+    pub fn peek_next(&self) -> Option<&Song> {
+        if self.repeat == Repeat::One || !self.has_next() {
+            return None;
+        }
+        self.songs.get(if self.is_last() { 0 } else { self.index? + 1 })
+    }
     /// Without going round, for skipping songs that won't play.
     pub fn advance(&mut self) -> bool {
         !self.is_last() && self.next()
@@ -348,6 +355,24 @@ mod tests {
     }
     fn id(queue: &Queue, video_id: &str) -> ItemId {
         queue.songs.iter().find(|song| song.video_id == video_id).unwrap().id
+    }
+
+    #[test]
+    fn the_next_song_is_known_ahead() {
+        for repeat in [Repeat::None, Repeat::All] {
+            for (at, shuffled) in ["a", "b", "c"].into_iter().zip([false, true, false]) {
+                let mut queue = queue("abc", at);
+                queue.repeat = repeat;
+                queue.set_shuffled(shuffled);
+                let expected = queue.peek_next().map(|song| song.id);
+                let moved = queue.next().then(|| queue.current().unwrap().id);
+                assert_eq!(expected, moved, "{at} {repeat:?} {shuffled}");
+            }
+        }
+        let mut queue = queue("abc", "a");
+        queue.repeat = Repeat::One;
+        assert!(queue.peek_next().is_none());
+        assert!(Queue::default().peek_next().is_none());
     }
 
     #[test]

@@ -30,8 +30,6 @@ data! {
         mime_type: String, url: Option<String>, content_length: Option<String>, approx_duration_ms: Option<String>,
         /// How far above the common target this is. Players turn louder songs down by it.
         loudness_db: Option<f64>,
-        /// Not YouTube's: how much of the song the stream holds, when that is less than all of it.
-        served_duration_ms: Option<String>,
     }
     ErrorResponse { error: ApiError }
     ApiError { code: u16, message: String, status: String }

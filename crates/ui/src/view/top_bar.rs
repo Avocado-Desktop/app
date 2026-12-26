@@ -60,8 +60,9 @@ pub struct TopBar {
     loading: bool,
 }
 impl TopBar {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search songs, albums, artists"));
+    /// `text`: what the last window had in the field.
+    pub fn new(text: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(text).placeholder("Search songs, albums, artists"));
         cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::Change => this.suggest(cx),
             InputEvent::PressEnter { .. } => {
@@ -97,6 +98,9 @@ impl TopBar {
             (self.solid, self.loading) = (solid, loading);
             cx.notify();
         }
+    }
+    pub fn text(&self, cx: &App) -> SharedString {
+        self.input.read(cx).value()
     }
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.focus(window, cx));
@@ -205,6 +209,7 @@ impl TopBar {
         let clear = (!self.input.read(cx).value().is_empty()).then(|| {
             round("clear", "CLOSE", "Clear search", Round::of(28., 18.), cx).on_click(cx.listener(|this, _, window, cx| {
                 this.suggestions.clear();
+                cx.notify();
                 this.input.update(cx, |input, cx| {
                     input.set_value("", window, cx);
                     input.focus(window, cx);

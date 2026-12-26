@@ -16,6 +16,10 @@ This opens the window and starts a background process, if none is running. Music
 goes on when the window is closed, unless Settings say otherwise. The tray icon opens the window again, controls playback, and quits. Without a tray,
 closing the window ends both.
 
+A window that is opened again goes on where the last one was closed: the same pages, scrolled as they were, the history and
+the player page. The background process keeps that in memory, so it is gone once that ends. After three hours without a
+window, the pages are fetched again.
+
 | Command | Does |
 |---|---|
 | `avocado` | Opens the window, or brings the open one forward |

@@ -11,6 +11,7 @@ use super::{EXPLORE, LIBRARY, Place};
 pub struct Prefs {
     pub mini_guide: bool,
     pub start: StartPage,
+    pub window: Option<WindowSize>,
     #[serde(skip)]
     file: Option<PathBuf>,
 }
@@ -33,7 +34,15 @@ impl Prefs {
     }
 }
 
-/// The page that a new window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowSize {
+    /// While it isn't maximized.
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+/// The page that a new window shows, unless it can go on where the last one was closed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StartPage {
     #[default]

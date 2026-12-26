@@ -58,10 +58,15 @@ pub fn side_width(metrics: &Metrics) -> f32 {
 }
 
 impl PlayerPage {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    /// `tab`: the one that was selected in the last window.
+    pub fn new(tab: Option<String>, cx: &mut Context<Self>) -> Self {
         let player = stores(cx).player.clone();
         cx.observe(&player, |this, _, cx| this.follow(cx)).detach();
-        Self { selected: UP_NEXT.into(), queue: cx.new(Queue::new), panels: HashMap::new(), song: None, open: false }
+        let selected = tab.map_or(UP_NEXT.into(), SharedString::from);
+        Self { selected, queue: cx.new(Queue::new), panels: HashMap::new(), song: None, open: false }
+    }
+    pub fn selected(&self) -> &SharedString {
+        &self.selected
     }
     pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.open != open {

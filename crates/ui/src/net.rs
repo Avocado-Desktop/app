@@ -2,15 +2,25 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, anyhow, bail};
-use avocado_daemon::client::Client;
+use avocado_daemon::{client::Client, protocol::Part};
+use avocado_innertube::PageResponse;
 use futures::{FutureExt, StreamExt, future::BoxFuture};
 use gpui_kit::http_client::{AsyncBody, HttpClient, Request, Response, Url, http::HeaderValue};
 use moka::future::Cache;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio::runtime::Handle;
+use tokio::{
+    runtime::Handle,
+    sync::watch,
+    time::{sleep, timeout},
+};
+
+use crate::state::{Position, Restored, Visit};
 
 const CACHE_BYTES: u64 = 96 << 20;
+const SETTLE: Duration = Duration::from_millis(200);
+/// For the background process, while nothing can be seen.
+const PATIENCE: Duration = Duration::from_secs(1);
 const LARGEST_PICTURE: usize = 16 << 20;
 
 #[derive(Clone)]
@@ -19,11 +29,28 @@ pub struct Api {
     runtime: Handle,
     web: reqwest::Client,
     pictures: Cache<String, Arc<[u8]>>,
+    position: Arc<watch::Sender<Option<Position>>>,
 }
 impl Api {
     pub fn new(client: Client, runtime: Handle) -> Result<Self> {
         let pictures = Cache::builder().weigher(|_, bytes: &Arc<[u8]>| bytes.len() as u32).max_capacity(CACHE_BYTES).build();
-        Ok(Self { client, runtime, web: reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?, pictures })
+        let (position, mut positions) = watch::channel(None::<Position>);
+        let keeping = client.clone();
+        runtime.spawn(async move {
+            while positions.changed().await.is_ok() {
+                // Scrolling changes it all the time
+                sleep(SETTLE).await;
+                let position = positions.borrow_and_update().clone();
+                keep(&keeping, position).await;
+            }
+        });
+        Ok(Self {
+            position: Arc::new(position),
+            client,
+            runtime,
+            web: reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?,
+            pictures,
+        })
     }
     pub fn client(&self) -> &Client {
         &self.client
@@ -35,14 +62,68 @@ impl Api {
     /// Runs to the end even if the answer is no longer wanted. Errors are fit to be shown.
     pub fn post<T: DeserializeOwned + Send + 'static>(&self, endpoint: &'static str, body: Value) -> BoxFuture<'static, Result<T>> {
         let client = self.client.clone();
+        self.read(endpoint, async move { client.post(endpoint, body).await })
+    }
+    fn read<T: DeserializeOwned + Send + 'static>(
+        &self,
+        endpoint: &'static str,
+        answer: impl Future<Output = Result<Value>> + Send + 'static,
+    ) -> BoxFuture<'static, Result<T>> {
         let task = self.runtime.spawn(async move {
-            let json = client.post(endpoint, body).await?;
+            let json = answer.await?;
             serde_json::from_value(json).map_err(|error| {
                 tracing::warn!("{endpoint}: {error}");
                 anyhow!("The answer could not be read.")
             })
         });
         async move { task.await? }.boxed()
+    }
+
+    /// The same for a page, or the next part of one, that the next window can show again.
+    pub fn post_page(&self, endpoint: &'static str, body: Value, visit: Visit) -> BoxFuture<'static, Result<PageResponse>> {
+        let client = self.client.clone();
+        self.read(endpoint, async move { client.post_page(endpoint, body, visit).await })
+    }
+    /// A page as the last window showed it, if it is still there.
+    pub fn kept_page(&self, visit: Visit) -> BoxFuture<'static, Option<Vec<Part<PageResponse>>>> {
+        let client = self.client.clone();
+        let task = self.runtime.spawn(async move {
+            let kept = client.kept_page(visit).await;
+            kept.unwrap_or_else(|error| {
+                tracing::warn!("A page of the last window: {error:#}");
+                None
+            })
+        });
+        async move { task.await.ok().flatten().filter(|parts| !parts.is_empty()) }.boxed()
+    }
+
+    /// Where the last window was closed. Waits for the answer, so that nothing else is shown before.
+    pub fn restore(&self) -> Option<Restored> {
+        self.runtime.block_on(async {
+            let view = timeout(PATIENCE, self.client.view()).await;
+            let position = view.ok()?.inspect_err(|error| tracing::warn!("Where the last window was: {error:#}")).ok()??;
+            let position = Position::of_view(position)?;
+            let page = timeout(PATIENCE, self.kept_page(position.router.visit())).await.ok().flatten();
+            Some(Restored { position, page })
+        })
+    }
+    /// Tells the background process where the window is, soon.
+    pub fn remember(&self, position: Position) {
+        self.position.send_if_modified(|last| {
+            let changed = last.as_ref() != Some(&position);
+            *last = Some(position);
+            changed
+        });
+    }
+    #[cfg(test)]
+    pub fn position(&self) -> Option<Position> {
+        self.position.borrow().clone()
+    }
+    /// Now, since the window is gone.
+    pub fn remember_at_last(&self) {
+        let position = self.position.borrow().clone();
+        // The background process may be gone too
+        let _ = self.runtime.block_on(async { timeout(PATIENCE, keep(&self.client, position)).await });
     }
 
     pub fn picture(&self, url: String) -> BoxFuture<'static, Result<Arc<[u8]>>> {
@@ -72,6 +153,14 @@ impl Api {
             }
         }
         Ok(bytes.into())
+    }
+}
+
+async fn keep(client: &Client, position: Option<Position>) {
+    if let Some(position) = position
+        && let Err(error) = client.keep_view(&position.to_view()).await
+    {
+        tracing::debug!("The place in the window was not kept: {error:#}");
     }
 }
 

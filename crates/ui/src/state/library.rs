@@ -12,15 +12,23 @@ pub enum LibraryEvent {
     Edited,
 }
 
-/// Ratings made since the window opened. Responses carry the status they were built with, so anything drawn from an
+/// By video id.
+pub type Ratings = HashMap<String, LikeStatus>;
+
+/// Ratings made since the background process started. Responses carry the status they were built with, so anything drawn from an
 /// older response asks here first.
-#[derive(Default)]
 pub struct Library {
-    ratings: HashMap<String, LikeStatus>,
+    ratings: Ratings,
 }
 impl EventEmitter<LibraryEvent> for Library {}
 
 impl Library {
+    pub fn new(ratings: Ratings) -> Self {
+        Self { ratings }
+    }
+    pub fn ratings(&self) -> &Ratings {
+        &self.ratings
+    }
     pub fn status(&self, button: &LikeButtonRenderer) -> LikeStatus {
         self.rating(button.target.video_id.as_deref()).unwrap_or(button.like_status)
     }

@@ -186,6 +186,21 @@ pub struct Tabs {
     pub tabs: Vec<Value>,
 }
 
+/// What a window shows, for the next one to go on with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    /// Only windows know what it means.
+    pub state: Value,
+    /// Which pages it still has.
+    pub pages: Vec<u64>,
+}
+/// Of a page: its beginning, or what `continuation` led to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Part<T = Value> {
+    pub continuation: Option<String>,
+    pub answer: T,
+}
+
 /// What the listener chose in the settings, apart from what the player's own buttons change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

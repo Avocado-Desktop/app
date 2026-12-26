@@ -1,7 +1,10 @@
 //! The local HTTP server. Everything needs the token: any web page can send requests to a local port.
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering::SeqCst},
+use std::{
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
+    time::SystemTime,
 };
 
 use avocado_innertube::youtube::Reply;
@@ -27,7 +30,8 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::{
     backend::{Backend, failure},
     player::Handle,
-    protocol::{Command, Event, Health, Source},
+    protocol::{Command, Event, Health, Source, View},
+    views::{self, For, Views},
 };
 
 /// The most that is sent for one range request. Players ask for the rest.
@@ -41,6 +45,12 @@ pub struct Server {
     pub source: Source,
     /// How many windows are connected.
     pub windows: AtomicUsize,
+    pub views: Mutex<Views>,
+}
+impl Server {
+    fn views(&self) -> MutexGuard<'_, Views> {
+        self.views.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 type Shared = State<Arc<Server>>;
 
@@ -50,6 +60,8 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/command", post(command))
         .route("/events", get(events))
         .route("/youtubei/v1/{*endpoint}", post(innertube))
+        .route("/view", get(view).put(keep_view))
+        .route("/view/{visit}", get(kept_page))
         .route("/videoplayback", get(videoplayback))
         .route("/img/{file}", get(cover))
         .layer(middleware::from_fn_with_state(server.clone(), authorize))
@@ -70,12 +82,35 @@ async fn command(State(server): Shared, Json(command): Json<Command>) -> StatusC
     StatusCode::NO_CONTENT
 }
 
-async fn innertube(State(server): Shared, Path(endpoint): Path<String>, body: Bytes) -> Response {
+async fn innertube(State(server): Shared, Path(endpoint): Path<String>, Query(page): Query<For>, body: Bytes) -> Response {
+    let mut continuation = None;
     let Reply { status, json } = match serde_json::from_slice(&body) {
-        Ok(Value::Object(body)) => server.backend.post(&endpoint, body).await,
+        Ok(Value::Object(body)) => {
+            continuation = body.get("continuation").and_then(Value::as_str).map(str::to_owned);
+            server.backend.post(&endpoint, body).await
+        }
         _ => failure(400, "Request body must be a JSON object.", "INVALID_ARGUMENT"),
     };
-    (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), Json(json)).into_response()
+    let json = Bytes::from(json.to_string());
+    if let Some(visit) = page.visit.filter(|_| status == 200) {
+        server.views().keep(visit, continuation, json.clone());
+    }
+    (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), [(CONTENT_TYPE, "application/json")], json).into_response()
+}
+
+async fn view(State(server): Shared) -> Json<Option<View>> {
+    Json(server.views().view(SystemTime::now()).cloned())
+}
+async fn keep_view(State(server): Shared, Json(view): Json<View>) -> StatusCode {
+    server.views().update(view);
+    StatusCode::NO_CONTENT
+}
+async fn kept_page(State(server): Shared, Path(visit): Path<u64>) -> Response {
+    let kept = server.views().page(visit);
+    match kept.map(views::parts) {
+        Some(Ok(parts)) => Json(parts).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn cover(Path(file): Path<String>) -> Response {
@@ -132,8 +167,12 @@ fn part_of(range: Option<&str>, len: usize) -> Option<(usize, usize)> {
 async fn events(State(server): Shared, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(async move |socket| {
         server.windows.fetch_add(1, SeqCst);
+        server.views().opened();
         talk(&server, socket).await;
         let was_last = server.windows.fetch_sub(1, SeqCst) == 1;
+        if was_last {
+            server.views().closed(SystemTime::now());
+        }
         // The process may have nothing left to run for
         server.player.window_closed(was_last);
     })

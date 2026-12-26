@@ -3,6 +3,7 @@ mod components;
 mod library;
 mod notices;
 mod player;
+mod position;
 mod prefs;
 mod router;
 
@@ -12,7 +13,8 @@ pub use components::Components;
 pub use library::{Library, LibraryEvent, like_button_of, press};
 pub use notices::Notices;
 pub use player::{Item, Player, PlayerEvent};
-pub use prefs::{Prefs, StartPage};
+pub use position::{PagePosition, Position, Restored};
+pub use prefs::{Prefs, StartPage, WindowSize};
 pub use router::{EXPLORE, LIBRARY, Place, Router, Visit};
 
 use crate::net::Api;
@@ -30,11 +32,14 @@ pub struct Stores {
 impl Global for Stores {}
 
 impl Stores {
-    pub fn install(api: Api, prefs: Prefs, cx: &mut App) {
+    /// `last`: where the last window was.
+    pub fn install(api: Api, prefs: Prefs, last: Option<&Position>, cx: &mut App) {
+        let router = last.map_or_else(|| Router::at(prefs.start.place()), |last| last.router.clone());
+        let ratings = last.map(|last| last.ratings.clone()).unwrap_or_default();
         let stores = Self {
-            router: cx.new(|_| Router::at(prefs.start.place())),
+            router: cx.new(|_| router),
             player: cx.new(|cx| Player::new(api.clone(), cx)),
-            library: cx.new(|_| Library::default()),
+            library: cx.new(|_| Library::new(ratings)),
             components: cx.new(|_| Components::default()),
             notices: cx.new(|_| Notices::default()),
             prefs: cx.new(|_| prefs),

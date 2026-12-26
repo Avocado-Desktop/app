@@ -64,6 +64,7 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
         build: instance::build_id(),
         source,
         windows: Default::default(),
+        views: Default::default(),
     });
     let mut events = player.subscribe();
     let router = http::router(server.clone());

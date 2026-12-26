@@ -3,7 +3,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures::{SinkExt, StreamExt};
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::{
+    StatusCode,
+    header::{AUTHORIZATION, HeaderMap, HeaderValue},
+};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -11,7 +15,7 @@ use url::Url;
 
 use crate::{
     instance::Address,
-    protocol::{Command, Event, Health},
+    protocol::{Command, Event, Health, Part, View},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(40);
@@ -59,12 +63,20 @@ impl Client {
     }
     /// A call in the InnerTube format. Errors are fit to be shown.
     pub async fn post(&self, endpoint: &str, body: Value) -> Result<Value> {
+        self.ask(self.url(&format!("/youtubei/v1/{endpoint}"))?, body).await
+    }
+    /// The same for a page, or the next part of one, that is kept for the next window. `visit` tells it from others.
+    pub async fn post_page(&self, endpoint: &str, body: Value, visit: u64) -> Result<Value> {
+        self.ask(self.url(&format!("/youtubei/v1/{endpoint}?visit={visit}"))?, body).await
+    }
+    async fn ask(&self, url: Url, body: Value) -> Result<Value> {
+        let endpoint = url.path().to_owned();
         let context = json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": env!("CARGO_PKG_VERSION"), "hl": "en" } });
         let mut request = json!({ "context": context });
         if let (Some(request), Value::Object(body)) = (request.as_object_mut(), body) {
             request.extend(body.into_iter().filter(|(_, value)| !value.is_null()));
         }
-        let sent = self.http.post(self.url(&format!("/youtubei/v1/{endpoint}"))?).json(&request).send().await;
+        let sent = self.http.post(url).json(&request).send().await;
         let response = sent.map_err(|error| {
             tracing::warn!("{endpoint}: {error}");
             anyhow!("Avocado’s background process is not responding.")
@@ -78,6 +90,22 @@ impl Client {
                 Err(anyhow!("{}", message.unwrap_or("That didn’t work.")))
             }
         }
+    }
+    /// Where the last window was closed.
+    pub async fn view(&self) -> Result<Option<View>> {
+        Ok(self.http.get(self.url("/view")?).send().await?.error_for_status()?.json().await?)
+    }
+    pub async fn keep_view(&self, view: &View) -> Result<()> {
+        self.http.put(self.url("/view")?).json(view).send().await?.error_for_status()?;
+        Ok(())
+    }
+    /// A page as it was. None: it has to be fetched again.
+    pub async fn kept_page<T: DeserializeOwned>(&self, visit: u64) -> Result<Option<Vec<Part<T>>>> {
+        let response = self.http.get(self.url(&format!("/view/{visit}"))?).send().await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(response.error_for_status()?.json().await?))
     }
     /// A file, such as a cover, by its path.
     pub async fn file(&self, path: &str) -> Result<(u16, Vec<u8>)> {

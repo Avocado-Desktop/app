@@ -1,5 +1,6 @@
 use avocado_innertube::Endpoint;
 use gpui_kit::Context;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const HOME: &str = "FEmusic_home";
@@ -7,7 +8,7 @@ pub const LIBRARY: &str = "FEmusic_library_landing";
 pub const EXPLORE: &str = "FEmusic_explore";
 
 /// Something that fills the page.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Place {
     Browse { id: String, params: Option<String> },
     Search { query: String, params: Option<String> },
@@ -54,7 +55,7 @@ impl Place {
 /// Tells visits apart: the same place can be in the history twice.
 pub type Visit = u64;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Entry {
     visit: Visit,
     place: Place,
@@ -63,7 +64,7 @@ struct Entry {
 }
 
 /// Where the listener is and was. Opening the player page is a step in the history too.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Router {
     entries: Vec<Entry>,
     at: usize,
@@ -73,6 +74,10 @@ impl Router {
     pub fn at(place: Place) -> Self {
         Self { entries: vec![Entry { visit: 0, place, watching: false }], at: 0, last: 0 }
     }
+    /// For one that was read from somewhere.
+    pub fn is_sound(&self) -> bool {
+        self.at < self.entries.len() && self.entries.iter().all(|entry| entry.visit <= self.last)
+    }
     fn current(&self) -> &Entry {
         &self.entries[self.at]
     }
@@ -81,6 +86,10 @@ impl Router {
     }
     pub fn visit(&self) -> Visit {
         self.current().visit
+    }
+    /// Whether this visit was to the home page.
+    pub fn was_home(&self, visit: Visit) -> bool {
+        self.entries.iter().any(|entry| entry.visit == visit && entry.place.is_home())
     }
     pub fn watching(&self) -> bool {
         self.current().watching

@@ -29,6 +29,8 @@ mod settings;
 mod songs;
 #[cfg(feature = "server")]
 mod stream;
+#[cfg(feature = "server")]
+mod views;
 
 #[cfg(feature = "server")]
 pub use serve::{Options, serve};

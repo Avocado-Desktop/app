@@ -13,7 +13,8 @@ use avocado_daemon::{
 };
 use avocado_innertube::{LikeStatus, PageResponse, Renderer};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, MouseButton, TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, MouseButton, ScrollDelta, TestAppContext, Window, WindowBounds, WindowOptions, point, px,
+    size,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
 use serde::Deserialize;
@@ -24,7 +25,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 use crate::{
     install,
     net::Api,
-    state::{Place, StartPage, stores},
+    state::{Place, Router, StartPage, stores},
     view::Shell,
 };
 
@@ -33,8 +34,9 @@ const PATIENCE: Duration = Duration::from_secs(20);
 struct Session<'a> {
     cx: &'a mut TestAppContext,
     window: AnyWindowHandle,
+    paths: Paths,
     // Dropped in this order: the process ends before its home goes
-    _runtime: Runtime,
+    runtime: Runtime,
     _home: TempDir,
 }
 impl<'a> Session<'a> {
@@ -54,9 +56,13 @@ impl<'a> Session<'a> {
             let paths = paths.clone();
             async move { serve(&paths, Options { headless: true, ..options }).await }
         });
+        let window = Self::open(&paths, &runtime, cx).await;
+        Self { cx, window, paths, runtime, _home: home }
+    }
+    async fn open(paths: &Paths, runtime: &Runtime, cx: &mut TestAppContext) -> AnyWindowHandle {
         let started = Instant::now();
         let address = loop {
-            if let Some(address) = Address::read(&paths) {
+            if let Some(address) = Address::read(paths) {
                 break address;
             }
             assert!(started.elapsed() < PATIENCE, "the background process did not start");
@@ -65,14 +71,23 @@ impl<'a> Session<'a> {
         let api = Api::new(Client::new(&address).unwrap(), runtime.handle().clone()).unwrap();
         let prefs = paths.config.join("window.json");
         let opening = cx.update(|cx| {
-            install(api, prefs, cx);
+            let restored = api.restore();
+            install(api, prefs, restored.as_ref(), cx);
             cx.set_reduce_motion(true);
             let bounds = Bounds::new(Default::default(), size(px(1440.), px(900.)));
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(window, cx)))
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(restored, window, cx)))
         });
-        let (window, _) = opening.await.unwrap();
-        Self { cx, window, _runtime: runtime, _home: home }
+        opening.await.unwrap().0
+    }
+    /// Closes the window and opens another one.
+    async fn reopen(&mut self) {
+        let api = self.on_window(|window, cx| {
+            window.remove_window();
+            stores(cx).api.clone()
+        });
+        api.remember_at_last();
+        self.window = Self::open(&self.paths, &self.runtime, self.cx).await;
     }
 
     fn on_window<T>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> T) -> T {
@@ -270,7 +285,7 @@ async fn manages_components(cx: &mut TestAppContext) {
         site
     });
     let checks = |session: &Session| {
-        let requests = session._runtime.block_on(site.received_requests()).unwrap();
+        let requests = session.runtime.block_on(site.received_requests()).unwrap();
         requests.iter().filter(|request| request.url.path() == "/manifest").count()
     };
     let options = Options { source: Some(Source::Fixtures), components: Some(format!("{}/manifest", site.uri())), ..Options::default() };
@@ -327,4 +342,60 @@ async fn changes_settings(cx: &mut TestAppContext) {
     session.until("the choice", |_, cx| stores(cx).prefs.read(cx).start == StartPage::Explore);
     session.click("Close settings");
     session.until("the window", |window, _| !shows(window, "Search settings"));
+}
+
+#[gpui_kit::test]
+async fn a_new_window_goes_on_where_the_last_one_was(cx: &mut TestAppContext) {
+    fn router(cx: &App) -> Router {
+        stores(cx).router.read(cx).clone()
+    }
+    fn top(window: &mut Window, label: &str) -> Option<f32> {
+        window.find_all_by_label(label).first().filter(|found| found.visible()).map(|found| found.bounds().origin.y.as_f32())
+    }
+    let mut session = Session::start(cx).await;
+    session.click("Play Kettle");
+    session.click("Lyrics");
+    session.press("escape");
+    // Down the home page, past what it came with
+    session.until("the end of the home page", |window, cx| {
+        window.scroll("page", ScrollDelta::Pixels(point(px(0.), px(-700.))), cx);
+        window.render_frame(cx);
+        stores(cx).api.position().is_some_and(|position| position.pages[0].line.is_some_and(|(block, _)| block >= 8))
+    });
+    let seen = session.on_window(|window, cx| {
+        window.render_frame(cx);
+        let elements = window.elements().into_iter().filter(|element| element.visible());
+        let songs = elements.filter_map(|element| element.label().filter(|label| label.starts_with("Play ")).map(str::to_owned));
+        songs.collect::<Vec<_>>()
+    });
+    let seen: Vec<_> = seen.into_iter().map(|label| (session.on_window(|window, _| top(window, &label)), label)).collect();
+    assert!(!seen.is_empty());
+    session.press("/");
+    session.write("ket");
+    let before = session.on_window(|_, cx| router(cx));
+
+    session.reopen().await;
+    // At once, without asking for anything
+    session.on_window(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(router(cx), before);
+        for (y, label) in &seen {
+            assert_eq!(top(window, label), *y, "{label}");
+        }
+        assert_eq!(stores(cx).api.position().unwrap().search, "ket");
+        assert_eq!(stores(cx).api.position().unwrap().tab, "Lyrics");
+    });
+    session.until("the song", |_, cx| stores(cx).player.read(cx).is_playing());
+
+    // Elsewhere, with the player page open, and back from there
+    session.on_window(|_, cx| crate::actions::go(Place::Search { query: "kettle".into(), params: None }, cx));
+    session.until("results", |window, _| shows(window, "Songs"));
+    session.on_window(|_, cx| stores(cx).router.clone().update(cx, |router, cx| router.watch(cx)));
+    session.reopen().await;
+    assert!(session.on_window(|_, cx| router(cx).watching() && router(cx).place().is_search()));
+    session.until("the selected tab", |window, _| window.find_all_by_label("Lyrics").iter().any(|tab| tab.selected() == Some(true)));
+    session.on_window(|_, cx| stores(cx).router.clone().update(cx, |router, cx| router.back(cx)));
+    session.until("results", |window, _| shows(window, "Songs"));
+    session.on_window(|_, cx| stores(cx).router.clone().update(cx, |router, cx| router.back(cx)));
+    session.until("the home page, scrolled", |window, _| seen.iter().all(|(y, label)| top(window, label) == *y));
 }

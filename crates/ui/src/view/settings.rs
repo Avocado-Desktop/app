@@ -179,7 +179,7 @@ impl Settings {
                 section: Section::General,
                 group: "Startup",
                 name: "Starting page".into(),
-                about: "Shown when Avocado opens.".into(),
+                about: "Shown when Avocado starts. From the tray, you return to where you were.".into(),
                 control: Some(div().w(px(160.)).child(start).into_any_element()),
                 more: vec![],
             },

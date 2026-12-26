@@ -1,16 +1,17 @@
 //! The window: which page is shown, and everything around it.
 use std::time::Duration;
 
-use avocado_daemon::protocol::Command;
+use avocado_daemon::protocol::{Command, Part};
+use avocado_innertube::PageResponse;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, AnyView, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, base::TestSupportExt,
-    component::ActiveTheme, div, ease_out_quint, prelude::FluentBuilder, px, relative,
+    Animation, AnimationExt, AnyElement, AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Task, Window,
+    WindowBounds, base::TestSupportExt, component::ActiveTheme, div, ease_out_quint, prelude::FluentBuilder, px, relative,
 };
 
 use super::{
     guide::Guide,
-    page::{Page, Setting, fetch, waiting},
+    page::{Page, Setting, waiting},
     parts::{Pill, text_pill},
     player_bar::PlayerBar,
     player_page::PlayerPage,
@@ -18,16 +19,17 @@ use super::{
 };
 use crate::{
     actions::{self, CONTEXT, CloseWindow, Search},
-    state::{LibraryEvent, Place, PlayerEvent, Visit, stores, toast},
+    state::{LibraryEvent, PagePosition, Place, PlayerEvent, Position, Restored, Visit, WindowSize, stores, toast},
     theme::{Metrics, TOP_BAR, Typography, u},
 };
 
 /// Pages kept for going back to.
 const KEPT: usize = 8;
+/// How long the window has to keep its size before that is saved.
+const RESIZED: Duration = Duration::from_millis(300);
 
 struct Kept {
     visit: Visit,
-    place: Place,
     page: Entity<Page>,
 }
 
@@ -35,6 +37,12 @@ pub struct Shell {
     /// Has the focus while no control does, so that keys work.
     resting: FocusHandle,
     pages: Vec<Kept>,
+    /// Those of the last window that weren't shown again yet.
+    earlier: Vec<PagePosition>,
+    /// The player page was open from the start, so it doesn't come in.
+    settled: bool,
+    /// Replaced by the next one, which cancels it.
+    resizing: Option<Task<()>>,
     /// Stays until the next one is there.
     shown: Option<Visit>,
     failed: Option<(Visit, SharedString)>,
@@ -52,13 +60,15 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(restored: Option<Restored>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let resting = cx.focus_handle();
         window.focus(&resting, cx);
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.resting, cx)).detach();
         let stores = stores(cx).clone();
         cx.observe_in(&stores.router, window, |this, _, _, cx| {
+            this.settled = false;
             this.visit(cx);
+            this.remember(cx);
             cx.notify();
         })
         .detach();
@@ -67,31 +77,83 @@ impl Shell {
             cx.notify();
         })
         .detach();
-        cx.observe_window_bounds(window, |this, window, cx| this.report_fullscreen(window, cx)).detach();
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.report_fullscreen(window, cx);
+            this.keep_size(window, cx);
+        })
+        .detach();
         cx.observe(&stores.prefs, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.notices, |_, _, cx| cx.notify()).detach();
+        cx.observe(&stores.library, |this, _, cx| this.remember(cx)).detach();
         cx.subscribe(&stores.library, |this, _, event, cx| match event {
             LibraryEvent::Edited => this.refresh(cx),
         })
         .detach();
         cx.subscribe_in(&stores.player, window, |this, _, event, window, cx| this.on_player(event, window, cx)).detach();
+        let (position, page) = restored.map_or((None, None), |restored| (Some(restored.position), restored.page));
+        let (earlier, search, tab) = match position {
+            Some(position) => (position.pages, position.search, Some(position.tab)),
+            None => Default::default(),
+        };
+        let top_bar = cx.new(|cx| TopBar::new(search, window, cx));
+        let player_page = cx.new(|cx| PlayerPage::new(tab, cx));
+        cx.observe(&top_bar, |this, _, cx| this.remember(cx)).detach();
+        cx.observe(&player_page, |this, _, cx| this.remember(cx)).detach();
         let mut this = Self {
             resting,
             pages: vec![],
+            earlier,
+            settled: true,
+            resizing: None,
             shown: None,
             failed: None,
             loading: false,
             request: 0,
             guide: cx.new(Guide::new),
-            top_bar: cx.new(|cx| TopBar::new(window, cx)),
+            top_bar,
             player_bar: cx.new(PlayerBar::new),
-            player_page: cx.new(PlayerPage::new),
+            player_page,
             title: String::new(),
             fullscreen: None,
             lost: false,
         };
+        if let Some(page) = page {
+            let router = stores.router.read(cx);
+            this.show(router.visit(), router.place().is_search(), page, cx);
+        }
         this.visit(cx);
         this
+    }
+
+    /// For the next window.
+    fn remember(&self, cx: &App) {
+        let shown = self.pages.iter().map(|kept| kept.page.read(cx).position(kept.visit));
+        let position = Position {
+            router: stores(cx).router.read(cx).clone(),
+            pages: self.earlier.iter().cloned().chain(shown).collect(),
+            search: self.top_bar.read(cx).text(cx).into(),
+            tab: self.player_page.read(cx).selected().to_string(),
+            ratings: stores(cx).library.read(cx).ratings().clone(),
+        };
+        stores(cx).api.remember(position);
+    }
+    fn keep_size(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (bounds, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(bounds) => (bounds, false),
+            WindowBounds::Maximized(bounds) => (bounds, true),
+            // Passes
+            WindowBounds::Fullscreen(_) => return,
+        };
+        let size = Some(WindowSize { width: bounds.size.width.as_f32(), height: bounds.size.height.as_f32(), maximized });
+        self.resizing = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(RESIZED).await;
+            cx.update(|cx| {
+                let prefs = stores(cx).prefs.clone();
+                if prefs.read(cx).window != size {
+                    prefs.update(cx, |prefs, cx| prefs.change(|prefs| prefs.window = size, cx));
+                }
+            });
+        }));
     }
 
     /// The desktop's media controls can show and change it.
@@ -147,30 +209,30 @@ impl Shell {
         }
         let router = stores(cx).router.read(cx);
         let (request, visit, place) = (self.request, router.visit(), router.place().clone());
-        let answer = fetch(&place, cx);
+        let api = stores(cx).api.clone();
+        let kept = (!quiet && self.earlier.iter().any(|page| page.visit == visit)).then(|| api.kept_page(visit));
         cx.spawn(async move |this, cx| {
-            let answer = answer.await;
+            let kept = match kept {
+                Some(kept) => kept.await,
+                None => None,
+            };
+            let answer = match kept {
+                Some(parts) => Ok(parts),
+                None => {
+                    // As it is now, so not where it was scrolled to
+                    let _ = this.update(cx, |this, _| this.earlier.retain(|page| page.visit != visit));
+                    let (endpoint, body) = place.request();
+                    let answer = api.post_page(endpoint, body, visit).await;
+                    answer.map(|answer| vec![Part { continuation: None, answer }])
+                }
+            };
             let _ = this.update(cx, |this, cx| {
                 if this.request != request {
                     return;
                 }
                 this.loading = false;
                 match answer {
-                    Ok(response) => {
-                        this.failed = None;
-                        this.shown = Some(visit);
-                        if let Some(page) = this.page(visit) {
-                            page.clone().update(cx, |page, cx| page.replace(response, cx));
-                        } else {
-                            let setting = Setting::Window { search: place.is_search() };
-                            let page = cx.new(|cx| Page::new(setting, response, cx));
-                            cx.observe(&page, |this, _, cx| this.update_top_bar(cx)).detach();
-                            this.pages.push(Kept { visit, place, page });
-                            if this.pages.len() > KEPT {
-                                this.pages.remove(0);
-                            }
-                        }
-                    }
+                    Ok(parts) => this.show(visit, place.is_search(), parts, cx),
                     Err(error) => this.failed = Some((visit, error.to_string().into())),
                 }
                 cx.notify();
@@ -179,13 +241,41 @@ impl Shell {
         .detach();
         cx.notify();
     }
+    fn show(&mut self, visit: Visit, search: bool, parts: Vec<Part<PageResponse>>, cx: &mut Context<Self>) {
+        let mut parts = parts.into_iter();
+        let Some(Part { answer, .. }) = parts.next() else { return };
+        self.failed = None;
+        self.shown = Some(visit);
+        if let Some(page) = self.page(visit) {
+            page.clone().update(cx, |page, cx| page.replace(answer, cx));
+            return;
+        }
+        let page = cx.new(|cx| Page::new(Setting::Window { search, visit }, answer, cx));
+        if let Some(at) = self.earlier.iter().position(|page| page.visit == visit) {
+            let position = self.earlier.remove(at);
+            page.update(cx, |page, cx| page.resume(parts, position, cx));
+        }
+        cx.observe(&page, |this, _, cx| {
+            this.update_top_bar(cx);
+            this.remember(cx);
+        })
+        .detach();
+        self.pages.push(Kept { visit, page });
+        if self.pages.len() + self.earlier.len() > KEPT {
+            if self.earlier.is_empty() { drop(self.pages.remove(0)) } else { drop(self.earlier.remove(0)) }
+        }
+        self.remember(cx);
+    }
     /// Something in the library changed: refetch in place, without losing the place in the page.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let router = stores(cx).router.read(cx);
         let visit = router.visit();
         let home = router.place().is_home();
         // Home is long and doesn't depend on ratings; refetching would throw away its loaded shelves
-        self.pages.retain(|kept| kept.visit == visit || Some(kept.visit) == self.shown || kept.place.is_home());
+        let keeps = |other| other == visit || Some(other) == self.shown || router.was_home(other);
+        self.pages.retain(|kept| keeps(kept.visit));
+        self.earlier.retain(|page| keeps(page.visit));
+        self.remember(cx);
         if !home {
             self.load(self.page(visit).is_some(), cx);
         }
@@ -268,7 +358,7 @@ impl Render for Shell {
         let bar = if playing { metrics.player_bar } else { 0. };
         let notice = stores(cx).notices.read(cx).current().cloned();
         let sheet = watching.then(|| {
-            let motion = Animation::new(Duration::from_millis(300)).with_easing(ease_out_quint());
+            let motion = Animation::new(Duration::from_millis(if self.settled { 1 } else { 300 })).with_easing(ease_out_quint());
             let far = metrics.height;
             let sheet = div()
                 .absolute()

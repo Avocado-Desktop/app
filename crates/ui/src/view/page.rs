@@ -2,13 +2,15 @@
 use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 use anyhow::Result;
+use avocado_daemon::protocol::Part;
 use avocado_innertube::{
     Endpoint, ListPart, MusicCarouselShelfBasicHeaderRenderer, MusicNavigationButtonRenderer, MusicResponsiveListItemRenderer,
     MusicTwoRowItemRenderer, PageResponse, Renderer, Text,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, ObjectFit, ParentElement,
-    Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task, Window,
+    AnyElement, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ObjectFit,
+    ParentElement, Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task, Window,
+    base::TestSupportExt,
     component::{ActiveTheme, scroll::ScrollableElement},
     div, img, linear_color_stop, linear_gradient, list, point,
     prelude::FluentBuilder,
@@ -24,7 +26,7 @@ use super::{
 };
 use crate::{
     blur::blurred,
-    state::{Place, stores},
+    state::{PagePosition, Place, Visit, stores},
     theme::{Metrics, TOP_BAR, Typography, u},
 };
 
@@ -109,6 +111,13 @@ struct Block {
 struct Line {
     block: usize,
     cells: Option<Range<usize>>,
+}
+
+impl Line {
+    /// Its block and first cell.
+    fn start(&self) -> (usize, usize) {
+        (self.block, self.cells.as_ref().map_or(0, |cells| cells.start))
+    }
 }
 
 /// Turns the tree into blocks.
@@ -258,7 +267,7 @@ fn columns(kind: GridKind, width: f32, metrics: &Metrics) -> (usize, f32, f32) {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Setting {
     /// Fills the window, beneath the bars.
-    Window { search: bool },
+    Window { search: bool, visit: Visit },
     /// Inside the player page.
     Panel,
 }
@@ -286,6 +295,10 @@ pub struct Page {
     next_id: usize,
     /// Tells a late answer for replaced data from a current one.
     revision: usize,
+    /// Where to scroll to as soon as there are lines.
+    awaited: Option<PagePosition>,
+    /// Went there without passing what is above, so how much that is isn't known.
+    skipped: bool,
     backdrop: Option<Arc<RenderImage>>,
     backdrop_url: Option<String>,
     _tasks: Vec<Task<()>>,
@@ -306,6 +319,8 @@ impl Page {
             list: ListState::new(0, ListAlignment::Top, px(AHEAD)),
             next_id: 0,
             revision: 0,
+            awaited: None,
+            skipped: false,
             backdrop: None,
             backdrop_url: None,
             _tasks: vec![],
@@ -316,6 +331,50 @@ impl Page {
     /// Of a tab whose content came along with the song.
     pub fn of_node(setting: Setting, node: Renderer, cx: &mut Context<Self>) -> Self {
         Self::new(setting, PageResponse { contents: Some(node), ..Default::default() }, cx)
+    }
+
+    /// Brings back what had been loaded at the end of its lists, and where it was scrolled to.
+    pub fn resume(&mut self, parts: impl IntoIterator<Item = Part<PageResponse>>, position: PagePosition, cx: &mut Context<Self>) {
+        for Part { continuation, answer } in parts {
+            let more =
+                self.blocks.iter().find(|block| matches!(&block.body, Body::More(more) if Some(&more.token) == continuation.as_ref()));
+            // An answer that came too late may be among them
+            if let Some(id) = more.map(|block| block.id) {
+                self.append(id, Ok(answer), cx);
+            }
+        }
+        for (id, x) in &position.shelves {
+            if let Some(Block { body: Body::Carousel(shelf), .. }) = self.block(*id) {
+                shelf.scroll.set_offset(point(px(*x), px(0.)));
+            }
+        }
+        self.awaited = Some(position);
+    }
+    pub fn position(&self, visit: Visit) -> PagePosition {
+        if let Some(position) = &self.awaited {
+            return position.clone();
+        }
+        let top = self.list.logical_scroll_top();
+        let shelves = self.blocks.iter().filter_map(|block| match &block.body {
+            Body::Carousel(shelf) => Some((block.id, shelf.scroll.offset().x.as_f32())),
+            _ => None,
+        });
+        PagePosition {
+            visit,
+            line: self.lines.get(top.item_ix).map(Line::start),
+            offset: top.offset_in_item.as_f32(),
+            shelves: shelves.filter(|(_, x)| *x != 0.).collect(),
+        }
+    }
+    fn scroll_to(&mut self, position: &PagePosition) {
+        let line = position.line.and_then(|(block, cell)| {
+            let mut lines = self.lines.iter().enumerate().rev();
+            lines.find(|(_, line)| line.block == block && line.start().1 <= cell).map(|(index, _)| index)
+        });
+        if let Some(item_ix) = line {
+            self.list.scroll_to(ListOffset { item_ix, offset_in_item: px(position.offset) });
+            self.skipped = item_ix > 0;
+        }
     }
 
     pub fn title(&self) -> Option<&SharedString> {
@@ -331,7 +390,7 @@ impl Page {
     fn scrolled(&self) -> f32 {
         let top = self.list.logical_scroll_top();
         // The exact distance isn't known, or needed, below the first few lines
-        if top.item_ix > 12 { f32::MAX } else { -self.list.scroll_px_offset_for_scrollbar().y.as_f32() }
+        if top.item_ix > 12 || self.skipped { f32::MAX } else { -self.list.scroll_px_offset_for_scrollbar().y.as_f32() }
     }
 
     /// Shows newer data for the same place without losing the place in it.
@@ -339,7 +398,7 @@ impl Page {
         self.revision += 1;
         self.title = title_of(&response).map(Into::into);
         let backdrop = response.background.as_ref().and_then(|art| art.thumbnail.at_least(400.)).map(str::to_owned);
-        let search = self.setting == Setting::Window { search: true };
+        let search = matches!(self.setting, Setting::Window { search: true, .. });
         let section_gap = if self.setting == Setting::Panel { 40. } else { 56. };
         // Counting from the start again gives what is still there the same ids, and with them its state
         self.next_id = 0;
@@ -406,7 +465,11 @@ impl Page {
         }
         more.state = Loading::Busy;
         let endpoint = if more.search { "search" } else { "browse" };
-        let answer = stores(cx).api.post::<PageResponse>(endpoint, json!({ "continuation": more.token }));
+        let (api, body) = (&stores(cx).api, json!({ "continuation": more.token }));
+        let answer = match self.setting {
+            Setting::Window { visit, .. } => api.post_page(endpoint, body, visit),
+            Setting::Panel => api.post(endpoint, body),
+        };
         let revision = self.revision;
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
@@ -453,7 +516,7 @@ impl Page {
         let Metrics { width, guide, gutter, player_bar, .. } = metrics;
         match self.setting {
             Setting::Panel => Frame { metrics, left: 0., width: super::player_page::side_width(&metrics), top: 16., bottom: 24. },
-            Setting::Window { search } => {
+            Setting::Window { search, .. } => {
                 let bottom = player_bar + 48.;
                 let gutter = if search { metrics.search_gutter() } else { gutter };
                 let (mut left, mut right) = (guide + gutter, gutter);
@@ -621,7 +684,7 @@ impl Page {
             .collect();
 
         let cramped = !self.side.is_empty() || frame.metrics.narrow();
-        let small = cramped || matches!(self.setting, Setting::Panel | Setting::Window { search: true });
+        let small = cramped || matches!(self.setting, Setting::Panel | Setting::Window { search: true, .. });
         let large = if small { 24. } else { 34. };
         let header = data.header.as_deref();
         let strapline = header.and_then(|h| h.strapline.as_ref()).map(|text| rich("strapline", [text]));
@@ -749,6 +812,12 @@ impl Render for Page {
             self.frame = Some(frame);
             self.make_lines(&frame);
             self.list.remeasure();
+            if let Some(position) = self.awaited.take() {
+                self.scroll_to(&position);
+            }
+        }
+        if self.list.logical_scroll_top().item_ix == 0 {
+            self.skipped = false;
         }
         let panel = self.setting == Setting::Panel;
         let side = self.beside(&frame, window, cx);
@@ -764,6 +833,7 @@ impl Render for Page {
         div()
             .image_cache(retain_all("pictures"))
             .id("page")
+            .test_support()
             .relative()
             .size_full()
             .when(!panel, |this| this.bg(theme.background))

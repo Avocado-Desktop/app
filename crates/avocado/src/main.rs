@@ -48,6 +48,9 @@ fn main() -> Result<()> {
         tracing_subscriber::fmt::layer().with_ansi(false).with_target(false).with_writer(Mutex::new(file)).with_filter(only)
     });
     tracing_subscriber::registry().with(everything).with(sign_in).init();
+    if cli.command.is_none() {
+        avocado_daemon::settle();
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("starting the async runtime")?;
     match cli.command {
         Some(Task::Serve { listen, headless }) => {

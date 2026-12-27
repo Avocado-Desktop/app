@@ -129,8 +129,12 @@ Lyrics are in `xesam:asText` once the Lyrics tab has shown them for the current 
 An AppImage looks for a new version when it starts and once a day, and downloads it. You get it with the next start, or right away with
 Settings → About → Restart to update. The version before is kept, so you can go back to it there, and that is also where you turn this off.
 
-The AppImage replaces itself, so keep it in a folder where you can change files, such as `~/Applications`. It has an entry in the app menu that follows it
-when you move it and start it again. Settings → General → Show in the app menu removes that entry.
+The first time you start the AppImage, it copies itself to `~/Applications/Avocado.AppImage` and goes on from there, so you can delete the
+download. Starting a newer download replaces that copy, and starting an older one opens the copy. It stays where it is if it is anywhere in
+`~/Applications` already, or if `AVOCADO_HOME` is set.
+
+It also adds itself to the app menu. Settings → General → Show in the app menu removes that entry. To remove Avocado, do that, quit it, and delete
+the copy.
 
 If it doesn't start and mentions FUSE, install your distribution's `fuse3`.
 

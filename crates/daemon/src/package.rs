@@ -126,6 +126,12 @@ impl Package {
                 tokio::time::sleep(LOOK_AGAIN).await;
             }
         });
+        // AppImageLauncher takes a while to notice a new file, and one entry is enough
+        let (this, file) = (self.clone(), file.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            this.follow_menu(&file);
+        });
     }
     pub fn state(&self) -> watch::Receiver<Arc<PackageState>> {
         self.0.state.subscribe()
@@ -311,6 +317,44 @@ impl Package {
     fn put(&self, new: &Path, file: &Path) -> Result<()> {
         copy(new, file).with_context(|| format!("Avocado can’t replace its file, {}", file.display()))
     }
+}
+
+/// An AppImage that was only just downloaded puts itself where apps belong, and goes on from there. Returns if there is nothing to do.
+pub fn settle() {
+    // Whoever keeps all of it in a folder of their own keeps the program where they want, too
+    let Some(file) = instance::appimage().filter(|_| !instance::has_own_folder()) else { return };
+    let Some(home) = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned()) else { return };
+    let place = match place(&file, &home.join("Applications"), VERSION) {
+        Ok(None) => return,
+        Ok(Some(place)) => place,
+        Err(error) => return tracing::warn!("Avocado stays in {}: {error}", file.display()),
+    };
+    let mut command = std::process::Command::new(&place);
+    command.env(NO_LAUNCHER.0, NO_LAUNCHER.1);
+    #[cfg(unix)]
+    {
+        // Only returns if it fails
+        let error = std::os::unix::process::CommandExt::exec(&mut command);
+        tracing::warn!("{} could not be started: {error}", place.display());
+    }
+}
+/// Where to go on, with a copy of `file` or something newer. None: it is in `apps` already, under any name.
+fn place(file: &Path, apps: &Path, version: &str) -> io::Result<Option<PathBuf>> {
+    fs::create_dir_all(apps)?;
+    if fs::canonicalize(file)?.starts_with(fs::canonicalize(apps)?) {
+        return Ok(None);
+    }
+    let place = apps.join("Avocado.AppImage");
+    let is_same = || Ok::<_, io::Error>(fs::metadata(file)?.len() == fs::metadata(&place)?.len() && fs::read(file)? == fs::read(&place)?);
+    // An old download doesn't undo the updates since
+    if !place.exists() || !(is_same()? || version_of(&place).is_some_and(|there| is_newer(&there, version))) {
+        copy(file, &place)?;
+    }
+    Ok(Some(place))
+}
+fn version_of(file: &Path) -> Option<String> {
+    let answer = std::process::Command::new(file).arg("--version").env(NO_LAUNCHER.0, NO_LAUNCHER.1).stdin(Stdio::null()).output().ok()?;
+    Some(String::from_utf8_lossy(&answer.stdout).split_whitespace().last()?.to_owned())
 }
 
 /// So that at any moment there is a whole file, even if this is cut short.
@@ -512,6 +556,36 @@ mod tests {
     fn versions_are_compared_by_their_numbers() {
         assert!(is_newer("0.10.0", "0.9.9") && !is_newer("0.9.9", "0.10.0") && !is_newer("1.0.0", "1.0.0"));
         assert!(!is_newer("2.0", "1.0.0") && !is_newer("next", "1.0.0"));
+    }
+
+    #[test]
+    fn a_download_moves_in_but_replaces_nothing_newer() {
+        let home = tempfile::tempdir().unwrap();
+        let (file, apps) = (home.path().join("download"), home.path().join("Applications"));
+        let write = |path: &Path, text: &str| {
+            fs::write(path, text).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let there = apps.join("Avocado.AppImage");
+        let content = || fs::read_to_string(&there).unwrap();
+        write(&file, &says("1.0.0"));
+        assert_eq!(place(&file, &apps, "1.0.0").unwrap().as_ref(), Some(&there));
+        assert_eq!(content(), says("1.0.0"));
+        assert_ne!(fs::metadata(&there).unwrap().permissions().mode() & 0o111, 0);
+        assert_eq!(place(&there, &apps, "1.0.0").unwrap(), None);
+
+        write(&there, &says("1.1.0"));
+        assert_eq!(place(&file, &apps, "1.0.0").unwrap().as_ref(), Some(&there));
+        assert_eq!(content(), says("1.1.0"));
+        write(&file, &says("1.2.0"));
+        place(&file, &apps, "1.2.0").unwrap();
+        assert_eq!(content(), says("1.2.0"));
+        // Another build of the same version, or one that doesn't start
+        for other in ["#!/bin/sh\necho avocado 1.2.0 again\n", "#!/bin/sh\nexit 1\n"] {
+            write(&there, other);
+            place(&file, &apps, "1.2.0").unwrap();
+            assert_eq!(content(), says("1.2.0"));
+        }
     }
 
     #[test]

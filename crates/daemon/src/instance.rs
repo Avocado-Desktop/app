@@ -106,6 +106,11 @@ pub fn components() -> Option<String> {
     env::var("AVOCADO_COMPONENTS").ok().filter(|url| !url.trim().is_empty())
 }
 
+/// Everything is kept in a folder that the listener chose.
+pub fn has_own_folder() -> bool {
+    env::var_os(HOME_VAR).is_some()
+}
+
 /// Another place to look for updates, for trying them out. They have to be signed all the same.
 pub fn updates() -> Option<String> {
     env::var("AVOCADO_UPDATES").ok().filter(|url| !url.trim().is_empty())

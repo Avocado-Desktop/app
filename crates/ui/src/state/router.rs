@@ -1,5 +1,5 @@
 use avocado_innertube::Endpoint;
-use gpui_kit::Context;
+use gpui_kit::{Context, EventEmitter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -70,6 +70,10 @@ pub struct Router {
     at: usize,
     last: Visit,
 }
+/// The page that is open should show the list that this token stands for.
+pub struct ReloadSections(pub String);
+impl EventEmitter<ReloadSections> for Router {}
+
 impl Router {
     pub fn at(place: Place) -> Self {
         Self { entries: vec![Entry { visit: 0, place, watching: false }], at: 0, last: 0 }

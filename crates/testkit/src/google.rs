@@ -79,6 +79,12 @@ impl Respond for Answers {
                 } });
                 ok(json!({ "items": [entry, upgrade] }))
             }
+            "/youtubei/v1/browse" if known && body["continuation"] == "party" => {
+                let card = json!({ "musicTwoRowItemRenderer": { "title": { "runs": [{ "text": "Loud" }] } } });
+                ok(json!({ "continuationContents": { "sectionListContinuation": { "contents": [{ "musicCarouselShelfRenderer": {
+                    "contents": [card],
+                } }] } } }))
+            }
             "/youtubei/v1/browse" if known => {
                 let whose = body["context"]["user"]["onBehalfOfUser"].as_str().unwrap_or("mira").to_owned();
                 let playlist = json!({ "musicTwoRowItemRenderer": {
@@ -91,7 +97,10 @@ impl Respond for Answers {
                 } });
                 ok(json!({
                     "page": format!("{} of {whose}", body["browseId"].as_str().unwrap_or_default()),
-                    "contents": { "sectionListRenderer": { "contents": [shelf] } },
+                    "contents": { "sectionListRenderer": { "contents": [shelf], "header": { "chipCloudRenderer": { "chips": [{ "chipCloudChipRenderer": {
+                        "text": { "runs": [{ "text": "Party" }] },
+                        "navigationEndpoint": { "browseSectionListReloadEndpoint": { "continuation": { "reloadContinuationData": { "continuation": "party" } } } },
+                    } }] } } } },
                 }))
             }
             // The song is in there already

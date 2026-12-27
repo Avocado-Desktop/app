@@ -124,3 +124,19 @@ fn unsubscribing_is_a_question_and_own_playlists_have_a_header() {
     let Renderer::MusicResponsiveHeaderRenderer(header) = serde_json::from_value(own).unwrap() else { panic!("no header") };
     assert_eq!(header.title.plain(), "Mine");
 }
+
+#[test]
+fn what_other_commands_are_wrapped_around_is_found() {
+    let read = |json: Value| Endpoint::deserialize(json).unwrap();
+    let reload = json!({ "browseSectionListReloadEndpoint": { "continuation": { "reloadContinuationData": { "continuation": "t" } } } });
+    let commands = json!([{ "clickTrackingParams": "x", "musicCheckboxFormItemMutatedCommand": {} }, reload]);
+    for command in [
+        reload.clone(),
+        json!({ "commandExecutorCommand": { "commands": commands } }),
+        json!({ "executeEntityCommand": { "onDone": { "commandExecutorCommand": { "commands": commands } } } }),
+    ] {
+        assert_eq!(read(command), Endpoint::ReloadSections("t".into()));
+    }
+    let unknown = read(json!({ "executeEntityCommand": { "entityCommand": { "trackingParams": "x", "newCommand": {} } } }));
+    assert_eq!(unknown, Endpoint::Unknown("executeEntityCommand (entityCommand, newCommand)".into()));
+}

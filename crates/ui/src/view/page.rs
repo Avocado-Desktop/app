@@ -4,8 +4,8 @@ use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
 use anyhow::Result;
 use avocado_daemon::protocol::Part;
 use avocado_innertube::{
-    Endpoint, ListPart, MusicCarouselShelfBasicHeaderRenderer, MusicNavigationButtonRenderer, MusicResponsiveListItemRenderer,
-    MusicTwoRowItemRenderer, PageResponse, Renderer, Text,
+    ChipCloudChipRenderer, Endpoint, ListPart, MusicCarouselShelfBasicHeaderRenderer, MusicNavigationButtonRenderer,
+    MusicResponsiveListItemRenderer, MusicTwoRowItemRenderer, Only, PageResponse, Renderer, SectionListRenderer, Text,
 };
 use gpui_kit::{
     AnyElement, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ObjectFit,
@@ -435,6 +435,31 @@ impl Page {
         self.set_backdrop(backdrop, cx);
         cx.notify();
     }
+    /// Shows another list beneath the same filters, which `token` was asked for with.
+    pub fn reload(&mut self, mut response: PageResponse, token: &str, cx: &mut Context<Self>) {
+        if let Some(list) = std::mem::take(&mut response.continuation_contents).into_values().next() {
+            let filters = self.blocks.iter().find_map(|block| match &block.body {
+                Body::Node(node) if matches!(**node, Renderer::ChipCloudRenderer(_) | Renderer::MusicSideAlignedItemRenderer(_)) => {
+                    Some((**node).clone())
+                }
+                _ => None,
+            });
+            let header = list.header.or_else(|| {
+                let mut filters = filters?;
+                select(&mut filters, token);
+                Some(filters)
+            });
+            let contents = if list.contents.is_empty() { list.items } else { list.contents };
+            let sections = SectionListRenderer { contents, header, continuations: list.continuations };
+            response.contents = Some(Renderer::SectionListRenderer(Box::new(sections)));
+        }
+        let (title, backdrop) = (self.title.clone(), self.backdrop_url.clone());
+        self.replace(response, cx);
+        self.title = self.title.take().or(title);
+        if self.backdrop_url.is_none() {
+            self.set_backdrop(backdrop, cx);
+        }
+    }
     fn set_backdrop(&mut self, url: Option<String>, cx: &mut Context<Self>) {
         if url == self.backdrop_url {
             return;
@@ -845,6 +870,28 @@ impl Render for Page {
     }
 }
 
+/// Marks what was chosen among filters and orders that came before that.
+fn select(filters: &mut Renderer, token: &str) {
+    let chosen = |endpoint: &Option<Endpoint>| matches!(endpoint, Some(Endpoint::ReloadSections(own)) if own == token);
+    match filters {
+        Renderer::ChipCloudRenderer(cloud) => {
+            // An order leaves the filter as it is
+            let mine = |chip: &Only<ChipCloudChipRenderer>| chosen(&chip.navigation_endpoint) || chosen(&chip.on_deselected_command);
+            if cloud.chips.iter().any(mine) {
+                cloud.chips.iter_mut().for_each(|chip| chip.0.is_selected = !chip.is_selected && chosen(&chip.navigation_endpoint));
+            }
+        }
+        Renderer::MusicSideAlignedItemRenderer(sides) => {
+            sides.start_items.iter_mut().chain(&mut sides.end_items).for_each(|item| select(item, token));
+        }
+        Renderer::MusicSortFilterButtonRenderer(sort) => {
+            if let Some(option) = sort.menu.options.iter().find(|option| chosen(&option.selected_command)) {
+                sort.title = option.title.clone();
+            }
+        }
+        _ => {}
+    }
+}
 fn title_of(page: &PageResponse) -> Option<String> {
     if let Some(Renderer::MusicImmersiveHeaderRenderer(header)) = &page.header {
         return Some(header.title.plain());

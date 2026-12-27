@@ -15,7 +15,7 @@ data! {
         /// The key says which kind of list.
         continuation_contents: BTreeMap<String, ListPage>, on_response_received_actions: Vec<ReceivedAction>,
     }
-    ListPage { contents: Vec<Renderer>, items: Vec<Renderer>, continuations: Vec<crate::Continuation> }
+    ListPage { contents: Vec<Renderer>, items: Vec<Renderer>, continuations: Vec<crate::Continuation>, header: Option<Renderer> }
     ReceivedAction { append_continuation_items_action: Option<AppendItems> }
     AppendItems { continuation_items: Vec<Renderer> }
     SuggestionsResponse { contents: Vec<Only<SearchSuggestionsSectionRenderer>> }

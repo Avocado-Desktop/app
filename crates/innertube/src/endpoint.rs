@@ -34,6 +34,28 @@ impl Question {
         self.confirm_endpoint.as_ref().or_else(|| self.confirm_button.as_deref()?.action())
     }
 }
+/// They do something with others that are in them, next to what only the site itself knows the use of.
+const WRAPPERS: &[&str] = &["commandExecutorCommand", "executeEntityCommand"];
+
+fn is_action(name: &str) -> bool {
+    name.ends_with("Endpoint") || name.ends_with("Command")
+}
+/// A few of the names, to find out what is missing here. They tell nothing about the listener.
+fn names_in<'a>(node: &'a Value, names: &mut Vec<&'a str>) {
+    match node {
+        Value::Array(items) => items.iter().for_each(|item| names_in(item, names)),
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                if names.len() < 8 && !name.contains("racking") && !names.contains(&name.as_str()) {
+                    names.push(name);
+                }
+                names_in(value, names);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl QueueAddEndpoint {
     pub fn plays_next(&self) -> bool {
         self.queue_insert_position == "INSERT_AFTER_CURRENT_VIDEO"
@@ -75,6 +97,8 @@ pub enum Endpoint {
     Browse(BrowseEndpoint),
     Search(SearchEndpoint),
     Modal(Box<ModalEndpoint>),
+    /// Shows another list on the same page, as filters and orders do. With what to ask for it.
+    ReloadSections(String),
     Confirm(Box<Question>),
     Watch(WatchEndpoint),
     WatchPlaylist(WatchEndpoint),
@@ -117,6 +141,11 @@ impl Endpoint {
         }
         if let Some(v) = take("modalEndpoint") {
             return Self::Modal(read(v));
+        }
+        if let Some(v) = take("browseSectionListReloadEndpoint") {
+            let token = v.pointer("/continuation/reloadContinuationData/continuation").and_then(Value::as_str);
+            return token
+                .map_or_else(|| Self::Unknown("browseSectionListReloadEndpoint".into()), |token| Self::ReloadSections(token.into()));
         }
         if let Some(v) = take("confirmDialogEndpoint") {
             return Self::Confirm(Box::new(read::<ConfirmDialogEndpoint>(v).content.confirm_dialog_renderer));
@@ -184,8 +213,41 @@ impl Endpoint {
         if take("signInEndpoint").is_some() {
             return Self::SignIn;
         }
-        let name = map.keys().find(|key| key.ends_with("Endpoint") || key.ends_with("Command"));
+        for wrapper in WRAPPERS {
+            if let Some(v) = map.remove(*wrapper) {
+                let mut found = vec![];
+                Self::collect(&v, &mut found);
+                let leads = |it: &Self| matches!(it, Self::ReloadSections(_) | Self::Browse(_) | Self::Search(_));
+                let at = found.iter().position(leads).unwrap_or(0);
+                if at < found.len() {
+                    return found.swap_remove(at);
+                }
+                let mut names = vec![];
+                names_in(&v, &mut names);
+                return Self::Unknown(format!("{wrapper} ({})", names.join(", ")));
+            }
+        }
+        let name = map.keys().find(|key| is_action(key));
         Self::Unknown(name.cloned().unwrap_or_else(|| "unknown endpoint".into()))
+    }
+
+    /// Those with a meaning here that others are wrapped around.
+    fn collect(node: &Value, found: &mut Vec<Self>) {
+        match node {
+            Value::Array(items) => items.iter().for_each(|item| Self::collect(item, found)),
+            Value::Object(fields) => {
+                let mut plain = fields.clone();
+                plain.retain(|name, _| is_action(name) && !WRAPPERS.contains(&name.as_str()));
+                if !plain.is_empty() {
+                    match Self::from_map(plain) {
+                        Self::Unknown(_) => {}
+                        known => return found.push(known),
+                    }
+                }
+                fields.values().for_each(|value| Self::collect(value, found));
+            }
+            _ => {}
+        }
     }
 
     /// The song or list this would play.

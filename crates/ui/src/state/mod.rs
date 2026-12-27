@@ -18,7 +18,7 @@ pub use player::{Item, Player, PlayerEvent};
 pub use position::{PagePosition, Position, Restored};
 pub use prefs::{Prefs, START_PAGES, WindowSize, page_name, place_of};
 pub use profiles::{Profiles, ProfilesEvent, request};
-pub use router::{EXPLORE, LIBRARY, Place, Router, Visit};
+pub use router::{EXPLORE, LIBRARY, Place, ReloadSections, Router, Visit};
 pub use tasks::{TaskFinished, Tasks};
 
 use crate::net::Api;

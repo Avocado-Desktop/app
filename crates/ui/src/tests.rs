@@ -585,6 +585,12 @@ async fn a_profile_with_a_google_account(cx: &mut TestAppContext) {
         shows(window, "Profile: band") && stores(cx).profiles.read(cx).account() == Some("band (@band)")
     });
 
+    // A filter changes the list, and stays there itself
+    session.until("the filter", |window, _| shows(window, "Party"));
+    session.click("Party");
+    session.until("the other list", |window, _| shows(window, "Loud, ") && !shows(window, "Rain on Home, ") && shows(window, "Party"));
+    session.on_window(|_, cx| stores(cx).library.clone().update(cx, |_, cx| cx.emit(crate::state::LibraryEvent::PlaylistDeleted)));
+
     // YouTube goes on listing a deleted playlist, and it is on the page that is open
     session.until("the playlist", |window, _| shows(window, "Rain on Home, "));
     session.on_window(|_, cx| crate::actions::write("playlist/delete", serde_json::json!({ "playlistId": "PL1" }), "Playlist deleted", cx));

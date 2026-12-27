@@ -14,6 +14,8 @@ use gpui_kit::{
     px, relative,
 };
 
+use serde_json::json;
+
 use super::{
     guide::Guide,
     lock::LockScreen,
@@ -26,8 +28,8 @@ use super::{
 use crate::{
     actions::{self, CONTEXT, CloseWindow, Search},
     state::{
-        LibraryEvent, PagePosition, Place, PlayerEvent, Position, ProfilesEvent, Restored, TaskFinished, Visit, WindowSize, place_of,
-        stores, toast,
+        LibraryEvent, PagePosition, Place, PlayerEvent, Position, ProfilesEvent, ReloadSections, Restored, TaskFinished, Visit, WindowSize,
+        place_of, stores, toast,
     },
     theme::{Metrics, TOP_BAR, Typography, u},
 };
@@ -95,6 +97,7 @@ impl Shell {
         cx.observe(&stores.prefs, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.notices, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.library, |this, _, cx| this.remember(cx)).detach();
+        cx.subscribe(&stores.router, |this, _, ReloadSections(token), cx| this.reload_sections(token.clone(), cx)).detach();
         cx.subscribe(&stores.library, |this, _, event, cx| match event {
             LibraryEvent::Edited => this.refresh(false, cx),
             LibraryEvent::PlaylistDeleted => this.refresh(true, cx),
@@ -284,6 +287,33 @@ impl Shell {
                 match answer {
                     Ok(parts) => this.show(visit, place.is_search(), parts, cx),
                     Err(error) => this.failed = Some((visit, error.to_string().into())),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn reload_sections(&mut self, token: String, cx: &mut Context<Self>) {
+        self.request += 1;
+        self.loading = true;
+        let (request, visit) = (self.request, stores(cx).router.read(cx).visit());
+        let answer = stores(cx).api.post::<PageResponse>("browse", json!({ "continuation": token }));
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.request != request {
+                    return;
+                }
+                this.loading = false;
+                match answer {
+                    Ok(answer) => {
+                        if let Some(page) = this.page(visit) {
+                            page.clone().update(cx, |page, cx| page.reload(answer, &token, cx));
+                        }
+                    }
+                    // What was there still is
+                    Err(error) => toast(error.to_string(), cx),
                 }
                 cx.notify();
             });

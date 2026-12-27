@@ -1,8 +1,8 @@
 //! A client for the real API. Signed out, it has no cookies. Signed in, it is the listener's.
 mod account;
 mod api;
-mod entities;
 mod session;
+mod tidy;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -253,7 +253,7 @@ impl YouTube {
                 Reply::failure(409, message, "FAILED_PRECONDITION")
             }
             Ok(mut answer) => {
-                entities::fill_in(&mut answer.json);
+                tidy::tidy(&mut answer.json);
                 Reply { status: answer.status.as_u16(), json: answer.json }
             }
             Err(ApiError::SignedOut) => Reply::failure(401, SIGNED_OUT, "UNAUTHENTICATED"),

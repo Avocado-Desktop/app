@@ -110,6 +110,40 @@ impl Respond for Answers {
                     "secondaryContents": { "sectionListRenderer": { "contents": list } },
                 } } }))
             }
+            "/youtubei/v1/browse" if known && (body["browseId"] == "MPSPshow" || body["continuation"] == "oldest") => {
+                let runs = |text: &str| json!({ "runs": [{ "text": text }] });
+                let oldest = !body["continuation"].is_null();
+                let order = |name: &str| {
+                    json!({ "menuNavigationItemRenderer": { "text": runs(name), "navigationEndpoint": {
+                    "browseSectionListReloadEndpoint": { "continuation": { "reloadContinuationData": { "continuation": "oldest" } } },
+                } } })
+                };
+                let popup = json!({ "popup": { "menuPopupRenderer": { "items": [order("Latest"), order("Oldest")] } } });
+                let header = json!({ "chipCloudRenderer": { "chips": [{ "chipCloudChipRenderer": {
+                    "text": runs(if oldest { "Oldest" } else { "Latest" }), "navigationEndpoint": { "openPopupAction": popup },
+                } }] } });
+                let list = json!([{ "musicMultiRowListItemRenderer": {
+                    "title": runs(if oldest { "Episode 1" } else { "Episode 9" }), "description": runs("What it is about"),
+                } }]);
+                ok(if oldest {
+                    // As the real one does it
+                    json!({ "continuationContents": {
+                        "sectionListContinuation": { "header": header }, "musicShelfContinuation": { "contents": list },
+                    } })
+                } else {
+                    json!({ "contents": { "sectionListRenderer": {
+                        "header": header, "contents": [{ "musicShelfRenderer": { "contents": list } }],
+                    } } })
+                })
+            }
+            "/youtubei/v1/browse" if known && body["browseId"] == "MPTCsong" => {
+                let part = json!({ "dismissableDialogContentSectionRenderer": {
+                    "title": { "runs": [{ "text": "Written by" }] }, "subtitle": { "runs": [{ "text": "Mira" }] },
+                } });
+                ok(json!({ "onResponseReceivedActions": [{ "openPopupAction": { "popup": { "dismissableDialogRenderer": {
+                    "title": "Song credits", "sections": [part],
+                } } } }] }))
+            }
             "/youtubei/v1/browse" if known => {
                 let whose = body["context"]["user"]["onBehalfOfUser"].as_str().unwrap_or("mira").to_owned();
                 let playlist = json!({ "musicTwoRowItemRenderer": {

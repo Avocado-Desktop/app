@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::{
-    AddToPlaylistRenderer, ChipCloudRenderer, Endpoint, MusicQueueHeaderRenderer, MusicQueueRenderer, MusicThumbnailRenderer, Only,
-    PlaylistPanelRenderer, Renderer, SearchSuggestionsSectionRenderer, TabRenderer, lenient::data,
+    AddToPlaylistRenderer, ChipCloudRenderer, DismissableDialogRenderer, Endpoint, GridRenderer, MusicPlaylistShelfRenderer,
+    MusicQueueHeaderRenderer, MusicQueueRenderer, MusicShelfRenderer, MusicThumbnailRenderer, Only, PlaylistPanelRenderer, Renderer,
+    SearchSuggestionsSectionRenderer, SectionListRenderer, TabRenderer, lenient::data,
 };
 
 data! {
@@ -16,7 +17,9 @@ data! {
         continuation_contents: BTreeMap<String, ListPage>, on_response_received_actions: Vec<ReceivedAction>,
     }
     ListPage { contents: Vec<Renderer>, items: Vec<Renderer>, continuations: Vec<crate::Continuation>, header: Option<Renderer> }
-    ReceivedAction { append_continuation_items_action: Option<AppendItems> }
+    ReceivedAction { append_continuation_items_action: Option<AppendItems>, open_popup_action: Option<PopupAction> }
+    PopupAction { popup: Popup }
+    Popup { dismissable_dialog_renderer: Option<DismissableDialogRenderer> }
     AppendItems { continuation_items: Vec<Renderer> }
     SuggestionsResponse { contents: Vec<Only<SearchSuggestionsSectionRenderer>> }
     NextResponse { contents: Option<Renderer>, current_video_endpoint: Option<Endpoint>, continuation_contents: Option<NextContents> }
@@ -45,7 +48,7 @@ impl ListPart {
     pub fn new(mut items: Vec<Renderer>, continuations: &[crate::Continuation]) -> Self {
         // A list can end in a node that only says how to ask for the rest
         let token = match items.pop_if(|last| matches!(last, Renderer::ContinuationItemRenderer(_))) {
-            Some(Renderer::ContinuationItemRenderer(last)) => last.continuation_endpoint.continuation_command.map(|c| c.token),
+            Some(Renderer::ContinuationItemRenderer(last)) => last.continuation_endpoint.into_token(),
             _ => continuations.first().and_then(|c| c.token()).map(Into::into),
         };
         Self { items, token }
@@ -64,6 +67,32 @@ impl PageResponse {
             _ => return None,
         };
         (!words.trim().is_empty()).then_some(words)
+    }
+    /// Of a request for other sections on the same page, as filters and orders make. The header and what is beneath it can come apart.
+    pub fn into_sections(&mut self) -> Option<SectionListRenderer> {
+        let mut parts = std::mem::take(&mut self.continuation_contents);
+        let mut list = SectionListRenderer::default();
+        let known = parts.len();
+        if let Some(page) = parts.remove("sectionListContinuation") {
+            list = SectionListRenderer { contents: page.contents, header: page.header, continuations: page.continuations };
+        }
+        for (kind, ListPage { contents, items, continuations, header }) in parts {
+            list.contents.push(match kind.as_str() {
+                "gridContinuation" => Renderer::GridRenderer(Box::new(GridRenderer { items, header, continuations, ..Default::default() })),
+                "musicPlaylistShelfContinuation" => Renderer::MusicPlaylistShelfRenderer(Box::new(MusicPlaylistShelfRenderer {
+                    contents,
+                    header,
+                    continuations,
+                    ..Default::default()
+                })),
+                _ => Renderer::MusicShelfRenderer(Box::new(MusicShelfRenderer { contents, continuations, ..Default::default() })),
+            });
+        }
+        (known > 0).then_some(list)
+    }
+    /// The credits of a song.
+    pub fn into_dialog(self) -> Option<DismissableDialogRenderer> {
+        self.on_response_received_actions.into_iter().find_map(|action| action.open_popup_action?.popup.dismissable_dialog_renderer)
     }
     /// Of a continuation request.
     pub fn into_next_part(self) -> ListPart {

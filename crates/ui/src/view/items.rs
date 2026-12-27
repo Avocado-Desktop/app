@@ -2,7 +2,8 @@
 use std::rc::Rc;
 
 use avocado_innertube::{
-    LikeStatus, MusicItemThumbnailOverlayRenderer, MusicNavigationButtonRenderer, MusicResponsiveListItemRenderer, MusicTwoRowItemRenderer,
+    LikeStatus, MusicItemThumbnailOverlayRenderer, MusicMultiRowListItemRenderer, MusicNavigationButtonRenderer,
+    MusicResponsiveListItemRenderer, MusicTwoRowItemRenderer,
 };
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement,
@@ -11,8 +12,9 @@ use gpui_kit::{
 };
 
 use super::{
-    menu::{MenuOf, menu_button_watched, thumbs, with_context_menu},
-    parts::{PlayLook, Round, badges, has_badges, is_circle, is_current, later, play_button, tabular, thumbnail, veil},
+    menu::{MenuOf, menu_button, menu_button_watched, thumbs, with_context_menu},
+    nodes::joined,
+    parts::{Corners, PlayLook, Round, badges, has_badges, is_circle, is_current, later, picture, play_button, tabular, thumbnail, veil},
     text::{rich, set},
 };
 use crate::{
@@ -201,6 +203,16 @@ fn build_row(id: ElementId, data: &Rc<MusicResponsiveListItemRenderer>, look: Ro
             })
             .children(data.overlay.as_deref().map(|data| overlay(data, lead, group.clone(), focused, cx)))
     });
+    let place = data.custom_index_column.as_deref().map(|place| {
+        let color = match place.icon_color_style.as_deref() {
+            Some(style) if style.ends_with("GREEN") => theme.success,
+            Some(style) if style.ends_with("RED") => theme.danger,
+            _ => muted,
+        };
+        let moved = place.icon.as_ref().and_then(|icon| find_icon(&icon.icon_type, 12.)).map(|icon| icon.text_color(color));
+        let number = tabular(div().min_w(u(20.)).text_center().font_weight(FontWeight::MEDIUM).child(place.text.plain()));
+        div().flex().flex_none().items_center().gap_1().child(number).children(moved)
+    });
     let open = data.navigation_endpoint.clone();
     // A title without a link of its own opens the whole row
     let title = title.map(|text| {
@@ -294,10 +306,83 @@ fn build_row(id: ElementId, data: &Rc<MusicResponsiveListItemRenderer>, look: Ro
             set(&state, (focus, Attention { hovered: *hovered, ..attention }), cx);
         })
         .when_some(open, |this, open| this.on_click(move |_, window, cx| dispatch(&open, None, window, cx)))
+        .children(place)
         .children(picture)
         .child(columns.flex_1().min_w_0())
         .child(end);
     with_context_menu(row, menu)
+}
+
+/// An episode of a podcast: a wide picture next to what it is about.
+pub fn episode(id: impl Into<ElementId>, data: &MusicMultiRowListItemRenderer, width: f32) -> AnyElement {
+    let (id, data) = (id.into(), data.clone());
+    later(move |window, cx| build_episode(id, &data, width, window, cx))
+}
+fn build_episode(id: ElementId, data: &MusicMultiRowListItemRenderer, width: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+    let theme = cx.theme().clone();
+    let focus = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+    let focused = focus.contains_focused(window, cx) && window.last_input_was_keyboard();
+    let group: SharedString = "row".into();
+    let menu = data.menu.as_ref().map(|menu| MenuOf::Own(Rc::new((**menu).clone())));
+    let progress = data.playback_progress.as_deref();
+    let heard = progress.map_or(0., |progress| progress.playback_progress_percentage as f32 / 100.).clamp(0., 1.);
+    let line = joined(data.subtitle.as_ref(), progress.and_then(|progress| progress.playback_progress_text.as_ref()));
+    let wide = if width < 480. { 112. } else { 160. };
+    let art = data.thumbnail.as_deref().map(|art| {
+        div()
+            .relative()
+            .flex_none()
+            .w(u(wide))
+            .h(u(wide * 9. / 16.))
+            .overflow_hidden()
+            .rounded(theme.radius)
+            // The pictures are wide, and would only be made smaller for their sides
+            .child(picture(art.thumbnail.at_least(320.), Corners::Radius(4.), false, cx))
+            .children(data.overlay.as_deref().map(|data| overlay(data, 48., group.clone(), focused, cx)))
+            .when(heard > 0., |this| {
+                let bar = div().absolute().left_0().bottom_0().h(u(4.));
+                this.child(bar.w_full().bg(theme.secondary_hover))
+                    .child(div().absolute().left_0().bottom_0().h(u(4.)).w(relative(heard)).bg(theme.primary))
+            })
+    });
+    let muted = || div().text_sm().text_color(theme.muted_foreground);
+    let about = data.description.as_ref().filter(|text| !text.is_empty());
+    let text = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(div().font_weight(FontWeight::MEDIUM).line_clamp(2).text_ellipsis().child(rich("title", [&data.title])))
+        .children(line.map(|line| muted().truncate().child(rich("line", [&line]))))
+        .children(about.map(|about| muted().line_clamp(2).text_ellipsis().child(about.plain())));
+    let button = menu.clone().and_then(|menu| menu_button("menu", menu, Round::of(40., 22.), cx));
+    let open = data.on_tap.clone();
+    let row = div()
+        .id(id)
+        .test_support()
+        .group(group)
+        .flex()
+        .items_center()
+        .gap_4()
+        .w_full()
+        .py_3()
+        .px_2()
+        .border_b_1()
+        .border_color(theme.border)
+        .track_focus(&focus)
+        .tab_index(0)
+        .role(Role::ListItem)
+        .aria_label(data.title.plain())
+        .focus_visible(|s| s.bg(theme.list_active))
+        .when_some(open, |this, open| this.on_click(move |_, window, cx| dispatch(&open, None, window, cx)))
+        .children(art)
+        .child(text)
+        .children(button);
+    match menu {
+        Some(menu) => with_context_menu(row, menu),
+        None => row.into_any_element(),
+    }
 }
 
 /// A genre, mood or shortcut, with a stripe in its own colour.

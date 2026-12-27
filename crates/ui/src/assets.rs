@@ -40,6 +40,8 @@ const ALIASES: &[(&str, &str)] = &[
     ("UNFAVORITE", "LIKE_ON"),
     ("BOOKMARK_BORDER", "TAB_BOOKMARK"),
     ("BOOKMARK", "TAB_BOOKMARK_ON"),
+    ("INFO", "INFO_OUTLINE"),
+    ("PLAYLIST_ADD", "ADD_TO_PLAYLIST"),
     ("LIBRARY_ADD", "TAB_BOOKMARK"),
     ("LIBRARY_SAVED", "TAB_BOOKMARK_ON"),
 ];

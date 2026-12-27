@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use avocado_innertube::{
     ButtonRenderer, ChipCloudChipRenderer, Endpoint, MessageRenderer, MusicCardShelfRenderer, MusicDescriptionShelfRenderer,
-    MusicImmersiveHeaderRenderer, MusicResponsiveHeaderRenderer, MusicTastebuilderShelfRenderer, Renderer, SubscribeButtonRenderer, Text,
-    ToggleButtonRenderer,
+    MusicImmersiveHeaderRenderer, MusicResponsiveHeaderRenderer, MusicTastebuilderShelfRenderer, MusicVisualHeaderRenderer, Renderer,
+    SubscribeButtonRenderer, Text, ToggleButtonRenderer,
 };
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
@@ -16,9 +16,12 @@ use gpui_kit::{
 
 use super::{
     dialogs::{self, Dialog},
-    items::{RowLook, navigation_button, row},
+    items::{RowLook, episode, navigation_button, row},
     menu::{MenuOf, menu_button, menu_item},
-    parts::{Corners, Pill, PlayLook, Round, colored, later, picture, pill, play_button, round_with, text_pill, thumbnail},
+    parts::{
+        Corners, Pill, PlayLook, Round, badges, colored, has_badges, later, picture, pill, play_button, round, round_with, text_pill,
+        thumbnail,
+    },
     text::{rich, set},
 };
 use crate::{
@@ -72,9 +75,12 @@ pub fn node(id: Id, data: &Renderer, env: Env, window: &mut Window, cx: &mut App
         }
         Renderer::MusicSortFilterButtonRenderer(sort) => {
             let title = sort.title.plain();
-            let options = sort.menu.options.iter().map(|option| {
-                let name = option.title.plain();
-                Choice { selected: name == title, name, endpoint: option.selected_command.clone() }
+            let options = sort.menu.options.iter().filter_map(|option| match option {
+                Renderer::MusicMultiSelectMenuItemRenderer(option) => {
+                    let name = option.title.plain();
+                    Some(Choice { selected: name == title, name, endpoint: option.selected_command.clone() })
+                }
+                _ => None,
             });
             let label = sort.accessibility.as_ref().map_or(title.clone(), |a| a.accessibility_data.label.clone());
             let options = options.collect();
@@ -127,6 +133,8 @@ pub fn node(id: Id, data: &Renderer, env: Env, window: &mut Window, cx: &mut App
         Renderer::MusicTastebuilderShelfRenderer(data) => tastebuilder(id, data, cx),
         Renderer::MusicCardShelfRenderer(data) => card_shelf(id, data, env, window, cx),
         Renderer::MusicResponsiveHeaderRenderer(data) => responsive_header(id, data, env, window, cx),
+        Renderer::MusicVisualHeaderRenderer(data) => channel_header(id, data, env, window, cx),
+        Renderer::MusicMultiRowListItemRenderer(data) => episode(id, data, env.width),
         Renderer::MusicImmersiveHeaderRenderer(data) => immersive_header(id, data, env, window, cx),
         other => div()
             .px_3()
@@ -189,7 +197,22 @@ pub fn chip(id: impl Into<ElementId>, data: &ChipCloudChipRenderer, look: ChipLo
     };
     let endpoint = data.on_deselected_command.as_ref().filter(|_| data.is_selected).or(data.navigation_endpoint.as_ref()).cloned();
     let name = data.text.as_ref().map(Text::plain).unwrap_or_default();
-    colored(id, fill, hover, color, cx)
+    let menu = match &endpoint {
+        Some(Endpoint::Menu(items)) => Some(items.iter().filter_map(|item| match item {
+            Renderer::MenuNavigationItemRenderer(item) => Some(Choice {
+                name: item.text.plain(),
+                selected: item.icon.as_ref().is_some_and(|icon| icon.icon_type == "CHECK"),
+                endpoint: item.navigation_endpoint.clone(),
+            }),
+            _ => None,
+        })),
+        _ => None,
+    };
+    let menu: Option<Vec<_>> = menu.map(Iterator::collect);
+    let glyph = data.icon.as_ref().and_then(|icon| find_icon(&icon.icon_type, 20.));
+    // An arrow for the menu comes last
+    let (before, after) = if menu.is_some() { (None, glyph) } else { (glyph, None) };
+    let button = colored(id, fill, hover, color, cx)
         .rounded(px(look.radius))
         .h(u(look.height))
         .px_3()
@@ -197,8 +220,13 @@ pub fn chip(id: impl Into<ElementId>, data: &ChipCloudChipRenderer, look: ChipLo
         .when(look.solid, |this| this.font_weight(FontWeight::MEDIUM))
         .toggled(data.is_selected)
         .accessibility_label(name.clone())
-        .children(data.icon.as_ref().and_then(|icon| find_icon(&icon.icon_type, 20.)))
+        .children(before)
         .when(!name.is_empty(), |this| this.child(name))
+        .children(after);
+    if let Some(menu) = menu {
+        return choices(button, menu);
+    }
+    button
         .on_click(move |_, window, cx| {
             if let Some(endpoint) = &endpoint {
                 dispatch(endpoint, None, window, cx);
@@ -246,7 +274,9 @@ fn toggle_button(id: Id, data: &ToggleButtonRenderer, window: &mut Window, cx: &
     let button = if name.is_empty() {
         let theme = cx.theme();
         let look = Round::of(40., 20.).fill(theme.secondary).hover(theme.secondary_hover);
-        round_with(id, glyph.unwrap_or_default(), "Save to library", look, cx)
+        let label = if on { &data.toggled_tooltip } else { &data.default_tooltip };
+        let label = label.clone().unwrap_or_else(|| "Save to library".into());
+        round_with(id, glyph.unwrap_or_default(), label.clone(), look, cx).tooltip(label)
     } else {
         pill(id, Pill::Filled, cx).accessibility_label(name.clone()).children(glyph).child(name)
     };
@@ -416,6 +446,8 @@ fn card_shelf(id: Id, data: &MusicCardShelfRenderer, env: Env, window: &mut Wind
                 .children(subtitle.map(|text| div().text_color(theme.muted_foreground).line_clamp(2).text_ellipsis().child(text)))
                 .child(div().flex().flex_wrap().gap_2().mt_3().children(buttons)),
         );
+    let menu = data.menu.as_ref().and_then(|menu| menu_button("menu", MenuOf::Own(Rc::new((**menu).clone())), Round::of(40., 22.), cx));
+    let main = main.children(menu);
     let songs: Vec<_> = data
         .contents
         .iter()
@@ -450,8 +482,15 @@ fn responsive_header(id: Id, data: &MusicResponsiveHeaderRenderer, env: Env, win
     let owner = owner.and_then(|owner| Some((owner.text.as_ref()?.content.clone(), owner.avatars.first())));
     let muted = || div().text_color(theme.muted_foreground);
     let by = data.strapline_text_one.as_ref().map(|text| rich("by", [text]));
+    let by_art = data.strapline_thumbnail.as_deref().map(|art| {
+        let url = art.thumbnail.at_least(48.);
+        div().size(u(24.)).flex_none().child(picture(url, Corners::Circle, false, cx))
+    });
     let title = rich("title", [&data.title]);
-    let subtitle = data.subtitle.as_ref().map(|text| rich("subtitle", [text]));
+    // How long an episode is comes as a line of its own, which starts with its separator
+    let length = data.progress.as_ref().and_then(|progress| progress.playback_progress_text.as_ref());
+    let subtitle = joined(data.subtitle.as_ref(), length).map(|text| rich("subtitle", [&text]));
+    let marked = has_badges(&data.subtitle_badge).then(|| badges(&data.subtitle_badge));
     let second = data.second_subtitle.as_ref().map(|text| rich("second", [text]));
     let about = data.description.as_ref().map(|about| description(("about", 0), about));
     // Next to many others, the play button is one of them, or the row would be too wide
@@ -470,7 +509,7 @@ fn responsive_header(id: Id, data: &MusicResponsiveHeaderRenderer, env: Env, win
         .flex_col()
         .items_center()
         .text_center()
-        .children(by.map(|by| div().mb_4().child(by)))
+        .children(by.map(|by| div().flex().items_center().justify_center().gap_2().max_w_full().mb_4().children(by_art).child(by)))
         .children(data.thumbnail.as_deref().map(|data| div().size(u(art)).child(thumbnail(data, 12., cx))))
         .child(div().display(28.).mt_4().mb_2().child(title))
         .children(owner.map(|(name, photo)| {
@@ -478,10 +517,33 @@ fn responsive_header(id: Id, data: &MusicResponsiveHeaderRenderer, env: Env, win
             let photo = photo.map(|photo| div().size(u(24.)).child(picture(Some(&photo.url), Corners::Circle, false, cx)));
             div().flex().items_center().gap_2().mt_1().mb_3().text_xs().children(photo).child(name)
         }))
-        .children(subtitle.map(|text| muted().child(text)))
+        .children(subtitle.map(|text| muted().flex().items_center().justify_center().gap_1().children(marked).child(text)))
         .children(second.map(|text| muted().child(text)))
         .children(about.map(|about| div().w_full().mt_2().child(about)))
         .child(div().flex().items_center().map(|row| if many { row.gap_4() } else { row.gap_8() }).mt_4().children(buttons))
+        .into_any_element()
+}
+
+/// One line out of two parts, the second of which brings its separator.
+pub fn joined(first: Option<&Text>, second: Option<&Text>) -> Option<Text> {
+    let runs: Vec<_> = [first, second].into_iter().flatten().flat_map(|text| text.runs.iter().cloned()).collect();
+    (!runs.is_empty()).then_some(Text { runs })
+}
+
+/// Of a channel with nothing but a small picture.
+fn channel_header(id: Id, data: &MusicVisualHeaderRenderer, env: Env, window: &mut Window, cx: &mut App) -> AnyElement {
+    let art = data.foreground_thumbnail.as_deref().map(|art| div().size(u(96.)).flex_none().child(thumbnail(art, 48., cx)));
+    let subscribe = data.subscription_button.as_ref().and_then(|data| node(("subscribe", 0), data, env, window, cx));
+    let others = data.menu.as_ref().map(|menu| nodes("button", &menu.top_level_buttons, env, window, cx)).unwrap_or_default();
+    let menu = data.menu.as_ref().and_then(|menu| menu_button("menu", MenuOf::Own(Rc::new((**menu).clone())), Round::of(40., 22.), cx));
+    let buttons = div().flex().flex_wrap().items_center().gap_2().mt_3().children(subscribe).children(others).children(menu);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_6()
+        .children(art)
+        .child(div().flex_1().min_w_0().child(div().display(34.).truncate().child(rich("title", [&data.title]))).child(buttons))
         .into_any_element()
 }
 
@@ -524,6 +586,10 @@ fn immersive_header(id: Id, data: &MusicImmersiveHeaderRenderer, env: Env, windo
     let radio = named("radio", &data.start_radio_button, window, cx);
     let subscribe = named("subscribe", &data.subscription_button, window, cx);
     let menu = data.menu.as_ref().and_then(|menu| menu_button("menu", MenuOf::Own(Rc::new((**menu).clone())), Round::of(40., 22.), cx));
+    let share = data.share_endpoint.clone().map(|share| {
+        let button = round("share", "SHARE", "Share", Round::of(40., 22.), cx).tooltip("Share");
+        button.on_click(move |_, window, cx| dispatch(&share, None, window, cx))
+    });
     div()
         .id(id)
         .relative()
@@ -557,6 +623,7 @@ fn immersive_header(id: Id, data: &MusicImmersiveHeaderRenderer, env: Env, windo
                         .children(play)
                         .children(radio)
                         .children(subscribe)
+                        .children(share)
                         .children(menu),
                 ),
         )

@@ -46,6 +46,13 @@ async fn real_answers_are_understood() {
         ("browse", json!({ "browseId": "FEmusic_home" })),
         ("browse", json!({ "browseId": "FEmusic_explore" })),
         ("search", json!({ "query": "daft punk" })),
+        ("browse", json!({ "browseId": "FEmusic_charts" })),
+        ("browse", json!({ "browseId": "FEmusic_moods_and_genres" })),
+        // A podcast, one of its episodes, a channel and the credits of a song
+        ("browse", json!({ "browseId": "MPSPPLk1Sqn_f33KuWf3tW9BBe_4TP7x8l0m3T" })),
+        ("browse", json!({ "browseId": "MPED3B2HRPuwylE" })),
+        ("browse", json!({ "browseId": "UCbjpJn-Cr8z1qgglvFZDA_g" })),
+        ("browse", json!({ "browseId": "MPTC0Tl08kTvod0" })),
         ("next", json!({ "videoId": "dQw4w9WgXcQ", "playlistId": "RDAMVMdQw4w9WgXcQ" })),
     ] {
         let reply = youtube.forward(endpoint, body.as_object().unwrap().clone()).await;
@@ -123,6 +130,23 @@ fn unsubscribing_is_a_question_and_own_playlists_have_a_header() {
     let own = json!({ "musicEditablePlaylistDetailHeaderRenderer": { "header": header, "editHeader": {} } });
     let Renderer::MusicResponsiveHeaderRenderer(header) = serde_json::from_value(own).unwrap() else { panic!("no header") };
     assert_eq!(header.title.plain(), "Mine");
+}
+
+#[test]
+fn the_next_part_can_be_one_of_several_commands() {
+    let command = json!({ "continuationCommand": { "token": "t" } });
+    for endpoint in [command.clone(), json!({ "commandExecutorCommand": { "commands": [{ "someCommand": {} }, command] } })] {
+        let last = Renderer::deserialize(json!({ "continuationItemRenderer": { "continuationEndpoint": endpoint } })).unwrap();
+        assert_eq!(ListPart::new(vec![last], &[]).token.as_deref(), Some("t"));
+    }
+}
+
+#[test]
+fn an_odd_item_does_not_take_the_others_with_it() {
+    let chip = json!({ "chipCloudChipRenderer": { "text": { "simpleText": "Fine" } } });
+    let cloud = ChipCloudRenderer::deserialize(json!({ "chips": [{ "somethingNewRenderer": {} }, chip] })).unwrap();
+    assert_eq!(cloud.chips.iter().map(|chip| chip.text.as_ref().unwrap().plain()).collect::<Vec<_>>(), ["Fine"]);
+    assert_eq!(take_problems().len(), 1);
 }
 
 #[test]

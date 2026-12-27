@@ -401,6 +401,8 @@ impl Keeping {
         if endpoint != "browse" {
             return None;
         }
+        // Decides what is on the page as well
+        let chosen = body.get("formData").map(Value::to_string).unwrap_or_default();
         let (id, params, continuation) = (field("browseId"), field("params"), field("continuation"));
         let (shelf, lasts) = match id {
             // Belongs to a page that is no older
@@ -411,7 +413,11 @@ impl Keeping {
             _ if id.starts_with("VL") => (Shelf::Shared, 30 * MINUTE),
             _ => (Shelf::Shared, DAY),
         };
-        Some(Self { shelf, key: [id, params, continuation].join(" "), lasts })
+        let mut key = [id, params, continuation].join(" ");
+        if !chosen.is_empty() {
+            key = format!("{key} {chosen}");
+        }
+        Some(Self { shelf, key, lasts })
     }
 }
 
@@ -587,5 +593,14 @@ mod tests {
         session.report_plays().await;
         assert_eq!((server.deeds().plays.len(), store.owed_play()), (2, None));
         assert_eq!(store.plays(1), [song(2)]);
+    }
+
+    #[test]
+    fn the_charts_of_two_countries_are_kept_apart() {
+        let key = |body: Value| Keeping::of("browse", body.as_object().unwrap()).unwrap().key;
+        let country = |code: &str| key(json!({ "browseId": "FEmusic_charts", "formData": { "selectedValues": [code] } }));
+        assert_ne!(country("JP"), country("AR"));
+        // As pages were kept before there were any
+        assert_eq!(key(json!({ "browseId": "FEmusic_charts" })), "FEmusic_charts  ");
     }
 }

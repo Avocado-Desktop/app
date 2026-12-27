@@ -170,10 +170,10 @@ renderers! {
         num_items_per_column: Option<String>,
     }
     MusicCarouselShelfBasicHeaderRenderer = "musicCarouselShelfBasicHeaderRenderer" {
-        title: Text, strapline: Option<Text>, more_content_button: Option<Only<ButtonRenderer>>,
+        thumbnail: Option<Only<MusicThumbnailRenderer>>, title: Text, strapline: Option<Text>, more_content_button: Option<Only<ButtonRenderer>>,
     }
     MusicShelfRenderer = "musicShelfRenderer" {
-        title: Option<Text>, contents: Vec<Renderer>, bottom_text: Option<Text>, bottom_endpoint: Option<Endpoint>, continuations: Vec<Continuation>,
+        title: Option<Text>, subheaders: Vec<Renderer>, contents: Vec<Renderer>, bottom_text: Option<Text>, bottom_endpoint: Option<Endpoint>, continuations: Vec<Continuation>,
     }
     MusicPlaylistShelfRenderer = "musicPlaylistShelfRenderer" {
         playlist_id: String, contents: Vec<Renderer>, header: Option<Renderer>, continuations: Vec<Continuation>,
@@ -188,7 +188,8 @@ renderers! {
     MusicSortFilterButtonRenderer = "musicSortFilterButtonRenderer" {
         title: Text, menu: Only<MusicMultiSelectMenuRenderer>, accessibility: Option<Accessibility>,
     }
-    MusicMultiSelectMenuRenderer = "musicMultiSelectMenuRenderer" { options: Vec<Only<MusicMultiSelectMenuItemRenderer>> }
+    MusicMultiSelectMenuRenderer = "musicMultiSelectMenuRenderer" { options: Vec<Renderer> }
+    MusicMenuItemDividerRenderer = "musicMenuItemDividerRenderer" {}
     MusicMultiSelectMenuItemRenderer = "musicMultiSelectMenuItemRenderer" { title: Text, selected_command: Option<Endpoint> }
     SortFilterSubMenuRenderer = "sortFilterSubMenuRenderer" { sub_menu_items: Vec<SubMenuItem>, accessibility: Option<Accessibility> }
     MusicShelfDividerRenderer = "musicShelfDividerRenderer" {}
@@ -204,15 +205,25 @@ renderers! {
     }
     MusicResponsiveListItemRenderer = "musicResponsiveListItemRenderer" {
         thumbnail: Option<Only<MusicThumbnailRenderer>>, overlay: Option<Only<MusicItemThumbnailOverlayRenderer>>, index: Option<Text>,
+        custom_index_column: Option<Only<MusicCustomIndexColumnRenderer>>,
         flex_columns: Vec<Only<MusicResponsiveListItemFlexColumnRenderer>>, fixed_columns: Vec<Only<MusicResponsiveListItemFixedColumnRenderer>>,
         badges: Vec<Renderer>, playlist_item_data: Option<PlaylistItemData>, flex_column_display_style: Option<String>, item_height: Option<String>,
         menu: Option<Only<MenuRenderer>>, navigation_endpoint: Option<Endpoint>,
     }
     MusicResponsiveListItemFlexColumnRenderer = "musicResponsiveListItemFlexColumnRenderer" { text: Option<Text> }
     MusicResponsiveListItemFixedColumnRenderer = "musicResponsiveListItemFixedColumnRenderer" { text: Option<Text> }
+    /// The place in a chart, and where it moved since.
+    MusicCustomIndexColumnRenderer = "musicCustomIndexColumnRenderer" { text: Text, icon: Option<Icon>, icon_color_style: Option<String> }
+    /// An episode of a podcast.
+    MusicMultiRowListItemRenderer = "musicMultiRowListItemRenderer" {
+        thumbnail: Option<Only<MusicThumbnailRenderer>>, overlay: Option<Only<MusicItemThumbnailOverlayRenderer>>, title: Text,
+        second_title: Option<Text>, subtitle: Option<Text>, description: Option<Text>, on_tap: Option<Endpoint>,
+        menu: Option<Only<MenuRenderer>>, playback_progress: Option<Only<MusicPlaybackProgressRenderer>>,
+    }
+    MusicPlaybackProgressRenderer = "musicPlaybackProgressRenderer" { playback_progress_percentage: f64, playback_progress_text: Option<Text> }
     MusicCardShelfRenderer = "musicCardShelfRenderer" {
         thumbnail: Option<Only<MusicThumbnailRenderer>>, title: Text, subtitle: Option<Text>, contents: Vec<Renderer>,
-        buttons: Vec<Only<ButtonRenderer>>, on_tap: Option<Endpoint>,
+        buttons: Vec<Only<ButtonRenderer>>, on_tap: Option<Endpoint>, menu: Option<Only<MenuRenderer>>,
     }
     MusicNavigationButtonRenderer = "musicNavigationButtonRenderer" {
         button_text: Text, solid: Option<Solid>, icon_style: Option<IconStyle>, click_command: Option<Endpoint>,
@@ -221,12 +232,19 @@ renderers! {
     // Headers and text
     MusicResponsiveHeaderRenderer = "musicResponsiveHeaderRenderer" {
         thumbnail: Option<Only<MusicThumbnailRenderer>>, title: Text, subtitle: Option<Text>, second_subtitle: Option<Text>,
-        strapline_text_one: Option<Text>, description: Option<Only<MusicDescriptionShelfRenderer>>, buttons: Vec<Renderer>, facepile: Option<Facepile>,
+        strapline_text_one: Option<Text>, strapline_thumbnail: Option<Only<MusicThumbnailRenderer>>, subtitle_badge: Vec<Renderer>,
+        progress: Option<Only<MusicPlaybackProgressRenderer>>, description: Option<Only<MusicDescriptionShelfRenderer>>, buttons: Vec<Renderer>, facepile: Option<Facepile>,
     }
     MusicHeaderRenderer = "musicHeaderRenderer" { title: Text }
     MusicImmersiveHeaderRenderer = "musicImmersiveHeaderRenderer" {
         title: Text, description: Option<Text>, thumbnail: Option<Only<MusicThumbnailRenderer>>, play_button: Option<Renderer>,
         start_radio_button: Option<Renderer>, monthly_listener_count: Option<Text>, subscription_button: Option<Renderer>, menu: Option<Only<MenuRenderer>>,
+        share_endpoint: Option<Endpoint>,
+    }
+    /// Of a channel that isn't an artist's.
+    MusicVisualHeaderRenderer = "musicVisualHeaderRenderer" {
+        title: Text, thumbnail: Option<Only<MusicThumbnailRenderer>>, foreground_thumbnail: Option<Only<MusicThumbnailRenderer>>,
+        subscription_button: Option<Renderer>, menu: Option<Only<MenuRenderer>>,
     }
     MusicDescriptionShelfRenderer = "musicDescriptionShelfRenderer" {
         header: Option<Text>, subheader: Option<Text>, description: Text, footer: Option<Text>, shelf_style: Option<String>,
@@ -240,12 +258,13 @@ renderers! {
     MessageSubtextRenderer = "messageSubtextRenderer" { text: Text }
 
     // Atoms
-    MusicThumbnailRenderer = "musicThumbnailRenderer" { thumbnail: ThumbnailList, thumbnail_crop: Option<String>, thumbnail_scale: Option<String> }
+    MusicThumbnailRenderer = "musicThumbnailRenderer" { thumbnail: ThumbnailList, thumbnail_crop: Option<String>, thumbnail_scale: Option<String>, on_tap: Option<Endpoint> }
     MusicItemThumbnailOverlayRenderer = "musicItemThumbnailOverlayRenderer" { content: Option<Only<MusicPlayButtonRenderer>>, content_position: Option<String> }
     MusicPlayButtonRenderer = "musicPlayButtonRenderer" {
         play_navigation_endpoint: Option<Endpoint>, accessibility_play_data: Option<Accessibility>, accessibility_pause_data: Option<Accessibility>,
     }
     MusicInlineBadgeRenderer = "musicInlineBadgeRenderer" { icon: Icon, accessibility_data: Option<Accessibility> }
+    LiveBadgeRenderer = "liveBadgeRenderer" { label: Text }
     TextBadgeRenderer = "textBadgeRenderer" { label: Text, background_color: Option<u32>, text_color: Option<u32> }
     ButtonRenderer = "buttonRenderer" {
         style: Option<String>, text: Option<Text>, icon: Option<Icon>, is_disabled: bool, navigation_endpoint: Option<Endpoint>,
@@ -256,6 +275,8 @@ renderers! {
     ToggleButtonRenderer = "toggleButtonRenderer" {
         is_toggled: bool, default_icon: Option<Icon>, toggled_icon: Option<Icon>, default_text: Option<Text>, toggled_text: Option<Text>,
         default_navigation_endpoint: Option<Endpoint>, default_service_endpoint: Option<Endpoint>, toggled_service_endpoint: Option<Endpoint>,
+        /// What it is called if it has no text.
+        default_tooltip: Option<String>, toggled_tooltip: Option<String>,
     }
     LikeButtonRenderer = "likeButtonRenderer" {
         target: LikeTarget, like_status: LikeStatus,
@@ -305,10 +326,15 @@ renderers! {
     AutomixPreviewVideoRenderer = "automixPreviewVideoRenderer" { content: AutomixContent }
     PlaylistPanelVideoRenderer = "playlistPanelVideoRenderer" {
         video_id: String, title: Text, long_byline_text: Option<Text>, short_byline_text: Option<Text>, thumbnail: ThumbnailList,
-        length_text: Option<Text>, selected: bool, navigation_endpoint: Option<Endpoint>, menu: Option<Only<MenuRenderer>>,
+        length_text: Option<Text>, selected: bool, navigation_endpoint: Option<Endpoint>, menu: Option<Only<MenuRenderer>>, badges: Vec<Renderer>,
     }
 
     // Dialogs
+    /// The credits of a song.
+    DismissableDialogRenderer = "dismissableDialogRenderer" {
+        title: String, sections: Vec<Only<DismissableDialogContentSectionRenderer>>, metadata: Option<Only<MusicMultiRowListItemRenderer>>,
+    }
+    DismissableDialogContentSectionRenderer = "dismissableDialogContentSectionRenderer" { title: Text, subtitle: Option<Text> }
     AddToPlaylistRenderer = "addToPlaylistRenderer" { playlists: Vec<Only<PlaylistAddToOptionRenderer>> }
     PlaylistAddToOptionRenderer = "playlistAddToOptionRenderer" {
         playlist_id: String, title: Text, short_byline_text: Option<Text>, thumbnail: Option<ThumbnailList>, contains_selected_videos: String,
@@ -318,7 +344,8 @@ renderers! {
 data! {
     Continuation { next_continuation_data: Option<ContinuationToken>, next_radio_continuation_data: Option<ContinuationToken> }
     ContinuationToken { continuation: String }
-    ContinuationEndpoint { continuation_command: Option<ContinuationCommand> }
+    ContinuationEndpoint { continuation_command: Option<ContinuationCommand>, command_executor_command: Option<ContinuationCommands> }
+    ContinuationCommands { commands: Vec<ContinuationEndpoint> }
     ContinuationCommand { token: String }
     SubMenuItem { title: String, selected: bool, navigation_endpoint: Option<Endpoint> }
     PlaylistItemData { video_id: String }
@@ -338,6 +365,13 @@ data! {
     AutomixPlaylist { navigation_endpoint: Option<Endpoint> }
 }
 
+impl ContinuationEndpoint {
+    /// Sometimes one of several commands.
+    pub fn into_token(self) -> Option<String> {
+        let own = self.continuation_command.map(|command| command.token);
+        own.or_else(|| self.command_executor_command?.commands.into_iter().find_map(Self::into_token))
+    }
+}
 impl Continuation {
     pub fn token(&self) -> Option<&str> {
         let data = self.next_radio_continuation_data.as_ref().or(self.next_continuation_data.as_ref());

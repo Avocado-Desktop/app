@@ -17,7 +17,7 @@ use gpui_kit::{
 use super::{
     menu::{MenuOf, menu_button_watched, with_context_menu},
     nodes::{ChipLook, chip},
-    parts::{Corners, Round, picture, round, tabular},
+    parts::{Corners, Round, badges, has_badges, picture, round, tabular},
     text::set,
 };
 use crate::{
@@ -237,7 +237,11 @@ impl Queue {
             .min_w_0()
             .gap_1()
             .child(div().truncate().font_weight(FontWeight::MEDIUM).child(title.clone()))
-            .children(byline.map(|text| div().truncate().text_color(theme.muted_foreground).child(text)));
+            .children(byline.map(|text| {
+                let marks = has_badges(&item.song.badges).then(|| badges(&item.song.badges));
+                let line = div().flex().items_center().gap_1().text_color(theme.muted_foreground).children(marks);
+                line.child(div().min_w_0().truncate().child(text))
+            }));
 
         let menu = MenuOf::Song(item.clone());
         let held = *menu_open.read(cx);

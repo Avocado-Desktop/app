@@ -1,7 +1,7 @@
 use std::{collections::HashMap, rc::Rc, time::Instant};
 
 use avocado_daemon::protocol::{Command, Event, ItemId, Preferences, QueueState, Status, Tabs};
-use avocado_innertube::{ChipCloudRenderer, Endpoint, MusicQueueHeaderRenderer, PlaylistPanelVideoRenderer, TabRenderer};
+use avocado_innertube::{ChipCloudRenderer, Endpoint, MusicQueueHeaderRenderer, PlaylistPanelVideoRenderer, Renderer, TabRenderer};
 use gpui_kit::{Context, EventEmitter, SharedString};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -179,7 +179,11 @@ impl Player {
             Event::Tabs(tabs) => {
                 let Tabs { video_id, tabs } = &*tabs;
                 self.tabs_of = video_id.clone();
-                self.tabs = tabs.iter().filter_map(|node| read(node.get("tabRenderer")?)).map(Rc::new).collect();
+                let tabs = tabs.iter().filter_map(|node| read::<TabRenderer>(node.get("tabRenderer")?));
+                // The comments on an episode come in parts of another kind, which nothing here draws
+                let empty =
+                    |tab: &TabRenderer| matches!(&tab.content, Some(Renderer::SectionListRenderer(list)) if list.contents.is_empty());
+                self.tabs = tabs.filter(|tab| !empty(tab)).map(Rc::new).collect();
                 cx.notify();
             }
             Event::Components(state) => stores(cx).components.clone().update(cx, |components, cx| components.receive(&state, cx)),

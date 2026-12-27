@@ -60,6 +60,10 @@ fn entry_of(node: &Renderer, cx: &App) -> Option<Entry> {
         endpoint: endpoint.clone(),
     };
     match node {
+        // Searches within a podcast, which there is nothing for here
+        Renderer::MenuServiceItemRenderer(item) if matches!(&item.service_endpoint, Some(Endpoint::Unknown(name)) if name == "playlistFilterSearchEndpoint") => {
+            None
+        }
         Renderer::MenuNavigationItemRenderer(item) => Some(entry(&item.text, &item.icon, &item.navigation_endpoint)),
         Renderer::MenuServiceItemRenderer(item) => Some(entry(&item.text, &item.icon, &item.service_endpoint)),
         Renderer::MenuServiceItemDownloadRenderer(_) => {

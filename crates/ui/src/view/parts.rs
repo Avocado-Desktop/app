@@ -137,7 +137,8 @@ pub fn tabular<E: Styled>(element: E) -> E {
 }
 pub fn clock(seconds: f64) -> String {
     let seconds = seconds.max(0.) as u64;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -239,7 +240,7 @@ pub fn play_button(id: impl Into<ElementId>, data: &MusicPlayButtonRenderer, loo
 pub fn has_badges(badges: &[Renderer]) -> bool {
     badges.iter().any(|badge| match badge {
         Renderer::MusicInlineBadgeRenderer(badge) => find_icon(&badge.icon.icon_type, 16.).is_some(),
-        Renderer::TextBadgeRenderer(_) => true,
+        Renderer::TextBadgeRenderer(_) | Renderer::LiveBadgeRenderer(_) => true,
         _ => false,
     })
 }
@@ -248,6 +249,7 @@ pub fn badges(badges: &[Renderer]) -> impl IntoElement + use<> {
     let badges = badges.iter().filter_map(|badge| match badge {
         Renderer::MusicInlineBadgeRenderer(badge) => inline_badge(badge),
         Renderer::TextBadgeRenderer(badge) => Some(text_badge(badge)),
+        Renderer::LiveBadgeRenderer(badge) => Some(text_badge(&TextBadgeRenderer { label: badge.label.clone(), ..Default::default() })),
         _ => None,
     });
     div().flex().flex_none().items_center().gap_1().children(badges.collect::<Vec<_>>())
@@ -290,4 +292,14 @@ pub fn veil() -> Hsla {
 
 pub fn disabled(button: Button, disabled: bool) -> Button {
     button.disabled(disabled).when(disabled, |this| this.opacity(0.3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clock;
+
+    #[test]
+    fn a_clock_shows_hours_only_if_there_are_any() {
+        assert_eq!([0., 59.9, 754., 10_716.].map(clock), ["0:00", "0:59", "12:34", "2:58:36"]);
+    }
 }

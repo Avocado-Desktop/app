@@ -598,6 +598,28 @@ async fn a_profile_with_a_google_account(cx: &mut TestAppContext) {
     session.click("Newest");
     session.until("the other order", |window, _| shows(window, "Last song") && shows(window, "In the header"));
     assert_eq!(session.on_window(|window, _| window.find_all_by_label("Sort").len()), 1);
+
+    // The filters and the list of a podcast come apart
+    session.on_window(|_, cx| crate::actions::go(Place::browse("MPSPshow"), cx));
+    session.until("the podcast", |window, _| shows(window, "Episode 9"));
+    session.click("Latest");
+    session.click("Oldest");
+    session.until("the first episode", |window, _| {
+        shows(window, "Episode 1") && shows(window, "Oldest") && !shows(window, "Episode 9") && !shows(window, "Latest")
+    });
+
+    // Credits aren't a page
+    let visit = session.on_window(|_, cx| stores(cx).router.read(cx).visit());
+    let closes = session.on_window(|window, _| window.find_all_by_label("Close").len());
+    session.on_window(|window, cx| {
+        let credits = serde_json::from_value(serde_json::json!({ "browseEndpoint": { "browseId": "MPTCsong" } })).unwrap();
+        crate::actions::dispatch(&credits, None, window, cx);
+    });
+    // The window has one of its own
+    session.until("the credits", |window, _| window.find_all_by_label("Close").len() == closes + 1);
+    session.press("escape");
+    session.until("the page", |window, _| window.find_all_by_label("Close").len() == closes);
+    assert_eq!(session.on_window(|_, cx| stores(cx).router.read(cx).visit()), visit);
     session.on_window(|_, cx| crate::actions::go(Place::home(), cx));
 
     // YouTube goes on listing a deleted playlist, and it is on the page that is open

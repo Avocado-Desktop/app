@@ -26,9 +26,12 @@ pub(crate) fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
     if value.is_null() {
         return Ok(T::default());
     }
-    Ok(T::deserialize(value).unwrap_or_else(|error| {
+    Ok(T::deserialize(&value).unwrap_or_else(|error| {
         note(format!("{}: {error}", std::any::type_name::<T>()));
-        T::default()
+        let Value::Array(items) = value else { return T::default() };
+        // One odd item doesn't take the others with it
+        let fine = items.into_iter().filter(|item| T::deserialize(Value::Array(vec![item.clone()])).is_ok());
+        T::deserialize(Value::Array(fine.collect())).unwrap_or_default()
     }))
 }
 

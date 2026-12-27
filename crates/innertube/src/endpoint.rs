@@ -2,10 +2,14 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{ButtonRenderer, Only, Text, lenient::data};
+use crate::{ButtonRenderer, Only, Renderer, Text, lenient::data};
 
 data! {
-    BrowseEndpoint { browse_id: String, params: Option<String> }
+    BrowseEndpoint {
+        browse_id: String, params: Option<String>,
+        /// What was chosen in a form that decides what is on the page.
+        form_value: Option<String>,
+    }
     SearchEndpoint { query: String, params: Option<String> }
     UrlEndpoint { url: String }
     LikeEndpoint { status: LikeStatus, target: LikeTarget }
@@ -36,6 +40,12 @@ impl Question {
 }
 /// They do something with others that are in them, next to what only the site itself knows the use of.
 const WRAPPERS: &[&str] = &["commandExecutorCommand", "executeEntityCommand"];
+
+/// The entries, if a menu is what pops up.
+fn menu_of(action: Option<Value>) -> Option<Vec<Renderer>> {
+    let mut action = action?;
+    serde_json::from_value(action.pointer_mut("/popup/menuPopupRenderer/items")?.take()).ok()
+}
 
 fn is_action(name: &str) -> bool {
     name.ends_with("Endpoint") || name.ends_with("Command")
@@ -100,6 +110,8 @@ pub enum Endpoint {
     /// Shows another list on the same page, as filters and orders do. With what to ask for it.
     ReloadSections(String),
     Confirm(Box<Question>),
+    /// What a button opens beneath itself.
+    Menu(Vec<Renderer>),
     Watch(WatchEndpoint),
     WatchPlaylist(WatchEndpoint),
     Url(UrlEndpoint),
@@ -149,6 +161,9 @@ impl Endpoint {
         }
         if let Some(v) = take("confirmDialogEndpoint") {
             return Self::Confirm(Box::new(read::<ConfirmDialogEndpoint>(v).content.confirm_dialog_renderer));
+        }
+        if let Some(items) = menu_of(take("openPopupAction")) {
+            return Self::Menu(items);
         }
         // Among other things, a signal can stand for a question
         if let Some(v) = take("signalServiceEndpoint") {

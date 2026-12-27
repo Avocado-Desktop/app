@@ -10,12 +10,21 @@ pub const EXPLORE: &str = "FEmusic_explore";
 /// Something that fills the page.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Place {
-    Browse { id: String, params: Option<String> },
-    Search { query: String, params: Option<String> },
+    Browse {
+        id: String,
+        params: Option<String>,
+        /// The country of the charts, for example.
+        #[serde(default)]
+        choice: Option<String>,
+    },
+    Search {
+        query: String,
+        params: Option<String>,
+    },
 }
 impl Place {
     pub fn browse(id: impl Into<String>) -> Self {
-        Self::Browse { id: id.into(), params: None }
+        Self::Browse { id: id.into(), params: None, choice: None }
     }
     pub fn home() -> Self {
         Self::browse(HOME)
@@ -26,7 +35,7 @@ impl Place {
     /// Where an endpoint leads, unless it does something else.
     pub fn of(endpoint: &Endpoint) -> Option<Self> {
         match endpoint {
-            Endpoint::Browse(e) => Some(Self::Browse { id: e.browse_id.clone(), params: e.params.clone() }),
+            Endpoint::Browse(e) => Some(Self::Browse { id: e.browse_id.clone(), params: e.params.clone(), choice: e.form_value.clone() }),
             Endpoint::Search(e) => Some(Self::Search { query: e.query.clone(), params: e.params.clone() }),
             _ => None,
         }
@@ -46,7 +55,10 @@ impl Place {
     }
     pub fn request(&self) -> (&'static str, Value) {
         match self {
-            Self::Browse { id, params } => ("browse", json!({ "browseId": id, "params": params })),
+            Self::Browse { id, params, choice: None } => ("browse", json!({ "browseId": id, "params": params })),
+            Self::Browse { id, params, choice: Some(choice) } => {
+                ("browse", json!({ "browseId": id, "params": params, "formData": { "selectedValues": [choice] } }))
+            }
             Self::Search { query, params } => ("search", json!({ "query": query, "params": params })),
         }
     }

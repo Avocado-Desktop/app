@@ -4,8 +4,8 @@ use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
 use anyhow::Result;
 use avocado_daemon::protocol::Part;
 use avocado_innertube::{
-    ChipCloudChipRenderer, Endpoint, ListPart, MusicCarouselShelfBasicHeaderRenderer, MusicNavigationButtonRenderer,
-    MusicResponsiveListItemRenderer, MusicTwoRowItemRenderer, Only, PageResponse, Renderer, SectionListRenderer, Text,
+    ChipCloudChipRenderer, Endpoint, ListPart, MusicCarouselShelfBasicHeaderRenderer, MusicImmersiveHeaderRenderer,
+    MusicNavigationButtonRenderer, MusicResponsiveListItemRenderer, MusicTwoRowItemRenderer, Only, PageResponse, Renderer, Text,
 };
 use gpui_kit::{
     AnyElement, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ObjectFit,
@@ -21,10 +21,11 @@ use serde_json::{Value, json};
 use super::{
     items::{RowLook, card, navigation_button, row},
     nodes::{Env, button, more_pill, node},
-    parts::{Pill, Round, disabled, nothing_here, round, spinner, text_pill},
+    parts::{Pill, Round, disabled, nothing_here, round, spinner, text_pill, thumbnail},
     text::rich,
 };
 use crate::{
+    actions::dispatch,
     blur::blurred,
     state::{PagePosition, Place, Visit, stores},
     theme::{Metrics, TOP_BAR, Typography, u},
@@ -204,6 +205,10 @@ impl Flattener<'_> {
             Renderer::MusicShelfRenderer(data) => {
                 if let Some(title) = data.title {
                     self.push(Body::Heading(title));
+                    self.gap = 16.;
+                }
+                for part in data.subheaders {
+                    self.push(Body::Node(Rc::new(part)));
                     self.gap = 16.;
                 }
                 self.part(ListPart::new(data.contents, &data.continuations), Continues::Rows { stacked: false });
@@ -408,6 +413,7 @@ impl Page {
         self.next_id = side.iter().map(|block| block.id).max().unwrap_or(0);
         let mut flattener = Flattener { next_id: &mut self.next_id, blocks: vec![], gap: 0., section_gap, search };
         if let Some(header) = response.header {
+            let header = with_banner(header);
             let artist = matches!(header, Renderer::MusicImmersiveHeaderRenderer(_));
             flattener.section(header);
             flattener.gap = if artist { 56. } else { 40. };
@@ -449,21 +455,19 @@ impl Page {
         // Menus that come with the list still say what is usual
         let order = self.nodes().find_map(|node| order_of(node, token));
         let mut side = vec![];
-        if let Some(list) = std::mem::take(&mut response.continuation_contents).into_values().next() {
+        if let Some(mut list) = response.into_sections() {
             side = std::mem::take(&mut self.side);
             // The list of a playlist has its menu in itself
             let brings_own =
                 list.contents.iter().any(|it| matches!(it, Renderer::MusicPlaylistShelfRenderer(shelf) if shelf.header.is_some()));
             let filters = |node: &&Renderer| matches!(node, Renderer::ChipCloudRenderer(_) | Renderer::MusicSideAlignedItemRenderer(_));
             let filters = self.nodes().find(filters).cloned();
-            let header = list.header.or_else(|| {
+            list.header = list.header.or_else(|| {
                 let mut filters = filters.filter(|_| !brings_own)?;
                 select(&mut filters, token);
                 Some(filters)
             });
-            let contents = if list.contents.is_empty() { list.items } else { list.contents };
-            let sections = SectionListRenderer { contents, header, continuations: list.continuations };
-            response.contents = Some(Renderer::SectionListRenderer(Box::new(sections)));
+            response.contents = Some(Renderer::SectionListRenderer(Box::new(list)));
         }
         let (title, backdrop) = (self.title.clone(), self.backdrop_url.clone());
         self.replace_beside(side, response, cx);
@@ -705,6 +709,9 @@ impl Page {
         let env = Env { width, metrics: frame.metrics, chip_height: 36. };
         let step = |steps: &[(f32, usize)], narrowest: usize| steps.iter().find(|(from, _)| width >= *from).map_or(narrowest, |(_, n)| *n);
         let (count, gap) = match data.items.first() {
+            Some(Item::Other(data)) if matches!(**data, Renderer::MusicMultiRowListItemRenderer(_)) => {
+                (step(&[(1240., 3), (760., 2)], 1), 24.)
+            }
             Some(Item::Row(_)) => (step(&[(1480., 4), (936., 3), (560., 2)], 1), 24.),
             Some(Item::Button(_)) => (step(&[(1240., 6), (936., 5), (760., 4), (560., 3)], 2), 16.),
             _ => (step(&[(1480., 8), (1240., 7), (936., 6), (760., 5), (560., 4)], 3), 24.),
@@ -735,6 +742,16 @@ impl Page {
         let header = data.header.as_deref();
         let strapline = header.and_then(|h| h.strapline.as_ref()).map(|text| rich("strapline", [text]));
         let title = header.map(|h| rich("title", [&h.title]));
+        let art = header.and_then(|h| h.thumbnail.as_deref()).map(|art| {
+            let open = art.on_tap.clone();
+            div()
+                .id("art")
+                .size(u(if small { 40. } else { 56. }))
+                .flex_none()
+                .self_center()
+                .when_some(open, |this, open| this.cursor_pointer().on_click(move |_, window, cx| dispatch(&open, None, window, cx)))
+                .child(thumbnail(art, 4., cx))
+        });
         let more = header.and_then(|h| h.more_content_button.as_ref()).and_then(|data| button("all", data, cx));
         let arrow = |id: &'static str, kind: &'static str, label: &'static str, off: bool, direction: f32| {
             let scroll = data.scroll.clone();
@@ -757,6 +774,7 @@ impl Page {
                     .items_end()
                     .gap_4()
                     .mb_4()
+                    .children(art)
                     .child(
                         div()
                             .flex_1()
@@ -891,6 +909,28 @@ impl Render for Page {
     }
 }
 
+/// A channel with a wide picture looks like an artist.
+fn with_banner(header: Renderer) -> Renderer {
+    match header {
+        Renderer::MusicVisualHeaderRenderer(data) if data.thumbnail.is_some() => {
+            let share = data.menu.as_ref().and_then(|menu| {
+                menu.top_level_buttons.iter().find_map(|button| match button {
+                    Renderer::ButtonRenderer(button) => button.action().cloned(),
+                    _ => None,
+                })
+            });
+            Renderer::MusicImmersiveHeaderRenderer(Box::new(MusicImmersiveHeaderRenderer {
+                title: data.title,
+                thumbnail: data.thumbnail,
+                subscription_button: data.subscription_button,
+                menu: data.menu,
+                share_endpoint: share,
+                ..Default::default()
+            }))
+        }
+        other => other,
+    }
+}
 /// Marks what was chosen among filters and orders that came before that.
 fn select(filters: &mut Renderer, token: &str) {
     let chosen = |endpoint: &Option<Endpoint>| matches!(endpoint, Some(Endpoint::ReloadSections(own)) if own == token);
@@ -906,8 +946,12 @@ fn select(filters: &mut Renderer, token: &str) {
             sides.start_items.iter_mut().chain(&mut sides.end_items).for_each(|item| select(item, token));
         }
         Renderer::MusicSortFilterButtonRenderer(sort) => {
-            if let Some(option) = sort.menu.options.iter().find(|option| chosen(&option.selected_command)) {
-                sort.title = option.title.clone();
+            let title = sort.menu.options.iter().find_map(|option| match option {
+                Renderer::MusicMultiSelectMenuItemRenderer(option) if chosen(&option.selected_command) => Some(option.title.clone()),
+                _ => None,
+            });
+            if let Some(title) = title {
+                sort.title = title;
             }
         }
         _ => {}

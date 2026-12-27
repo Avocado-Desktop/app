@@ -1,7 +1,7 @@
 //! Questions, forms and lists that lie over the window.
 use avocado_innertube::{
-    AddToPlaylistResponse, ButtonRenderer, CreatePlaylistResponse, PageResponse, PlaylistAddToOptionRenderer, Prompt, Question, Renderer,
-    Text, share_url,
+    AddToPlaylistResponse, ButtonRenderer, CreatePlaylistResponse, DismissableDialogRenderer, PageResponse, PlaylistAddToOptionRenderer,
+    Prompt, Question, Renderer, Text, share_url,
 };
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::{
     nodes::button,
     page::waiting,
-    parts::{Corners, Pill, disabled, picture, pill, text_pill},
+    parts::{Corners, Pill, disabled, picture, pill, text_pill, thumbnail},
     text::rich,
 };
 use crate::{
@@ -38,6 +38,10 @@ pub enum Dialog {
     Text {
         title: String,
         body: Text,
+    },
+    /// Who made a song.
+    Credits {
+        id: String,
     },
     Share {
         entity: String,
@@ -89,6 +93,7 @@ struct Content {
     ready: bool,
     link: String,
     options: Vec<PlaylistAddToOptionRenderer>,
+    credits: Option<DismissableDialogRenderer>,
     title: Entity<InputState>,
     description: Entity<TextareaState>,
 }
@@ -97,7 +102,7 @@ impl Content {
     fn new(dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| InputState::new(window, cx));
         let description = cx.new(|cx| TextareaState::new(window, cx));
-        let mut this = Self { dialog, ready: true, link: String::new(), options: vec![], title, description };
+        let mut this = Self { dialog, ready: true, link: String::new(), options: vec![], credits: None, title, description };
         this.prepare(window, cx);
         this
     }
@@ -106,6 +111,7 @@ impl Content {
         let request = match &self.dialog {
             Dialog::Share { entity } => ("share/get_share_panel", json!({ "serializedSharedEntity": entity })),
             Dialog::Add { video_ids } => ("playlist/get_add_to_playlist", json!({ "videoIds": video_ids })),
+            Dialog::Credits { id } => Place::browse(id).request(),
             Dialog::Edit { playlist_id } => Place::playlist(playlist_id).request(),
             Dialog::Prompt(_)
             | Dialog::Confirm(_)
@@ -138,6 +144,10 @@ impl Content {
                 let first = answer.contents.into_iter().next();
                 self.options = first.map(|list| list.0.playlists.into_iter().map(|option| option.0).collect()).unwrap_or_default();
             }
+            Dialog::Credits { .. } => {
+                let answer: PageResponse = serde_json::from_value(answer)?;
+                self.credits = Some(answer.into_dialog().ok_or_else(|| serde::de::Error::custom("The credits could not be read."))?);
+            }
             Dialog::Edit { .. } => {
                 // Without them, saving would empty the playlist's description
                 let found = details(&serde_json::from_value(answer)?);
@@ -158,7 +168,7 @@ impl Content {
             return;
         }
         match &self.dialog {
-            Dialog::Prompt(_) | Dialog::Text { .. } | Dialog::Shortcuts => window.close_dialog(cx),
+            Dialog::Prompt(_) | Dialog::Text { .. } | Dialog::Credits { .. } | Dialog::Shortcuts => window.close_dialog(cx),
             Dialog::Confirm(question) => {
                 let action = question.action().cloned();
                 window.close_dialog(cx);
@@ -294,6 +304,22 @@ impl Render for Content {
                     div().id("body").max_h(window.viewport_size().height * 0.6).overflow_y_scroll().text_sm().line_height(relative(1.5));
                 let text = text.child(rich("text", [body]));
                 div().child(heading(title.clone())).child(text).child(actions().child(close("Close", cx)))
+            }
+            Dialog::Credits { .. } => {
+                let Some(credits) = &self.credits else { return waiting(cx) };
+                let song = credits.metadata.as_deref().map(|song| {
+                    let art = song.thumbnail.as_deref().map(|art| div().size_12().flex_none().child(thumbnail(art, 4., cx)));
+                    let name = div().truncate().font_weight(FontWeight::MEDIUM).child(song.title.plain());
+                    let by = song.subtitle.as_ref().map(|by| div().truncate().text_color(theme.muted_foreground).child(by.plain()));
+                    div().flex().items_center().gap_4().mb_4().children(art).child(div().flex_1().min_w_0().child(name).children(by))
+                });
+                let parts = credits.sections.iter().map(|part| {
+                    let title = div().text_sm().text_color(theme.muted_foreground).child(part.title.plain());
+                    div().child(title).children(part.subtitle.as_ref().map(|names| div().whitespace_normal().child(names.plain())))
+                });
+                let list = div().id("body").flex().flex_col().gap_4().max_h(window.viewport_size().height * 0.5).overflow_y_scroll();
+                let list = list.children(parts.collect::<Vec<_>>());
+                div().child(heading(credits.title.clone())).children(song).child(list).child(actions().child(close("Close", cx)))
             }
             Dialog::Prompt(prompt) => {
                 let Prompt { title, content, button: action } = &**prompt;

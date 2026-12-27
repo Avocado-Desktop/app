@@ -215,10 +215,20 @@ fn rate_current(status: LikeStatus, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// What ids of a song's credits start with. They come as a dialog.
+const CREDITS: &str = "MPTC";
+/// Where YouTube Music sells Premium.
+const UPGRADE: &str = "SPunlimited";
+
 /// Turns an endpoint inside a response into behaviour. `item` is the queue row it came from, if any: a song can be queued twice.
 pub fn dispatch(endpoint: &Endpoint, item: Option<ItemId>, window: &mut Window, cx: &mut App) {
     let library = stores(cx).library.clone();
     match endpoint {
+        // These aren't pages here
+        Endpoint::Browse(page) if page.browse_id.starts_with(CREDITS) => {
+            dialogs::open(Dialog::Credits { id: page.browse_id.clone() }, window, cx)
+        }
+        Endpoint::Browse(page) if page.browse_id == UPGRADE => cx.open_url("https://music.youtube.com/music_premium"),
         Endpoint::Browse(_) | Endpoint::Search(_) => {
             if let Some(place) = Place::of(endpoint) {
                 go(place, cx);
@@ -236,6 +246,8 @@ pub fn dispatch(endpoint: &Endpoint, item: Option<ItemId>, window: &mut Window, 
             Some(_) => dialogs::open(Dialog::Confirm(question.clone()), window, cx),
             None => toast("Not implemented: a question without an answer", cx),
         },
+        // The button that has it opens it
+        Endpoint::Menu(_) => {}
         Endpoint::Watch(watch) | Endpoint::WatchPlaylist(watch) => send(Command::Load(watch.clone()), cx),
         Endpoint::Url(link) => {
             if link.url.starts_with("https://") || link.url.starts_with("http://") {

@@ -231,14 +231,25 @@ async fn shows_the_video_of_a_song(cx: &mut TestAppContext) {
     session.on_window(|_, cx| stores(cx).player.clone().update(cx, |player, cx| player.seek(12., cx)));
     session.until("a place further on", |window, cx| position(cx) > 12.2 && shows(window, "Moving picture"));
 
-    // Remembered for others, which may have none
-    session.on_window(|_, cx| crate::actions::send(Command::Next, cx));
-    session.until("the next song", |window, cx| {
+    // Only for that song
+    assert!(!session.on_window(|_, cx| is_on(cx)));
+    let next = |window: &mut Window, cx: &mut App| {
         let player = stores(cx).player.read(cx);
         !player.is_waiting() && player.status().video.is_none() && !shows(window, "Moving picture")
-    });
+    };
+    session.on_window(|_, cx| crate::actions::send(Command::Next, cx));
+    session.until("the next song", next);
     session.click("Video");
-    assert!(session.on_window(|_, cx| is_on(cx)));
+    session.on_window(|_, cx| crate::actions::send(Command::Previous, cx));
+    session.until("the cover again", |window, cx| video(cx).is_some() && shows(window, "Video") && !shows(window, "Moving picture"));
+
+    // The settings are for all, unless the switch says otherwise
+    session.on_window(|_, cx| crate::actions::send(Command::Prefer(avocado_daemon::protocol::Preference::Video(true)), cx));
+    session.until("the video of its own accord", |window, _| shows(window, "Moving picture"));
+    session.click("Video");
+    session.until("only the cover", |window, cx| is_on(cx) && !shows(window, "Moving picture"));
+    session.on_window(|_, cx| crate::actions::send(Command::Next, cx));
+    session.until("the next song", next);
     session.on_window(|_, cx| crate::actions::send(Command::Previous, cx));
     session.until("the video again", |window, _| shows(window, "Moving picture"));
     let broken = WatchEndpoint { video_id: Some("celmu9a2zqz".into()), ..Default::default() };
@@ -247,7 +258,7 @@ async fn shows_the_video_of_a_song(cx: &mut TestAppContext) {
         shows(window, "The video couldn’t be loaded.") && !shows(window, "Moving picture") && stores(cx).player.read(cx).is_playing()
     });
     session.click("Video");
-    session.until("only the cover", |window, cx| !is_on(cx) && !shows(window, "Moving picture"));
+    session.until("no explanation", |window, _| !shows(window, "The video couldn’t be loaded."));
 }
 
 #[gpui_kit::test]

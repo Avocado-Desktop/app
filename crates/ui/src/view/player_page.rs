@@ -1,10 +1,10 @@
 //! What is playing, large, beside the queue, lyrics and related songs.
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
-use avocado_daemon::protocol::{Command, Preference, ProfileKind};
+use avocado_daemon::protocol::{Command, ProfileKind};
 use avocado_innertube::{Endpoint, LyricsData, Renderer, TabRenderer};
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
     base::TestSupportExt,
     component::{ActiveTheme, tooltip::Tooltip},
@@ -49,7 +49,7 @@ pub struct PlayerPage {
     song: Option<String>,
     /// While it is wanted and can be seen.
     video: Option<Entity<Video>>,
-    /// To where the switch for it was moved.
+    /// To where the switch for it was moved. Only counts for this song, the others go by the settings.
     switched: Option<bool>,
     open: bool,
 }
@@ -100,6 +100,9 @@ impl PlayerPage {
             }
         }
     }
+    fn wants_video(&self, cx: &App) -> bool {
+        self.switched.unwrap_or_else(|| stores(cx).player.read(cx).preferences().video)
+    }
     fn follow(&mut self, cx: &mut Context<Self>) {
         let player = stores(cx).player.read(cx);
         let song = player.current().map(|item| item.song.video_id.clone());
@@ -110,7 +113,7 @@ impl PlayerPage {
             self.switched = None;
         }
         let player = stores(cx).player.read(cx);
-        let wanted = self.open && player.preferences().video && player.status().video.is_some();
+        let wanted = self.open && self.wants_video(cx) && player.status().video.is_some();
         self.video = match (&self.song, self.video.take()) {
             (Some(song), None) if wanted => Some(cx.new(|cx| Video::new(song, cx))),
             (_, video) => video.filter(|_| wanted),
@@ -212,7 +215,7 @@ impl PlayerPage {
         }
         let player = stores.player.read(cx);
         let there = player.status().video.is_some();
-        let on = there && player.preferences().video;
+        let on = there && self.wants_video(cx);
         let failed = self.video.as_ref().is_some_and(|video| video.read(cx).has_failed());
         let theme = cx.theme();
         // Slides over, but only when somebody moves it
@@ -258,7 +261,7 @@ impl PlayerPage {
                     .focus_visible(|s| s.border_2().border_color(theme.ring))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.switched = Some(!on);
-                        send(Command::Prefer(Preference::Video(!on)), cx);
+                        this.follow(cx);
                     }))
             });
         let problem = failed.then(|| {

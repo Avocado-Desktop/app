@@ -199,7 +199,7 @@ pub struct Preferences {
     pub even_loudness: bool,
     /// Seconds in which a song goes over into the next one. 0 for not at all.
     pub crossfade: u8,
-    /// Videos are shown instead of their pictures.
+    /// Songs that have a video start with it instead of the cover.
     pub video: bool,
     pub start: StartPage,
     /// Only with a server of one's own: it hears what is played.

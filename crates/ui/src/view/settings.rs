@@ -264,7 +264,7 @@ impl Settings {
         ];
         // A music server has none
         if stores(cx).profiles.read(cx).current().is_none_or(|profile| profile.kind != ProfileKind::Subsonic) {
-            let about = "Shows the video instead of the cover when a song has one. Uses more data.";
+            let about = "Songs that have a video start with it instead of the cover. Uses more data.";
             let command = |on| Command::Prefer(Preference::Video(on));
             let at = entries.iter().position(|entry| entry.group == "Queue").unwrap_or(entries.len());
             entries.insert(at, switch(Section::Playback, "Video", "Prefer video playback", about, chosen.video, command));

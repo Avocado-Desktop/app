@@ -28,20 +28,17 @@ A renderer the app doesn't know shows up as a dashed box with its name; to suppo
 
 ## Components
 
-Where a song can be downloaded changes whenever YouTube does, so finding that out isn't part of the app. Small programs
-do it, one after the other until one succeeds. They live in
-[Avocado-Desktop/components](https://github.com/Avocado-Desktop/components), which explains how they work:
-
-1. The YouTube resolver, with YouTube.js and BgUtils, in Deno
-2. yt-dlp, in a Python made of WebAssembly, in Deno too
+Where a song can be downloaded changes whenever YouTube does, so finding that out isn't part of the app. A small program does
+it, one for each platform. They live in [Avocado-Desktop/components](https://github.com/Avocado-Desktop/components), which
+explains how they work. For now there is one, for YouTube. It uses YouTube.js and BgUtils, and yt-dlp when that fails.
 
 Avocado downloads them and Deno on its first start (about 160 MB on the disk, in
 `components/` of its data folder). A Deno of your own is neither used nor changed. After that
 it looks for updates at every start and once a day, and tries each one on a song before it switches over. Settings →
 Components shows them, can go back to the version before, and turns automatic updates off.
 
-The list of components comes over HTTPS, and every download has to match the checksum in it. Both resolvers run in Deno's
-sandbox: they reach the YouTube and Google hosts they need and their own folders, and nothing else on your computer.
+The list of components comes over HTTPS, and every download has to match the checksum in it. Those that find songs run in Deno's
+sandbox: they reach the hosts and the folders they need, and nothing else on your computer.
 
 To try out another list, set `AVOCADO_COMPONENTS` to its address.
 

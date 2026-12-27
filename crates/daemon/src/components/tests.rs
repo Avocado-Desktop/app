@@ -152,7 +152,18 @@ async fn an_update_is_tried_first_and_can_be_undone() {
     folders.sort();
     assert_eq!(folders.iter().map(|name| &name[..1]).collect::<Vec<_>>(), ["3", "4", "s"]);
 
-    // No longer published
+    // No longer published, and what replaces it can't be had yet
+    site.list(json!({
+        "trial": { "videoId": "trial" },
+        "resolvers": [{
+            "id": "other", "name": "other", "purpose": "", "version": "1", "tool": "tool", "environment": {}, "prepare": [], "run": [],
+            "archive": { "url": format!("{}/nowhere", site.server.uri()), "sha256": "", "size": 1 },
+        }],
+        "tools": [{ "id": "tool", "name": "Tool", "purpose": "", "version": "1", "downloads": {} }],
+    }))
+    .await;
+    components.update(None).await;
+    assert_eq!(components.resolvers().await.unwrap()[0].id, "web");
     site.publish(&[("other", "1", FINDS)]).await;
     components.update(None).await;
     assert!(components.state().borrow().components.iter().all(|it| it.id != "web"));

@@ -533,12 +533,14 @@ impl Components {
         }
         Ok(manifest)
     }
-    /// Takes over the order, and removes what isn't listed any more.
+    /// Takes over the order, and removes what isn't listed any more. That finds songs until something listed can.
     fn follow(&self, manifest: &Manifest) {
         let order: Vec<_> = manifest.abouts().chain(manifest.optional()).map(|about| &about.id).collect();
         let place = |slot: &Slot| order.iter().position(|id| **id == slot.current.about.id);
         let gone: Vec<_> = self.change(|inside| {
-            let gone = inside.record.slots.extract_if(.., |slot| place(slot).is_none()).collect();
+            let replaced = inside.record.ready().any(|(resolver, ..)| manifest.resolvers.iter().any(|it| it.about.id == resolver.about.id));
+            let is_gone = |slot: &Slot| place(slot).is_none() && (replaced || slot.current.usage().is_none());
+            let gone = inside.record.slots.extract_if(.., |slot| is_gone(slot)).collect();
             inside.record.slots.sort_by_key(place);
             gone
         });

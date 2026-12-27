@@ -46,7 +46,7 @@ fn names_in<'a>(node: &'a Value, names: &mut Vec<&'a str>) {
         Value::Array(items) => items.iter().for_each(|item| names_in(item, names)),
         Value::Object(fields) => {
             for (name, value) in fields {
-                if names.len() < 8 && !name.contains("racking") && !names.contains(&name.as_str()) {
+                if names.len() < 14 && !name.contains("racking") && !names.contains(&name.as_str()) {
                     names.push(name);
                 }
                 names_in(value, names);

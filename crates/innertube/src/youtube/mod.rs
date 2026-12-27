@@ -1,14 +1,17 @@
-//! A client for the real API, signed out: no cookies, no account.
+//! A client for the real API. Signed out, it has no cookies. Signed in, it is the listener's.
+mod account;
 mod api;
 mod session;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::Client;
+use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use account::Account;
+pub use account::{Channel, Cookie, Keep, Login};
 use api::{Api, ApiError};
 
 use crate::{LyricsData, server::Reply};
@@ -22,6 +25,31 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 pub const LYRICS: &str = "MPLYt";
 /// Everything that only reads. The rest needs an account.
 const READS: &[&str] = &["guide", "browse", "search", "next", "music/get_search_suggestions", "music/get_queue", "share/get_share_panel"];
+/// And what an account is for.
+const WRITES: &[&str] = &[
+    "like/like",
+    "like/dislike",
+    "like/removelike",
+    "subscription/subscribe",
+    "subscription/unsubscribe",
+    "playlist/get_add_to_playlist",
+    "playlist/create",
+    "playlist/delete",
+    "browse/edit_playlist",
+    // Puts songs into the library, among others
+    "feedback",
+];
+pub const SIGNED_OUT: &str = "Google ended your sign-in. Sign in again in Settings → Profiles.";
+
+/// What a component needs to act for the listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Access {
+    pub login: Login,
+    pub visitor_data: String,
+    /// Which of the logins, as the site counts them.
+    pub index: String,
+    pub user: Option<String>,
+}
 
 /// Clones share their connections and session.
 #[derive(Clone)]
@@ -37,15 +65,92 @@ impl YouTube {
 
     #[doc(hidden)]
     pub fn with_origin(music: &str) -> Self {
-        // It has no cookie store unless given one
-        let http = Client::builder().user_agent(USER_AGENT).timeout(TIMEOUT).build().expect("TLS is available");
-        Self(Arc::new(Api::new(http, music.to_owned())))
+        Self(Arc::new(Api::new(http(), music.to_owned(), None)))
+    }
+    /// `keep` is told about every change, as cookies are only good for a while.
+    ///
+    /// # Panics
+    /// If the system offers no way to make TLS connections.
+    pub fn signed_in(login: Login, keep: Keep) -> Self {
+        Self::signed_in_at(MUSIC, account::RENEWAL, login, keep)
+    }
+    #[doc(hidden)]
+    pub fn signed_in_at(music: &str, renewal: &str, login: Login, keep: Keep) -> Self {
+        Self(Arc::new(Api::new(http(), music.to_owned(), Some(Account::new(login, keep, renewal)))))
+    }
+
+    /// Whether requests as the listener are refused for good.
+    pub fn has_ended(&self) -> bool {
+        self.0.account().is_some_and(Account::has_ended)
+    }
+    /// All channels of the login. Errors are fit to be shown.
+    pub async fn channels(&self) -> Result<Vec<Channel>, String> {
+        let request = json!({
+            "requestType": "ACCOUNTS_LIST_REQUEST_TYPE_CHANNEL_SWITCHER", "callCircumstance": "SWITCHING_USERS_FULL",
+        });
+        let request = request.as_object().cloned().unwrap_or_default();
+        match self.0.post("account/accounts_list", request).await {
+            Ok(answer) if answer.status.is_success() => Ok(Channel::all(&answer.json)),
+            Err(ApiError::SignedOut) => Err("Google didn’t accept the sign-in.".into()),
+            Ok(answer) => Err(format!("YouTube Music answered {}.", answer.status.as_u16())),
+            Err(error) => {
+                tracing::warn!("Listing channels: {error}");
+                Err("YouTube Music could not be reached.".into())
+            }
+        }
+    }
+    /// For a component. `None` without an account, or when it can't be used now.
+    pub async fn access(&self) -> Option<Access> {
+        let account = self.0.account().filter(|account| !account.has_ended())?;
+        account.renew(self.0.http(), "a song", false).await;
+        let session = self.0.session().await.ok()?;
+        let identity = session.identity.clone()?;
+        let visitor_data = session.visitor_data.clone();
+        Some(Access { login: account.now(), visitor_data, index: identity.index, user: identity.user })
+    }
+    /// Puts a song into the account's history, as the site does while playing.
+    pub async fn played(&self, video_id: &str) -> Result<(), String> {
+        const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let request = Map::from_iter([("videoId".to_owned(), video_id.into())]);
+        let answer = self.0.post("player", request).await.map_err(|error| error.to_string())?;
+        let url = answer.json.pointer("/playbackTracking/videostatsPlaybackUrl/baseUrl").and_then(Value::as_str);
+        let mut url: Url = url.ok_or("YouTube Music gave no address for it")?.parse().map_err(|_| "Its address isn’t one")?;
+        // The cookies go along
+        let host = url.host_str().unwrap_or_default();
+        let ours: Url = self.0.origin().parse().map_err(|_| "The origin isn’t an address")?;
+        if ours.host_str() != Some(host) && !host.ends_with(".youtube.com") {
+            return Err("YouTube Music gave a strange address for it".into());
+        }
+        let nonce: String = (0..16).map(|_| char::from(LETTERS[rand::random_range(0..LETTERS.len())])).collect();
+        url.query_pairs_mut().append_pair("ver", "2").append_pair("c", "WEB_REMIX").append_pair("cpn", &nonce);
+        let answer = self.0.send(url, |http, url| http.get(url)).await.map_err(|error| error.to_string())?;
+        if answer.status().is_success() { Ok(()) } else { Err(format!("YouTube Music answered {}", answer.status().as_u16())) }
+    }
+    /// Ends the login at Google too, and says whether it did.
+    pub async fn sign_out(&self) -> Result<(), String> {
+        const FAILED: &str = "Google could not be told.";
+        if self.has_ended() {
+            return Ok(());
+        }
+        let before = self.0.account().ok_or(FAILED)?.now();
+        let url = format!("{}/logout", self.0.origin()).parse().map_err(|_| FAILED)?;
+        self.0.send(url, |http, url| http.get(url)).await.map_err(|error| {
+            tracing::warn!("Signing out: {error}");
+            FAILED
+        })?;
+        // The answer only empties a browser. Whether the login still works, only trying it tells
+        let still = Api::new(http(), self.0.origin().to_owned(), Some(Account::new(before, Arc::new(|_| {}), account::RENEWAL)));
+        match still.session().await {
+            Err(ApiError::SignedOut) => Ok(()),
+            _ => Err("The sign-in is gone from this computer, but Google still accepts it. To end it, open your Google Account → Security → Your devices.".into()),
+        }
     }
 
     /// Forwards a reading request as the web client. Others are refused without asking YouTube.
     /// Lyrics are the exception: they come with times if there are any, which only the phone apps get.
     pub async fn forward(&self, endpoint: &str, body: Map<String, Value>) -> Reply {
-        if !READS.contains(&endpoint) {
+        let account = self.0.account().is_some();
+        if !READS.contains(&endpoint) && !(account && WRITES.contains(&endpoint)) {
             let message = "YouTube Music needs you to sign in for that.";
             return Reply::failure(401, message, "UNAUTHENTICATED");
         }
@@ -57,6 +162,7 @@ impl YouTube {
         }
         match self.0.post(endpoint, body).await {
             Ok(answer) => Reply { status: answer.status.as_u16(), json: answer.json },
+            Err(ApiError::SignedOut) => Reply::failure(401, SIGNED_OUT, "UNAUTHENTICATED"),
             Err(error @ ApiError::NotJson(_)) => Reply::failure(502, &error.to_string(), "UNAVAILABLE"),
             Err(error) => {
                 tracing::error!("{endpoint} failed: {error}");
@@ -80,4 +186,9 @@ impl YouTube {
         let model = json!({ "timedLyricsModel": { "lyricsData": data } });
         Some(json!({ "contents": { "elementRenderer": { "newElement": { "type": { "componentType": { "model": model } } } } } }))
     }
+}
+
+fn http() -> Client {
+    // It has no cookie store unless given one
+    Client::builder().user_agent(USER_AGENT).timeout(TIMEOUT).build().expect("TLS is available")
 }

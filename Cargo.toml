@@ -29,6 +29,8 @@ gpui-kit = "1.1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ksni = "0.4"
 md-5 = "0.11"
+sha1 = "0.11"
+cookie = "0.18"
 moka = { version = "0.12", features = ["future"] }
 # Without its tokio feature, since GPUI takes the other one
 oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }

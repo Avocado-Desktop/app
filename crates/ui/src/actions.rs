@@ -2,7 +2,7 @@
 use std::collections::HashSet;
 
 use avocado_daemon::protocol::{Command, ItemId, SPEEDS};
-use avocado_innertube::{Endpoint, LikeStatus, LikeTarget, Renderer};
+use avocado_innertube::{ChannelsEndpoint, Endpoint, LikeStatus, LikeTarget, Renderer};
 use gpui_kit::{App, AsyncWindowContext, FocusHandle, InteractiveElement, KeyBinding, Window, actions};
 use serde::Deserialize;
 use serde_json::json;
@@ -242,8 +242,8 @@ pub fn dispatch(endpoint: &Endpoint, item: Option<ItemId>, window: &mut Window, 
             }
         }
         Endpoint::Like(like) => library.update(cx, |library, cx| library.rate(like.target.clone(), like.status, cx)),
-        Endpoint::Subscribe(e) => write("subscription/subscribe", json!({ "channelIds": e.channel_ids }), "Subscription added", cx),
-        Endpoint::Unsubscribe(e) => write("subscription/unsubscribe", json!({ "channelIds": e.channel_ids }), "Subscription removed", cx),
+        Endpoint::Subscribe(e) => write("subscription/subscribe", channels(e), "Subscription added", cx),
+        Endpoint::Unsubscribe(e) => write("subscription/unsubscribe", channels(e), "Subscription removed", cx),
         Endpoint::QueueAdd(add) => send(Command::Add { target: add.queue_target.clone(), next: add.plays_next() }, cx),
         Endpoint::RemoveFromQueue => {
             if let Some(item) = item {
@@ -273,6 +273,13 @@ pub fn dispatch(endpoint: &Endpoint, item: Option<ItemId>, window: &mut Window, 
     }
 }
 
+fn channels(endpoint: &ChannelsEndpoint) -> serde_json::Value {
+    let mut body = json!({ "channelIds": endpoint.channel_ids });
+    if let Some(params) = &endpoint.params {
+        body["params"] = params.as_str().into();
+    }
+    body
+}
 pub fn write(endpoint: &'static str, body: serde_json::Value, success: &str, cx: &mut App) {
     stores(cx).library.clone().update(cx, |library, cx| library.write(endpoint, body, success, cx, |_, _, _| {}));
 }

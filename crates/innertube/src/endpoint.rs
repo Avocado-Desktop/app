@@ -9,7 +9,7 @@ data! {
     SearchEndpoint { query: String, params: Option<String> }
     UrlEndpoint { url: String }
     LikeEndpoint { status: LikeStatus, target: LikeTarget }
-    ChannelsEndpoint { channel_ids: Vec<String> }
+    ChannelsEndpoint { channel_ids: Vec<String>, params: Option<String> }
     QueueAddEndpoint { queue_target: LikeTarget, queue_insert_position: String }
     QueueUpdateCommand { fetch_contents_command: Option<Box<Endpoint>> }
     PlaylistRef { playlist_id: String }
@@ -120,6 +120,15 @@ impl Endpoint {
         }
         if let Some(v) = take("confirmDialogEndpoint") {
             return Self::Confirm(Box::new(read::<ConfirmDialogEndpoint>(v).content.confirm_dialog_renderer));
+        }
+        // Among other things, a signal can stand for a question
+        if let Some(v) = take("signalServiceEndpoint") {
+            let actions = v.get("actions").and_then(Value::as_array);
+            let question = actions.into_iter().flatten().find_map(|it| it.pointer("/openPopupAction/popup/confirmDialogRenderer"));
+            return match question {
+                Some(question) => Self::Confirm(Box::new(read(question.clone()))),
+                None => Self::Unknown("signalServiceEndpoint".into()),
+            };
         }
         if let Some(v) = take("watchEndpoint") {
             return Self::Watch(read(v));

@@ -108,3 +108,19 @@ fn a_question_leads_to_what_it_asks_about() {
         assert!(matches!(question.action(), Some(Endpoint::DeletePlaylist(playlist)) if playlist.playlist_id == "PL1"));
     }
 }
+
+#[test]
+fn unsubscribing_is_a_question_and_own_playlists_have_a_header() {
+    let unsubscribe = json!({ "signalServiceEndpoint": { "signal": "CLIENT_SIGNAL", "actions": [{ "openPopupAction": { "popup": {
+        "confirmDialogRenderer": { "confirmButton": { "buttonRenderer": {
+            "serviceEndpoint": { "unsubscribeEndpoint": { "channelIds": ["UC1"] } },
+        } } },
+    } } }] } });
+    let Endpoint::Confirm(question) = serde_json::from_value(unsubscribe).unwrap() else { panic!("no question") };
+    assert!(matches!(question.action(), Some(Endpoint::Unsubscribe(channels)) if channels.channel_ids == ["UC1"]));
+
+    let header = json!({ "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": "Mine" }] } } });
+    let own = json!({ "musicEditablePlaylistDetailHeaderRenderer": { "header": header, "editHeader": {} } });
+    let Renderer::MusicResponsiveHeaderRenderer(header) = serde_json::from_value(own).unwrap() else { panic!("no header") };
+    assert_eq!(header.title.plain(), "Mine");
+}

@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use avocado_innertube::server::{Answer, File, Reply, Server};
 use avocado_library::pages::{Collection, add_to_playlist_options, collection, guide, share_panel};
-use avocado_library::{LikeStatus, Request, Target};
+use avocado_library::{LikeStatus, Request};
 use serde_json::{Map, Value, json};
 
 use crate::pages::{browse, next, player, search};
@@ -89,7 +89,7 @@ impl Catalog {
             "like/removelike" => done(self.taste().rate(request.target(), LikeStatus::Indifferent)),
             "subscription/subscribe" => done(self.taste().subscribe(&request.texts("channelIds"), true)),
             "subscription/unsubscribe" => done(self.taste().subscribe(&request.texts("channelIds"), false)),
-            "playlist/get_add_to_playlist" => Some(options(&self.taste(), request.itself())),
+            "playlist/get_add_to_playlist" => options(&self.taste(), request),
             "playlist/create" => {
                 let description = request.text("description").unwrap_or_default();
                 let id = self.taste().create_playlist(request.text("title")?, description, &request.texts("videoIds"))?;
@@ -128,22 +128,22 @@ fn collected(taste: &Taste) -> Collection {
     }
 }
 
-fn options(taste: &Taste, target: Target) -> Value {
-    let wanted: Vec<String> = match target {
-        Target { video_id: Some(id), .. } => vec![id.into()],
-        Target { playlist_id: Some(id), .. } => {
+/// Without songs it is no question, for YouTube neither.
+fn options(taste: &Taste, request: Request) -> Option<Value> {
+    let wanted: Vec<String> = match request.text("playlistId") {
+        Some(id) => {
             let id_of = |track: &Track| track.video_id.clone();
             let album = || album_by_playlist_id(id).map(|album| album.tracks().iter().map(id_of).collect());
             let list = taste.playlist(id).map(|(_, tracks)| tracks.into_iter().map(id_of).collect());
             list.or_else(album).unwrap_or_default()
         }
-        Target { .. } => Vec::new(),
+        None => request.texts("videoIds").into_iter().map(Into::into).collect(),
     };
     let options = taste.own_playlists().into_iter().map(|(playlist, tracks)| {
         let has = |id: &String| tracks.iter().any(|track| track.video_id == *id);
-        (playlist, !wanted.is_empty() && wanted.iter().all(has))
+        (playlist, wanted.iter().all(has))
     });
-    add_to_playlist_options(&options.collect::<Vec<_>>())
+    (!wanted.is_empty()).then(|| add_to_playlist_options(&options.collect::<Vec<_>>()))
 }
 
 impl Server for Catalog {

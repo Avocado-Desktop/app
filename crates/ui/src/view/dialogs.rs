@@ -105,10 +105,7 @@ impl Content {
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = match &self.dialog {
             Dialog::Share { entity } => ("share/get_share_panel", json!({ "serializedSharedEntity": entity })),
-            Dialog::Add { video_ids } => {
-                let body = if let [video_id] = &video_ids[..] { json!({ "videoId": video_id }) } else { json!({}) };
-                ("playlist/get_add_to_playlist", body)
-            }
+            Dialog::Add { video_ids } => ("playlist/get_add_to_playlist", json!({ "videoIds": video_ids })),
             Dialog::Edit { playlist_id } => Place::playlist(playlist_id).request(),
             Dialog::Prompt(_)
             | Dialog::Confirm(_)
@@ -142,7 +139,9 @@ impl Content {
                 self.options = first.map(|list| list.0.playlists.into_iter().map(|option| option.0).collect()).unwrap_or_default();
             }
             Dialog::Edit { .. } => {
-                let (title, description) = details(&serde_json::from_value(answer)?);
+                // Without them, saving would empty the playlist's description
+                let found = details(&serde_json::from_value(answer)?);
+                let (title, description) = found.ok_or_else(|| serde::de::Error::custom("The playlist’s details could not be read."))?;
                 self.title.update(cx, |input, cx| {
                     input.set_value(title, window, cx);
                     input.focus(window, cx);
@@ -183,7 +182,7 @@ impl Content {
                 window.close_dialog(cx);
                 let empty = video_ids.is_empty();
                 let said = if empty { "Playlist created".to_owned() } else { format!("Saved to {title}") };
-                let body = json!({ "title": title, "description": description, "videoIds": video_ids });
+                let body = json!({ "title": title, "description": description, "videoIds": video_ids, "privacyStatus": "PRIVATE" });
                 stores(cx).library.clone().update(cx, |library, cx| {
                     library.write("playlist/create", body, said, cx, move |_, answer, cx| {
                         let created = answer.and_then(|json| serde_json::from_value::<CreatePlaylistResponse>(json).ok());
@@ -361,7 +360,7 @@ impl Render for Content {
 }
 
 /// The title and description of a playlist, from its page.
-fn details(page: &PageResponse) -> (String, String) {
+fn details(page: &PageResponse) -> Option<(String, String)> {
     let header = match &page.contents {
         Some(Renderer::TwoColumnBrowseResultsRenderer(root)) => match root.tabs.first().and_then(|tab| tab.content.as_ref()) {
             Some(Renderer::SectionListRenderer(list)) => list.contents.first(),
@@ -369,6 +368,6 @@ fn details(page: &PageResponse) -> (String, String) {
         },
         _ => None,
     };
-    let Some(Renderer::MusicResponsiveHeaderRenderer(header)) = header else { return Default::default() };
-    (header.title.plain(), header.description.as_ref().map(|shelf| shelf.description.plain()).unwrap_or_default())
+    let Some(Renderer::MusicResponsiveHeaderRenderer(header)) = header else { return None };
+    Some((header.title.plain(), header.description.as_ref().map(|shelf| shelf.description.plain()).unwrap_or_default()))
 }

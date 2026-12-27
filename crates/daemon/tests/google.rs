@@ -283,6 +283,9 @@ async fn a_deleted_playlist_is_gone_at_once() {
     site.connect(0, "Mira", None).await.unwrap();
     let guide = async || site.post("guide", json!({})).await.unwrap().to_string();
     assert!(guide().await.contains("Rainy days"));
+    let add = json!({ "playlistId": "PL1", "actions": [{ "action": "ACTION_ADD_VIDEO", "addedVideoId": OPEN }] });
+    let refused = site.post("browse/edit_playlist", add).await.unwrap_err();
+    assert!(format!("{refused:?}").contains("in the playlist already"), "{refused:?}");
     site.post("playlist/delete", json!({ "playlistId": "PL1" })).await.unwrap();
     assert!(!guide().await.contains("Rainy days"));
 }

@@ -34,8 +34,14 @@ fn difference(path: &str, expected: &Value, actual: &Value) -> Option<String> {
 
 /// Repeats one request, and tells how the answer differs.
 fn replay(catalog: &Catalog, record: &Value) -> Result<(), String> {
-    let (endpoint, body) = (record["endpoint"].as_str().unwrap(), &record["body"]);
-    let actual = respond(catalog, endpoint, body);
+    let (endpoint, mut body) = (record["endpoint"].as_str().unwrap(), record["body"].clone());
+    // That server was asked in a way that YouTube doesn't understand
+    if endpoint == "playlist/get_add_to_playlist"
+        && let Some(id) = body.as_object_mut().unwrap().shift_remove("videoId")
+    {
+        body["videoIds"] = Value::Array(vec![id]);
+    }
+    let actual = respond(catalog, endpoint, &body);
     let problem = match (record["status"].as_u64().unwrap(), actual) {
         (404, None) => None,
         (404, Some(_)) => Some("expected not found".into()),

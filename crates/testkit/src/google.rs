@@ -91,6 +91,8 @@ impl Respond for Answers {
                     "contents": { "sectionListRenderer": { "contents": [shelf] } },
                 }))
             }
+            // The song is in there already
+            "/youtubei/v1/browse/edit_playlist" if known => ok(json!({ "status": "STATUS_FAILED" })),
             // It goes on being listed, as it can at YouTube
             "/youtubei/v1/playlist/delete" if known => ok(json!({})),
             "/youtubei/v1/like/like" if known => {

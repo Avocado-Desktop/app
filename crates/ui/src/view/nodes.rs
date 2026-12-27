@@ -266,6 +266,7 @@ fn subscribe_button(id: Id, data: &SubscribeButtonRenderer, cx: &App) -> AnyElem
     let service = data.service_endpoints.iter().find(|endpoint| match endpoint {
         Endpoint::Subscribe(_) => !data.subscribed,
         Endpoint::Unsubscribe(_) => data.subscribed,
+        Endpoint::Confirm(question) => data.subscribed && matches!(question.action(), Some(Endpoint::Unsubscribe(_))),
         _ => false,
     });
     let endpoint = data.sign_in_endpoint.as_ref().or(service).cloned();

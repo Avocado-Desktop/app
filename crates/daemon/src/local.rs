@@ -99,7 +99,7 @@ impl Local {
             "like/removelike" => self.rate(request.target(), LikeStatus::Indifferent),
             "subscription/subscribe" => done(self.store.subscribe(&request.texts("channelIds"), true)),
             "subscription/unsubscribe" => done(self.store.subscribe(&request.texts("channelIds"), false)),
-            "playlist/get_add_to_playlist" => Reply::ok(self.options(request.itself()).await),
+            "playlist/get_add_to_playlist" => Reply::ok(self.options(request).await),
             "playlist/create" => {
                 let (title, description) = (request.text("title").unwrap_or_default(), request.text("description").unwrap_or_default());
                 match self.store.create_playlist(title, description, &request.texts("videoIds")) {
@@ -471,11 +471,10 @@ impl Local {
         Some(Reply::ok(page))
     }
 
-    async fn options(&self, target: Target<'_>) -> Value {
-        let wanted: Vec<String> = match target {
-            Target { video_id: Some(id), .. } => vec![id.into()],
-            Target { playlist_id: Some(id), .. } => self.listed(id).unwrap_or_default(),
-            Target { .. } => vec![],
+    async fn options(&self, request: Request<'_>) -> Value {
+        let wanted: Vec<String> = match request.text("playlistId") {
+            Some(id) => self.listed(id).unwrap_or_default(),
+            None => request.texts("videoIds").into_iter().map(Into::into).collect(),
         };
         let options = self.store.own_playlists().into_iter().map(|playlist| {
             let songs = self.store.own_playlist_songs(&playlist.id);

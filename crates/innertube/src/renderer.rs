@@ -342,8 +342,14 @@ impl Continuation {
 impl<'de> Deserialize<'de> for Renderer {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let map = Map::<String, Value>::deserialize(deserializer)?;
-        let node = map.into_iter().next().ok_or_else(|| serde::de::Error::custom("an empty node"))?;
-        Ok(Self::read(node.0, node.1))
+        let (key, mut value) = map.into_iter().next().ok_or_else(|| serde::de::Error::custom("an empty node"))?;
+        // The listener's own playlists have the usual header in here, next to a form that we have our own for
+        if key == "musicEditablePlaylistDetailHeaderRenderer"
+            && let Some(header) = value.get_mut("header").map(Value::take)
+        {
+            return Self::deserialize(header).map_err(serde::de::Error::custom);
+        }
+        Ok(Self::read(key, value))
     }
 }
 

@@ -232,7 +232,18 @@ impl YouTube {
         {
             return Reply { status: 200, json };
         }
+        let actions = body.get("actions").and_then(Value::as_array);
+        let adds = actions.is_some_and(|actions| actions.iter().any(|action| action["action"] == "ACTION_ADD_VIDEO"));
         match self.0.post(endpoint, body).await {
+            // Which it says of a song that is in a playlist already, among others
+            Ok(answer) if answer.json["status"] == "STATUS_FAILED" => {
+                let message = if adds {
+                    "YouTube Music didn’t save that. It may be in the playlist already."
+                } else {
+                    "YouTube Music didn’t do that."
+                };
+                Reply::failure(409, message, "FAILED_PRECONDITION")
+            }
             Ok(answer) => Reply { status: answer.status.as_u16(), json: answer.json },
             Err(ApiError::SignedOut) => Reply::failure(401, SIGNED_OUT, "UNAUTHENTICATED"),
             Err(error @ ApiError::NotJson(_)) => Reply::failure(502, &error.to_string(), "UNAVAILABLE"),

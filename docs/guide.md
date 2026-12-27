@@ -49,6 +49,7 @@ a profile is locked, and can be paused and skipped. Wrong PINs make you wait lon
 - **A forgotten PIN can't be reset.** Settings → Profiles can export a library to a file, which isn't encrypted, and import it as a new profile.
 - It is meant to keep out the people around you. Someone who copies the files and has time can try out all short PINs.
 - What was looked at before the PIN was set can still be in the cache that profiles without one share.
+- Songs aren't kept on the disk while a profile has a PIN. Those from before stay until you clear them in Settings → Storage.
 
 ## Your own music server
 
@@ -126,5 +127,14 @@ Lyrics are in `xesam:asText` once the Lyrics tab has shown them for the current 
 ## Files
 
 On Linux, files are in `~/.local/share/avocado` (`profiles/` has a database for each profile, `profiles.json` lists them, `components/`), `~/.config/avocado` and
-`~/.cache/avocado` (`servers/` holds what is known of songs and pages, and can be deleted). `AVOCADO_HOME` puts everything in one
+`~/.cache/avocado` (`servers/` holds what is known of songs and pages, `songs/` the songs you played; both can be deleted). `AVOCADO_HOME` puts everything in one
 folder instead.
+
+### Kept songs
+
+A song is downloaded once and then played from the disk, for up to 30 days, or 7 days if it comes from your own music server. Settings → Storage
+shows how much that takes, limits it (1 GB unless you change it), and clears it. When the limit is reached, the songs you haven't
+played for longest go first. Videos aren't kept.
+
+A file in `songs/` is named after the SHA-256 of its content, as in `songs/4/45/455c60…`, so the same song is there only once. Which song
+that is, is only written in `servers/`.

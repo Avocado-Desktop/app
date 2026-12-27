@@ -48,7 +48,10 @@ impl Paths {
         Self { runtime: home.join("run"), config: home.join("config"), data: home.join("data"), cache: home.join("cache") }
     }
     pub fn profile(&self, id: &str) -> PathBuf {
-        self.data.join("profiles").join(format!("{id}.db"))
+        self.profile_files().join(format!("{id}.db"))
+    }
+    pub fn profile_files(&self) -> PathBuf {
+        self.data.join("profiles")
     }
     pub fn profiles(&self) -> PathBuf {
         self.data.join("profiles.json")
@@ -56,7 +59,14 @@ impl Paths {
     /// What is remembered of a server. Profiles share it, except for those with a PIN: it would tell what was listened to.
     pub fn server(&self, id: &str, profile: Option<&str>) -> PathBuf {
         let name = profile.map_or_else(|| format!("{id}.db"), |profile| format!("{id}.{profile}.db"));
-        self.cache.join("servers").join(name)
+        self.servers().join(name)
+    }
+    pub fn servers(&self) -> PathBuf {
+        self.cache.join("servers")
+    }
+    /// Songs, by what is in their files.
+    pub fn songs(&self) -> PathBuf {
+        self.cache.join("songs")
     }
     pub fn components(&self) -> PathBuf {
         self.data.join("components")

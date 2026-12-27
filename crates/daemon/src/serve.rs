@@ -20,6 +20,7 @@ use crate::{
     protocol::{Command, Event},
     server::YouTubeMusic,
     settings::Settings,
+    shelf::SongFiles,
 };
 
 /// A window that reconnects has this long before the process counts as unused.
@@ -56,9 +57,11 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
         Components::open(paths.components(), needed.then_some(manifest))
     };
     components.start();
-    let music = options.server.clone().unwrap_or_else(|| Arc::new(YouTubeMusic::new(components.clone())));
+    let music = options.server.clone().unwrap_or_else(|| Arc::new(YouTubeMusic::new(components.clone(), paths.songs())));
     let google = Google::new(components.clone(), options.google.clone());
-    let backend = Arc::new(Backend::new(components));
+    let files = SongFiles::new(paths.songs());
+    files.set_limit(settings.song_limit);
+    let backend = Arc::new(Backend::new(components, files));
     let player = Player::start(backend.clone(), settings).context("starting the audio thread")?;
     let profiles = Profiles::start(paths.clone(), music, backend.clone(), player.clone(), options.keyring.clone(), google).await?;
     let desktop = if options.headless {
@@ -75,6 +78,7 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
         profiles: profiles.clone(),
         token: address.token.clone(),
         build: instance::build_id(),
+        paths: paths.clone(),
         windows: Default::default(),
         views: Default::default(),
     });

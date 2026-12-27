@@ -4,7 +4,7 @@ mod client;
 mod model;
 mod pages;
 
-use std::{ops::Range, sync::Arc, time::Duration};
+use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 
 use avocado_innertube::server::{Answer, Body, File, Reply, Server};
 use avocado_library::strings::encode_uri_component;
@@ -43,17 +43,20 @@ pub struct Subsonic {
     origin: String,
     client: Arc<Client>,
     recent: Recent,
+    /// Where songs are put while they are downloaded.
+    folder: PathBuf,
     covers: Cache<(String, u32), Cover>,
 }
 impl Subsonic {
     /// `id`: of the profile. It is in the addresses of covers, so that those of one aren't taken for those of another.
-    pub fn new(id: String, login: Login) -> Self {
+    pub fn new(id: String, login: Login, folder: PathBuf) -> Self {
         let weigh = |_: &(String, u32), cover: &Cover| u32::try_from(cover.bytes.len()).unwrap_or(u32::MAX);
         Self {
             id,
             origin: format!("https://{}", login.host()),
             client: Arc::new(Client::new(login)),
             recent: Recent::default(),
+            folder,
             covers: Cache::builder().weigher(weigh).max_capacity(COVERS_BYTES).build(),
         }
     }
@@ -127,12 +130,12 @@ impl Subsonic {
         let len = first.headers().get(CONTENT_RANGE).and_then(|range| range.to_str().ok()?.rsplit_once('/')?.1.parse().ok());
         if let (StatusCode::PARTIAL_CONTENT, Some(len)) = (first.status(), len) {
             let part = move |part| again.try_clone().expect("its body is in memory").timeout(PART_TIMEOUT).header(RANGE, range(part));
-            if let Some(stream) = Stream::open(Source { request: Box::new(part), len }).await.map_err(gone)? {
+            if let Some(stream) = Stream::open(Source { request: Box::new(part), len }, &self.folder).await.map_err(gone)? {
                 return Ok(Some((stream, kind)));
             }
             return Ok(None);
         }
-        Ok(Stream::whole(first).await.map_err(gone)?.map(|stream| (stream, kind)))
+        Ok(Stream::whole(first, &self.folder).await.map_err(gone)?.map(|stream| (stream, kind)))
     }
 }
 fn range(part: Range<u64>) -> String {

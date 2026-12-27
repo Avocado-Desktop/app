@@ -35,6 +35,7 @@ use crate::{
     server::{Client, Login, Subsonic, Tried, YouTubeMusic},
     session::Session,
     settings::Choices,
+    shelf::SongShelf,
     store::{self, Export, Store},
 };
 
@@ -349,7 +350,7 @@ impl Profiles {
                             "" => login.host(),
                             user => format!("{user} on {}", login.host()),
                         });
-                        let account = Arc::new(Subsonic::new(entry.id.clone(), login));
+                        let account = Arc::new(Subsonic::new(entry.id.clone(), login, self.paths.songs()));
                         Session::with_account(entry.id, account, Arc::new(store), self.backend.editor())
                     }
                     ProfileKind::Google => {
@@ -364,11 +365,12 @@ impl Profiles {
                             let store = store.clone();
                             move |login: &youtube::Login| write_google(&store, login)
                         });
-                        let music = YouTubeMusic::signed_in(self.google.components(), self.google.youtube(login, keep));
+                        let music = YouTubeMusic::signed_in(self.google.components(), self.google.youtube(login, keep), self.paths.songs());
                         Session::with_google(entry.id, Arc::new(music), store, self.backend.editor())
                     }
                 };
                 open.key = key;
+                let session = session.with_shelf(SongShelf::new(self.backend.files().clone(), entry.key.is_none()));
                 self.player.change_session(Some(Arc::new(session))).await;
             }
             Err(error) => {
@@ -540,6 +542,7 @@ impl Profiles {
             (None, _) => open.key.clone(),
         };
         // A login is never left unencrypted
+        let has_pin = new.is_some();
         let into_keyring = new.is_none() && entry.kind != ProfileKind::Local;
         // The same key goes on, wrapped in another PIN. So no file has to be written anew
         let to = (new.is_some() || into_keyring).then(|| from.clone().unwrap_or_else(Key::random));
@@ -573,6 +576,9 @@ impl Profiles {
             write_down(open, None)?;
         }
         open.key = to;
+        if let Some(shelf) = self.backend.session().as_ref().and_then(|session| session.shelf()) {
+            shelf.set_open(!has_pin);
+        }
         if let Some(keyring) = self.keyring.as_ref().filter(|_| entry.keyring && !into_keyring) {
             keyring.forget(&entry.id).await;
         }

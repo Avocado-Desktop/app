@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::{Result, anyhow, bail};
 use avocado_daemon::{
     client::Client,
-    protocol::{Part, ProfileRequest},
+    protocol::{Part, ProfileRequest, Storage},
 };
 use avocado_innertube::PageResponse;
 use futures::{FutureExt, StreamExt, future::BoxFuture};
@@ -123,6 +123,21 @@ impl Api {
     pub fn profiles(&self, request: ProfileRequest) -> BoxFuture<'static, Result<Value>> {
         let client = self.client.clone();
         let task = self.runtime.spawn(async move { client.profiles(&request).await });
+        async move { task.await? }.boxed()
+    }
+    /// Errors are fit to be shown.
+    pub fn storage(&self) -> BoxFuture<'static, Result<Storage>> {
+        let client = self.client.clone();
+        let task = self.runtime.spawn(async move { client.storage().await });
+        async move { task.await? }.boxed()
+    }
+    /// Removes the kept songs, except for the current one, and says what is there then.
+    pub fn clear_songs(&self) -> BoxFuture<'static, Result<Storage>> {
+        let client = self.client.clone();
+        let task = self.runtime.spawn(async move {
+            client.clear_songs().await?;
+            client.storage().await
+        });
         async move { task.await? }.boxed()
     }
     /// Tells the background process where the window is, soon.

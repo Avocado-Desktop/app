@@ -9,7 +9,7 @@ use std::{
 
 use avocado_daemon::{
     Keyring,
-    protocol::{Color, Command, Cover, NewLogin, Pin, Preference, ProfileKind, ProfileRequest, TaskCommand, TaskKind, TaskState},
+    protocol::{Color, Command, Cover, NewLogin, Pin, Preference, ProfileKind, ProfileRequest, Storage, TaskCommand, TaskKind, TaskState},
 };
 use avocado_innertube::WatchEndpoint;
 use avocado_testkit::{
@@ -271,6 +271,35 @@ async fn songs_come_in_parts_or_whole() {
         assert!(status == 200 && bytes.starts_with(b"RIFF"));
         assert_eq!(bytes.len().to_string(), format["contentLength"]);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_played_song_stays_on_the_disk() {
+    let mut trial = Trial::new(Traits::default(), false).await;
+    let song = json!({ "videoId": Subsonic::song(0) });
+    let player = trial.post("player", song.clone()).await;
+    let url = player["streamingData"]["adaptiveFormats"][0]["url"].as_str().unwrap();
+    let (_, bytes) = trial.running.client.file(url).await.unwrap();
+    let mut storage = Storage::default();
+    for _ in 0..500 {
+        storage = trial.running.client.storage().await.unwrap();
+        if storage.songs > 0 {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!((storage.songs, storage.song_bytes), (1, bytes.len() as u64));
+    assert!(storage.page_bytes > 0 && storage.profile_bytes > 0);
+
+    trial.window.send(Command::Quit);
+    trial.running.restart().await;
+    trial.window = Window::open(&trial.running).await;
+    trial.server.set_gone(true);
+    assert_eq!(trial.post("player", song.clone()).await, player);
+    assert!(trial.running.client.file(url).await.unwrap() == (200, bytes));
+    trial.running.client.clear_songs().await.unwrap();
+    assert_eq!(trial.running.client.storage().await.unwrap().songs, 0);
+    assert!(trial.running.client.post("player", song).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -4,7 +4,8 @@ use std::time::{Duration, SystemTime};
 use avocado_daemon::{
     instance::Paths,
     protocol::{
-        Command, Component, ComponentState, ComponentsCommand, LONGEST_CROSSFADE, Preference, ProfileKind, ProfileRequest, TaskKind,
+        Command, Component, ComponentState, ComponentsCommand, LONGEST_CROSSFADE, Preference, ProfileKind, ProfileRequest, Storage,
+        TaskKind,
     },
 };
 use gpui_kit::{
@@ -42,6 +43,8 @@ const WIDTH: f32 = 880.;
 const HEIGHT: f32 = 600.;
 /// Around the dialog in a small window.
 const MARGIN: f32 = 16.;
+/// In megabytes, and 0 for none.
+const SONG_LIMITS: [u32; 7] = [250, 500, 1000, 2000, 5000, 10_000, 0];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn height(window: &Window) -> Pixels {
@@ -80,11 +83,13 @@ enum Section {
     Scrobbling,
     Profiles,
     Components,
+    Storage,
     Tasks,
     About,
 }
 impl Section {
-    const ALL: [Self; 7] = [Self::General, Self::Playback, Self::Scrobbling, Self::Profiles, Self::Components, Self::Tasks, Self::About];
+    const ALL: [Self; 8] =
+        [Self::General, Self::Playback, Self::Scrobbling, Self::Profiles, Self::Components, Self::Storage, Self::Tasks, Self::About];
 
     fn name(self) -> &'static str {
         match self {
@@ -93,6 +98,7 @@ impl Section {
             Self::Scrobbling => "Scrobbling",
             Self::Profiles => "Profiles",
             Self::Components => "Components",
+            Self::Storage => "Storage",
             Self::Tasks => "Background tasks",
             Self::About => "About",
         }
@@ -104,6 +110,7 @@ impl Section {
             Self::Scrobbling => "Who hears what you play",
             Self::Profiles => "Each has its own library, queue and settings",
             Self::Components => "Small programs that find songs on YouTube, and follow its changes",
+            Self::Storage => "What Avocado keeps on this computer",
             Self::Tasks => "What is going on, and what became of it",
             Self::About => "Version and details",
         }
@@ -115,6 +122,7 @@ impl Section {
             Self::Scrobbling => "TRENDING_UP",
             Self::Profiles => "ARTIST",
             Self::Components => "COMPONENT",
+            Self::Storage => "STORAGE",
             Self::Tasks => "SORT",
             Self::About => "INFO_OUTLINE",
         }
@@ -144,12 +152,25 @@ struct Settings {
     search: Entity<InputState>,
     start: Entity<SelectState<Vec<&'static str>>>,
     crossfade: Entity<SelectState<Vec<SharedString>>>,
+    limit: Entity<SelectState<Vec<SharedString>>>,
+    /// Megabytes, as of the last measurement.
+    limited_to: u32,
+    /// None until it was measured, or why it couldn't be.
+    storage: Option<Result<Storage, SharedString>>,
+    /// Songs are being removed.
+    clearing: bool,
 }
 impl Settings {
     fn new(section: Section, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stores = stores(cx).clone();
         cx.observe(&stores.components, |_, _, cx| cx.notify()).detach();
-        cx.observe(&stores.player, |_, _, cx| cx.notify()).detach();
+        cx.observe(&stores.player, |this, player, cx| {
+            if player.read(cx).preferences().song_limit != this.limited_to {
+                this.measure(cx);
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe(&stores.profiles, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.tasks, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
@@ -181,19 +202,61 @@ impl Settings {
             }
         })
         .detach();
-        Self { section, search, start, crossfade }
+        let limited_to = stores.player.read(cx).preferences().song_limit;
+        let mut limits = SONG_LIMITS.to_vec();
+        if !limits.contains(&limited_to) {
+            limits.insert(0, limited_to);
+        }
+        let at = limits.iter().position(|limit| *limit == limited_to).map(IndexPath::new);
+        let names = limits.iter().map(|limit| limit_name(*limit)).collect();
+        let limit = cx.new(|cx| SelectState::new(names, at, window, cx));
+        cx.subscribe(&limit, move |_, _, event, cx| {
+            let SelectEvent::Confirm(name) = event;
+            if let Some(limit) = limits.iter().find(|limit| Some(limit_name(**limit)) == *name) {
+                send(Command::Prefer(Preference::SongLimit(*limit)), cx);
+            }
+        })
+        .detach();
+        let mut this = Self { section, search, start, crossfade, limit, limited_to, storage: None, clearing: false };
+        this.measure(cx);
+        this
+    }
+    fn measure(&mut self, cx: &mut Context<Self>) {
+        self.limited_to = stores(cx).player.read(cx).preferences().song_limit;
+        let storage = stores(cx).api.storage();
+        self.receive(storage, cx);
+    }
+    fn clear_songs(&mut self, cx: &mut Context<Self>) {
+        self.clearing = true;
+        let storage = stores(cx).api.clear_songs();
+        self.receive(storage, cx);
+        cx.notify();
+    }
+    fn receive(&mut self, storage: impl Future<Output = anyhow::Result<Storage>> + 'static, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let storage = storage.await.map_err(|error| error.to_string().into());
+            // Fails when the settings were closed
+            let _ = this.update(cx, |this, cx| {
+                (this.storage, this.clearing) = (Some(storage), false);
+                cx.notify();
+            });
+        })
+        .detach();
     }
     fn query(&self, cx: &App) -> String {
         self.search.read(cx).value().trim().to_lowercase()
     }
     fn go(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
+        if section == Section::Storage {
+            self.measure(cx);
+        }
         self.search.update(cx, |search, cx| search.set_value("", window, cx));
         cx.notify();
     }
 
     /// All of them, in the order of the sections.
-    fn entries(&self, cx: &App) -> Vec<Entry> {
+    fn entries(&self, cx: &Context<Self>) -> Vec<Entry> {
         let player = stores(cx).player.read(cx);
         let chosen = player.preferences();
         let switch = |section, group, name: &'static str, about: &'static str, on, command: fn(bool) -> Command| Entry {
@@ -272,7 +335,71 @@ impl Settings {
         entries.extend(scrobbling(cx));
         entries.extend(profiles(cx));
         entries.extend(components(cx));
+        entries.extend(self.storage(cx));
         entries
+    }
+    fn storage(&self, cx: &Context<Self>) -> Vec<Entry> {
+        let theme = cx.theme();
+        let entry = |group, name: &'static str, about: SharedString, control, more| Entry {
+            section: Section::Storage,
+            group,
+            picture: None,
+            name: name.into(),
+            about,
+            control: Some(control),
+            more,
+        };
+        let known = self.storage.as_ref().and_then(|storage| storage.as_ref().ok());
+        let takes = |bytes: fn(&Storage) -> u64| {
+            let text = known.map_or_else(|| "–".into(), |storage| size(bytes(storage)));
+            div().text_sm().text_color(theme.muted_foreground).child(text).into_any_element()
+        };
+        let parts = stores(cx).components.read(cx).state().components.iter().filter_map(|component| component.size).sum();
+        let has_pin = stores(cx).profiles.read(cx).current().is_some_and(|profile| profile.has_pin);
+        let songs = match known.map(|storage| storage.songs) {
+            _ if has_pin => "None are kept from this profile, because it has a PIN.".into(),
+            None | Some(0) => "Those you play are kept here, so that they start at once the next time.".into(),
+            Some(1) => "1 song that you played. It starts at once the next time.".into(),
+            Some(songs) => format!("{songs} songs that you played. They start at once the next time."),
+        };
+        let problem = self.storage.as_ref().and_then(|storage| storage.as_ref().err());
+        let problem = problem.map(|problem| failure(problem.to_string(), cx).into_any_element()).into_iter().collect();
+        let limit = Select::new(&self.limit).accessibility_label("Limit for songs").w(px(160.));
+        let clear = text_pill("clear", Pill::Outline, "Clear", cx).accessibility_label("Clear kept songs");
+        let clear = clear.on_click(cx.listener(|this, _, _, cx| this.clear_songs(cx)));
+        let nothing = known.is_none_or(|storage| storage.songs == 0);
+        vec![
+            entry("In use", "Songs", songs.into(), takes(|storage| storage.song_bytes), problem),
+            entry(
+                "In use",
+                "Pages and details",
+                "What is known of songs, albums and playlists. Opens them faster.".into(),
+                takes(|storage| storage.page_bytes),
+                vec![],
+            ),
+            entry("In use", "Profiles", "Libraries, history and settings.".into(), takes(|storage| storage.profile_bytes), vec![]),
+            entry(
+                "In use",
+                "Components",
+                "The programs that find songs.".into(),
+                div().text_sm().text_color(theme.muted_foreground).child(size(parts)).into_any_element(),
+                vec![],
+            ),
+            entry(
+                "Song cache",
+                "Limit for songs",
+                "When it’s reached, the songs you haven’t played for longest make room.".into(),
+                div().w(px(160.)).child(limit).into_any_element(),
+                vec![],
+            ),
+            entry(
+                "Song cache",
+                "Clear kept songs",
+                "All but the one that is playing. They’re downloaded again when you play them.".into(),
+                disabled(clear, nothing || self.clearing).into_any_element(),
+                vec![],
+            ),
+        ]
     }
 
     fn sidebar(&self, searching: bool, cx: &mut Context<Self>) -> Div {
@@ -397,6 +524,17 @@ impl Render for Settings {
 
 fn crossfade_name(seconds: u8) -> SharedString {
     if seconds == 0 { "Off".into() } else { format!("{seconds} seconds").into() }
+}
+/// In megabytes.
+fn limit_name(limit: u32) -> SharedString {
+    if limit == 0 { "No limit".into() } else { size(u64::from(limit) * 1_000_000).into() }
+}
+fn size(bytes: u64) -> String {
+    if bytes < 1_000_000_000 {
+        return megabytes(bytes);
+    }
+    let gigabytes = format!("{:.1}", bytes as f64 / 1e9);
+    format!("{} GB", gigabytes.trim_end_matches(".0"))
 }
 fn toggle(name: &'static str, on: bool, command: fn(bool) -> Command) -> AnyElement {
     Switch::new(name).checked(on).accessibility_label(name).on_change(move |on, _, cx| send(command(*on), cx)).into_any_element()

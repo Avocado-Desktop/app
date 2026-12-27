@@ -185,14 +185,28 @@ pub struct Part<T = Value> {
 
 pub const LONGEST_CROSSFADE: u8 = 12;
 
+/// What Avocado has on the disk, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Storage {
+    /// How many songs are kept, and what they take.
+    pub songs: u64,
+    pub song_bytes: u64,
+    /// What is known of songs and pages.
+    pub page_bytes: u64,
+    /// The files of all profiles.
+    pub profile_bytes: u64,
+}
+
 /// What the listener chose in the settings, apart from what the player's own buttons change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     /// The queue is there again after a restart.
     pub resume: bool,
-    /// Without a window too. The only one that all profiles share.
+    /// Without a window too. All profiles share it.
     pub keep_playing: bool,
+    /// Megabytes that songs may take on the disk, or 0 for no limit. Shared, too.
+    pub song_limit: u32,
     /// A notification for each song.
     pub notify: bool,
     /// Loud songs are turned down.
@@ -212,6 +226,7 @@ impl Default for Preferences {
         Self {
             resume: true,
             keep_playing: true,
+            song_limit: 1000,
             notify: false,
             even_loudness: true,
             crossfade: 0,
@@ -227,6 +242,7 @@ impl Default for Preferences {
 pub enum Preference {
     Resume(bool),
     KeepPlaying(bool),
+    SongLimit(u32),
     Notify(bool),
     EvenLoudness(bool),
     /// Up to [`LONGEST_CROSSFADE`].

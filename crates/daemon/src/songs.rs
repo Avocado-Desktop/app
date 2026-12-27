@@ -1,5 +1,5 @@
 //! Real songs: where they are is found by a component, and they are downloaded from there.
-use std::{collections::BTreeMap, io, ops::Range, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io, ops::Range, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use avocado_innertube::{
@@ -19,8 +19,8 @@ use crate::{
     stream::{Source, Stream},
 };
 
-/// Of songs, which are kept in memory. One takes a few of them.
-const MAX_MEGABYTES: u64 = 128;
+/// Of songs, whose files stay open for as long.
+const MAX_SONGS: u64 = 16;
 /// Of videos it is only known where they are.
 const MAX_VIDEOS: u64 = 64;
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -55,6 +55,9 @@ impl File for Song {
     fn read(&self, at: u64, count: usize) -> io::Result<Bytes> {
         self.audio.read(at, count)
     }
+    fn is_whole(&self) -> Option<bool> {
+        self.audio.is_whole()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,8 +72,7 @@ pub enum SongError {
 pub struct Recent(Cache<String, Arc<Song>>);
 impl Default for Recent {
     fn default() -> Self {
-        let megabytes = |_: &String, song: &Arc<Song>| u32::try_from(song.audio.len().div_ceil(1 << 20)).unwrap_or(u32::MAX);
-        Self(Cache::builder().weigher(megabytes).max_capacity(MAX_MEGABYTES).eviction_policy(EvictionPolicy::lru()).build())
+        Self(Cache::builder().max_capacity(MAX_SONGS).eviction_policy(EvictionPolicy::lru()).build())
     }
 }
 impl Recent {
@@ -98,7 +100,9 @@ pub struct Songs {
     components: Components,
     http: Client,
     recent: Recent,
-    /// Apart from the songs, of which the longest are not kept.
+    /// Where songs are put while they are downloaded.
+    folder: PathBuf,
+    /// Apart from the songs, which may be on the disk already.
     films: Cache<String, Arc<Film>>,
     /// Whose songs they are, if anybody's.
     account: Option<YouTube>,
@@ -106,10 +110,10 @@ pub struct Songs {
 impl Songs {
     /// # Panics
     /// If the system offers no way to make TLS connections.
-    pub fn new(components: Components, account: Option<YouTube>) -> Self {
+    pub fn new(components: Components, account: Option<YouTube>, folder: PathBuf) -> Self {
         // It has no cookie store unless given one
         let http = Client::builder().user_agent(USER_AGENT).timeout(TIMEOUT).build().expect("TLS is available");
-        Self { components, http, recent: Recent::default(), films: Cache::new(MAX_VIDEOS), account }
+        Self { components, http, recent: Recent::default(), films: Cache::new(MAX_VIDEOS), account, folder }
     }
     pub async fn get(&self, video_id: &str) -> Result<Arc<Song>, SongError> {
         let find = async {
@@ -133,9 +137,9 @@ impl Songs {
             return Some(bytes);
         }
         // Addresses are good for some hours, and may have to be found once more
-        self.recent.0.invalidate(video_id).await;
-        self.get(video_id).await.ok()?;
-        self.films.get(video_id).await?.read(part).await
+        self.films.invalidate(video_id).await;
+        let find = async { self.find(video_id).await.ok()?.film };
+        self.films.optionally_get_with(video_id.to_owned(), find).await?.read(part).await
     }
 
     async fn find(&self, video_id: &str) -> Result<Song, SongError> {
@@ -201,7 +205,7 @@ impl Songs {
     }
     async fn open(&self, found: &Found) -> anyhow::Result<Stream> {
         let source = Source { request: Box::new(self.request(&found.url, &found.headers)?), len: found.content_length };
-        Stream::open(source).await?.context("YouTube refused to send all of it")
+        Stream::open(source, &self.folder).await?.context("YouTube refused to send all of it")
     }
 }
 

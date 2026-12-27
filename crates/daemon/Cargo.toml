@@ -14,7 +14,7 @@ default = ["server"]
 # Without it only the protocol and its client are built, which is all the window needs.
 server = [
     "avocado-innertube/youtube", "dep:avocado-library", "dep:rusqlite", "dep:argon2", "dep:axum", "dep:bytes", "dep:chacha20poly1305", "dep:flate2", "dep:ksni", "dep:md-5", "dep:moka", "dep:oo7", "dep:rand", "dep:resvg", "dep:rodio", "dep:rustix", "dep:sha2",
-    "dep:symphonia", "dep:symphonia-adapter-libopus", "dep:tar", "dep:tower-http", "dep:zbus", "dep:zip",
+    "dep:symphonia", "dep:symphonia-adapter-libopus", "dep:tar", "dep:tempfile", "dep:tower-http", "dep:zbus", "dep:zip",
 ]
 
 [dependencies]
@@ -45,6 +45,7 @@ sha2 = { workspace = true, optional = true }
 symphonia = { workspace = true, optional = true }
 symphonia-adapter-libopus = { workspace = true, optional = true }
 tar = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 tower-http = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
 

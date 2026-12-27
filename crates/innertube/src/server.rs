@@ -69,4 +69,8 @@ pub trait File: Send + Sync {
     fn mime_type(&self) -> &str;
     /// Up to `count` bytes, and none only at the end. Blocks while they are made or downloaded.
     fn read(&self, at: u64, count: usize) -> io::Result<Bytes>;
+    /// Whether all of it was downloaded, for keeping it. None while it is under way, and no for what needs no keeping.
+    fn is_whole(&self) -> Option<bool> {
+        Some(false)
+    }
 }

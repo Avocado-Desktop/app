@@ -33,6 +33,7 @@ use crate::{
     overlay,
     server::{Cover, Fault, Subsonic, YouTubeMusic},
     settings::Choices,
+    shelf::{Kept, SongShelf},
     store::{Shelf, Store},
     tasks::{Item, Part},
 };
@@ -94,6 +95,7 @@ pub struct Session {
     checked: AtomicBool,
     /// Playlists of the account that were deleted since the profile was opened.
     deleted: std::sync::Mutex<HashSet<String>>,
+    shelf: Option<Arc<SongShelf>>,
 }
 /// Plays are reported blindly otherwise. Only for the log.
 async fn check_history(google: Arc<YouTubeMusic>, video_id: String) {
@@ -126,8 +128,15 @@ impl Session {
         edits: broadcast::Sender<Edit>,
     ) -> Self {
         let local = Local::new(server.clone(), account.clone(), store.clone());
-        let (offline, signed_out, asking, reporting, checked, deleted) = Default::default();
-        Self { id, server, account, google: None, store, local, edits, offline, signed_out, asking, reporting, checked, deleted }
+        let (offline, signed_out, asking, reporting, checked, deleted, shelf) = Default::default();
+        Self { id, server, account, google: None, store, local, edits, offline, signed_out, asking, reporting, checked, deleted, shelf }
+    }
+    /// Songs are kept there.
+    pub fn with_shelf(self, shelf: SongShelf) -> Self {
+        Self { shelf: Some(Arc::new(shelf)), ..self }
+    }
+    pub fn shelf(&self) -> Option<&SongShelf> {
+        self.shelf.as_deref()
     }
     pub fn account(&self) -> Option<&Arc<Subsonic>> {
         self.account.as_ref()
@@ -298,6 +307,9 @@ impl Session {
     }
     /// Asks the server, unless what it said before is recent enough.
     async fn ask(&self, endpoint: &str, body: Body) -> Reply {
+        if endpoint == "player" {
+            return self.play(body).await;
+        }
         let mut keeping = Keeping::of(endpoint, &body);
         if let Some(keeping) = keeping.as_mut().filter(|keeping| self.account.is_some() && keeping.lasts <= DAY) {
             // It is near, and what is on it can change at any time
@@ -329,7 +341,7 @@ impl Session {
             }
             return Reply::ok(json);
         }
-        if !reply.is_ok() || endpoint == "player" {
+        if !reply.is_ok() {
             return reply;
         }
         self.offline.store(false, SeqCst);
@@ -344,19 +356,51 @@ impl Session {
         remembered.await.unwrap_or_else(|_| Reply::failure(500, "That page could not be read.", "INTERNAL"))
     }
 
+    /// What there is to say about a song, which is then kept.
+    async fn play(&self, body: Body) -> Reply {
+        let id = body.get("videoId").and_then(Value::as_str).unwrap_or_default().to_owned();
+        if let Some(kept) = self.kept(&id).await {
+            return Reply::ok(kept.entry.player_response.clone());
+        }
+        let reply = self.server.post("player", body).await;
+        self.notice();
+        if let Some(shelf) = &self.shelf
+            && reply.is_ok()
+            && reply.json.pointer("/playabilityStatus/status").and_then(Value::as_str) == Some("OK")
+            && let Some(file) = self.server.file(&id).await
+        {
+            let video = self.server.video(&id).await;
+            shelf.keep(Arc::downgrade(&self.store), id, file, reply.json.clone(), video);
+        }
+        reply
+    }
+    async fn kept(&self, id: &str) -> Option<Arc<Kept>> {
+        let (shelf, store, id) = (self.shelf.clone()?, self.store.clone(), id.to_owned());
+        // On a server of one's own, another file can take its place
+        let lasts = if self.account.is_some() { 7 * DAY } else { 30 * DAY };
+        spawn_blocking(move || shelf.get(&store, &id, lasts)).await.ok().flatten().map(Arc::new)
+    }
     /// The file behind the address in a `player` response.
     pub async fn file(&self, video_id: &str) -> Option<Arc<dyn File>> {
-        self.server.file(video_id).await
+        match self.kept(video_id).await {
+            Some(kept) => Some(kept),
+            None => self.server.file(video_id).await,
+        }
     }
     pub async fn video(&self, video_id: &str) -> Option<Video> {
-        self.server.video(video_id).await
+        match self.kept(video_id).await {
+            Some(kept) => kept.entry.video(),
+            None => self.server.video(video_id).await,
+        }
     }
     pub async fn read_video(&self, video_id: &str, part: Range<u64>) -> Option<Bytes> {
         self.server.read_video(video_id, part).await
     }
     /// Has a song at hand that is about to be needed.
     pub async fn prepare(&self, video_id: &str) {
-        self.server.prepare(video_id).await;
+        if self.kept(video_id).await.is_none() {
+            self.server.prepare(video_id).await;
+        }
     }
     /// Errors are fit to be shown.
     pub async fn audio(&self, video_id: &str) -> Result<Audio, String> {
@@ -584,7 +628,7 @@ mod tests {
         let Ok(Tried::Works(login)) = Client::sign_in(&login, false).await else { panic!("the login is right") };
         let home = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(&home.path().join("cache.db"), &home.path().join("me.db"), None).unwrap());
-        let account = Arc::new(Subsonic::new("me".into(), login));
+        let account = Arc::new(Subsonic::new("me".into(), login, home.path().join("songs")));
         let session = Session::with_account("me".into(), account, store.clone(), broadcast::channel(8).0);
         server.set_gone(true);
         let song = subsonic::Subsonic::song;

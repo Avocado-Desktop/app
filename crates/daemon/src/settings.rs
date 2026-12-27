@@ -23,12 +23,14 @@ pub struct Settings {
     pub muted: bool,
     /// Without a window too.
     pub keep_playing: bool,
+    pub song_limit: u32,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { volume: 100., muted: false, keep_playing: true, path: None }
+        let Preferences { keep_playing, song_limit, .. } = Preferences::default();
+        Self { volume: 100., muted: false, keep_playing, song_limit, path: None }
     }
 }
 impl Settings {
@@ -60,7 +62,7 @@ impl Settings {
 #[serde(default)]
 pub struct Choices {
     pub autoplay: bool,
-    /// Except for `keep_playing`, which is in [`Settings`].
+    /// Except for `keep_playing` and `song_limit`, which are in [`Settings`].
     pub preferences: Preferences,
 }
 impl Default for Choices {

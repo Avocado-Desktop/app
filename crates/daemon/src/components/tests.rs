@@ -87,7 +87,7 @@ async fn a_song_waits_for_the_first_installation() {
     let components = site.open();
     components.start();
     assert!(components.state().borrow().getting_ready);
-    let songs = Songs::new(components.clone(), None);
+    let songs = Songs::new(components.clone(), None, site.home.path().join("songs"));
     let song = songs.get("song").await.ok().unwrap();
     assert_eq!(song.audio.read(3, 4).unwrap()[..], *b"3456");
     let format = &song.player_response["streamingData"]["adaptiveFormats"][0];
@@ -115,12 +115,13 @@ async fn a_video_is_found_again_when_its_address_expired() {
     part().respond_with(ResponseTemplate::new(200).set_body_bytes(*b"4567")).mount(&site.server).await;
     let components = site.open();
     components.update(None).await;
-    let songs = Songs::new(components, None);
+    let songs = Songs::new(components, None, site.home.path().join("songs"));
     assert_eq!(songs.video("song").await, None);
     let first = songs.get("song").await.ok().unwrap();
     assert_eq!(songs.video("song").await, Some(Video { len: 90, width: 1280, height: 720 }));
     assert_eq!(songs.read_video("song", 4..8).await.unwrap()[..], *b"4567");
-    assert!(!Arc::ptr_eq(&first, &songs.get("song").await.ok().unwrap()));
+    // The sound doesn't have to be downloaded again for that
+    assert!(Arc::ptr_eq(&first, &songs.get("song").await.ok().unwrap()));
     // Refused both times
     assert_eq!(songs.read_video("song", 50..60).await, None);
 }
@@ -249,7 +250,7 @@ async fn the_next_resolver_is_asked_when_one_fails() {
         let site = Site::new().await;
         site.publish(&[("web", "1", first), ("other", "1", FINDS)]).await;
         let components = site.open();
-        assert!(Songs::new(components.clone(), None).get("song").await.is_ok(), "{first}");
+        assert!(Songs::new(components.clone(), None, site.home.path().join("songs")).get("song").await.is_ok(), "{first}");
         // Which doesn't go unnoticed
         assert!(matches!(component(&components, "web").state, ComponentState::Failed(_)), "{first}");
         let resolver = components.resolvers().await.unwrap().remove(0);
@@ -258,10 +259,13 @@ async fn the_next_resolver_is_asked_when_one_fails() {
     }
     let site = Site::new().await;
     site.publish(&[("web", "1", r#"echo '{"unplayable":"Not here."}'"#), ("other", "1", FINDS)]).await;
-    assert_eq!(Songs::new(site.open(), None).get("song").await.err(), Some(SongError::Refused("Not here.".into())));
+    assert_eq!(
+        Songs::new(site.open(), None, site.home.path().join("songs")).get("song").await.err(),
+        Some(SongError::Refused("Not here.".into()))
+    );
     let site = Site::new().await;
     site.publish(&[("web", "1", FAILS)]).await;
-    assert!(matches!(Songs::new(site.open(), None).get("song").await.err(), Some(SongError::NotFound(_))));
+    assert!(matches!(Songs::new(site.open(), None, site.home.path().join("songs")).get("song").await.err(), Some(SongError::NotFound(_))));
 }
 
 #[tokio::test]

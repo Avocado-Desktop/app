@@ -15,7 +15,7 @@ use url::Url;
 
 use crate::{
     instance::Address,
-    protocol::{Command, Event, Health, Part, ProfileRequest, View, Welcome},
+    protocol::{Command, Event, Health, Part, ProfileRequest, Storage, View, Welcome},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(40);
@@ -108,6 +108,15 @@ impl Client {
             _ => SLOW,
         };
         self.answer("profiles", self.http.post(self.url("/profiles")?).timeout(slow).json(request)).await
+    }
+    /// Errors are fit to be shown.
+    pub async fn storage(&self) -> Result<Storage> {
+        Ok(serde_json::from_value(self.answer("storage", self.http.get(self.url("/storage")?)).await?)?)
+    }
+    /// Removes the kept songs, except for the current one.
+    pub async fn clear_songs(&self) -> Result<()> {
+        let response = self.http.delete(self.url("/storage")?).timeout(SLOW).send().await?;
+        if response.status().is_success() { Ok(()) } else { Err(anyhow!("The songs couldn’t be removed.")) }
     }
     pub async fn keep_view(&self, view: &View) -> Result<()> {
         self.http.put(self.url("/view")?).json(view).send().await?.error_for_status()?;

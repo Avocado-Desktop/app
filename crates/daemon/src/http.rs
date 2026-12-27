@@ -4,7 +4,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering::SeqCst},
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use avocado_innertube::server::Reply;
@@ -29,9 +29,11 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     backend::Backend,
+    instance::Paths,
     player::Handle,
     profiles::Profiles,
-    protocol::{Command, Event, Health, ProfileRequest, View, Welcome},
+    protocol::{Command, Event, Health, ProfileRequest, Storage, View, Welcome},
+    shelf::size_of,
     views::{self, For, Views},
 };
 
@@ -46,6 +48,7 @@ pub struct Server {
     pub profiles: Arc<Profiles>,
     pub token: String,
     pub build: String,
+    pub paths: Paths,
     /// How many windows are connected.
     pub windows: AtomicUsize,
     pub views: Mutex<Views>,
@@ -64,6 +67,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/events", get(events))
         .route("/youtubei/v1/{*endpoint}", post(innertube))
         .route("/profiles", post(profiles).layer(DefaultBodyLimit::max(LARGEST_IMPORT)))
+        .route("/storage", get(storage).delete(clear_storage))
         .route("/view", get(view).put(keep_view))
         .route("/view/{visit}", get(kept_page))
         .route("/videoplayback", get(videoplayback))
@@ -119,6 +123,41 @@ async fn profiles(State(server): Shared, Json(request): Json<ProfileRequest>) ->
     match done {
         Ok(answer) => Json(answer).into_response(),
         Err(reason) => (StatusCode::CONFLICT, Json(Reply::failure(409, &reason, "FAILED_PRECONDITION").json)).into_response(),
+    }
+}
+
+async fn storage(State(server): Shared) -> Response {
+    let measure = move || {
+        let files = server.backend.files();
+        // The limit may be a new one
+        files.trim()?;
+        let (songs, song_bytes) = files.count()?;
+        let page_bytes = size_of(&server.paths.servers())?;
+        std::io::Result::Ok(Storage { songs, song_bytes, page_bytes, profile_bytes: size_of(&server.paths.profile_files())? })
+    };
+    match tokio::task::spawn_blocking(measure).await {
+        Ok(Ok(storage)) => Json(storage).into_response(),
+        Ok(Err(error)) => failed(&error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+fn failed(error: &std::io::Error) -> Response {
+    tracing::warn!("The disk: {error}");
+    let reply = Reply::failure(500, &format!("The disk reports a problem: {error}."), "INTERNAL");
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(reply.json)).into_response()
+}
+/// Only of songs, and not of the current one.
+async fn clear_storage(State(server): Shared) -> Response {
+    let current = server.player.now().borrow().song.as_ref().map(|song| song.video_id.clone());
+    let clear = move || {
+        let session = server.backend.session();
+        let current = session.and_then(|session| session.store().kept_song(&current?, Duration::MAX));
+        server.backend.files().clear(current.as_ref())
+    };
+    match tokio::task::spawn_blocking(clear).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(error)) => failed(&error),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

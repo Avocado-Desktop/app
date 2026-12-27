@@ -812,7 +812,7 @@ mod tests {
 
             let home = tempfile::tempdir().unwrap();
             let paths = Paths::inside(home.path());
-            let backend = Arc::new(Backend::new(Components::open(paths.components(), None)));
+            let backend = Arc::new(Backend::new(Components::open(paths.components(), None), crate::shelf::SongFiles::new(paths.songs())));
             let mut settings = Settings::default();
             settings.muted = true;
             let player = crate::player::Player::start(backend.clone(), settings).unwrap();

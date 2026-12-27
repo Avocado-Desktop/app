@@ -4,6 +4,7 @@ mod export;
 mod facts;
 mod library;
 mod pages;
+mod songs;
 mod tasks;
 
 use std::{
@@ -30,7 +31,7 @@ use crate::profiles::Key;
 const PLAIN: &[u8; 16] = b"SQLite format 3\0";
 
 /// Each brings the database one version further. Only ever add to these.
-const CACHE: &[&str] = &[concat!(include_str!("facts.sql"), include_str!("pages.sql"))];
+const CACHE: &[&str] = &[concat!(include_str!("facts.sql"), include_str!("pages.sql")), include_str!("songs.sql")];
 const PROFILE: &[&str] = &[
     concat!(include_str!("facts.sql"), include_str!("pages.sql"), include_str!("profile.sql")),
     include_str!("tasks.sql"),
@@ -57,6 +58,7 @@ impl Store {
         let store = Self { cache: Mutex::new(cache), profile: Mutex::new(profile), marks: RwLock::default() };
         store.read_marks()?;
         store.trim_pages();
+        store.trim_songs();
         Ok(store)
     }
 

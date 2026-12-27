@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, path::PathBuf, sync::Arc};
 
 use avocado_innertube::{
     server::{Answer, Body, File, Reply, Server, Video},
@@ -18,12 +18,13 @@ pub struct YouTubeMusic {
     songs: Songs,
 }
 impl YouTubeMusic {
-    pub fn new(components: Components) -> Self {
-        Self { youtube: YouTube::new(), songs: Songs::new(components, None) }
+    /// `folder`: for songs while they are downloaded.
+    pub fn new(components: Components, folder: PathBuf) -> Self {
+        Self { youtube: YouTube::new(), songs: Songs::new(components, None, folder) }
     }
     /// As somebody who has an account there.
-    pub fn signed_in(components: Components, youtube: YouTube) -> Self {
-        Self { songs: Songs::new(components, Some(youtube.clone())), youtube }
+    pub fn signed_in(components: Components, youtube: YouTube, folder: PathBuf) -> Self {
+        Self { songs: Songs::new(components, Some(youtube.clone()), folder), youtube }
     }
     pub fn youtube(&self) -> &YouTube {
         &self.youtube

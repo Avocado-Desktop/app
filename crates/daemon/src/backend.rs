@@ -7,7 +7,7 @@ use avocado_innertube::{
 };
 use tokio::sync::broadcast;
 
-use crate::{components::Components, session::Session, tasks::Tasks};
+use crate::{components::Components, session::Session, shelf::SongFiles, tasks::Tasks};
 
 /// Something passed through here that others may show too.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,17 +42,21 @@ struct Open {
 
 pub struct Backend {
     components: Components,
+    files: Arc<SongFiles>,
     tasks: Tasks,
     open: RwLock<Open>,
     edits: broadcast::Sender<Edit>,
 }
 impl Backend {
-    pub fn new(components: Components) -> Self {
+    pub fn new(components: Components, files: SongFiles) -> Self {
         let tasks = Tasks::new(components.clone());
-        Self { components, tasks, open: RwLock::default(), edits: broadcast::channel(64).0 }
+        Self { components, files: Arc::new(files), tasks, open: RwLock::default(), edits: broadcast::channel(64).0 }
     }
     pub fn components(&self) -> &Components {
         &self.components
+    }
+    pub fn files(&self) -> &Arc<SongFiles> {
+        &self.files
     }
     pub fn tasks(&self) -> &Tasks {
         &self.tasks

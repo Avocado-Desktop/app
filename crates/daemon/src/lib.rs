@@ -34,6 +34,8 @@ mod session;
 #[cfg(feature = "server")]
 mod settings;
 #[cfg(feature = "server")]
+mod shelf;
+#[cfg(feature = "server")]
 mod songs;
 #[cfg(feature = "server")]
 mod store;

@@ -473,6 +473,11 @@ impl Player {
                 self.settings.keep_playing = on;
                 self.settings.save();
             }
+            Preference::SongLimit(megabytes) => {
+                self.settings.song_limit = megabytes;
+                self.settings.save();
+                self.backend.files().set_limit(megabytes);
+            }
             Preference::Notify(on) => chosen.notify = on,
             Preference::EvenLoudness(on) => chosen.even_loudness = on,
             Preference::Crossfade(seconds) => chosen.crossfade = seconds.min(LONGEST_CROSSFADE),
@@ -490,7 +495,8 @@ impl Player {
         self.keep();
     }
     fn apply_choices(&self) {
-        let chosen = Preferences { keep_playing: self.settings.keep_playing, ..self.choices.preferences };
+        let Settings { keep_playing, song_limit, .. } = self.settings;
+        let chosen = Preferences { keep_playing, song_limit, ..self.choices.preferences };
         self.now.send_modify(|now| now.preferences = chosen);
         self.emit(Event::Preferences(chosen));
         self.apply_crossfade();

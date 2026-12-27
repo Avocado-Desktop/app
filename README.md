@@ -68,3 +68,8 @@ Avocado isn't made or approved by Google or YouTube. If you sign in, a spare acc
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp)
 - [Pear Desktop](https://github.com/pear-devs/pear-desktop), for finding the timed lyrics
 - [GPUI Kit](https://gpui-kit.com), which draws the window
+
+## License
+
+Avocado is free software under the [GNU General Public License](LICENSE), version 3 or later.
+The fonts and the code from YouTube.js keep [their own licenses](THIRD-PARTY.md).

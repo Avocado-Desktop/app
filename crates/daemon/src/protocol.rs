@@ -484,6 +484,8 @@ pub struct Component {
     pub id: String,
     pub name: String,
     pub purpose: String,
+    /// Made by others, and only there because components run in it.
+    pub is_dependency: bool,
     pub version: Option<String>,
     /// Can be gone back to.
     pub previous: Option<String>,

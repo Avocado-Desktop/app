@@ -307,6 +307,7 @@ async fn manages_components(cx: &mut TestAppContext) {
             && matches!(state.components[..], [Component { state: ComponentState::Failed(_), .. }])
             && shows(window, "Try again")
     });
+    assert!(session.on_window(|_, cx| stores(cx).components.read(cx).state().components[0].is_dependency));
     let before = checks(&session);
     session.click("Check for updates");
     session.until("another check", |_, cx| !stores(cx).components.read(cx).state().checking);

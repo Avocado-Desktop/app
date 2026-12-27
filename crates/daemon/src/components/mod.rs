@@ -64,6 +64,8 @@ struct Inside {
     known: Vec<About>,
     /// Those that are only listed once they are there.
     optional: Vec<About>,
+    /// The ids of those that others run in.
+    dependencies: Vec<String>,
     /// What is happening to some of them, or went wrong.
     states: BTreeMap<String, ComponentState>,
     checking: bool,
@@ -417,7 +419,7 @@ impl Components {
     fn change<T>(&self, change: impl FnOnce(&mut Inside) -> T) -> T {
         let mut inside = self.inside();
         let result = change(&mut inside);
-        let Inside { record, known, optional, states, checking, problem } = &*inside;
+        let Inside { record, known, optional, dependencies, states, checking, problem } = &*inside;
         // Before the first manifest, what is installed
         let installed = record.slots.iter().map(|slot| &slot.current.about).filter(|about| !known.iter().any(|it| it.id == about.id));
         // Those that are being installed. The others only confuse
@@ -429,6 +431,10 @@ impl Components {
                 id: about.id.clone(),
                 name: about.name.clone(),
                 purpose: about.purpose.clone(),
+                is_dependency: match slot {
+                    Some(slot) => matches!(slot.current.kind, Kind::Tool { .. }),
+                    None => dependencies.contains(&about.id),
+                },
                 version: slot.map(|slot| slot.current.about.version.clone()),
                 previous: slot.and_then(|slot| Some(slot.previous.as_ref()?.about.version.clone())),
                 size: slot.map(|slot| slot.current.size),
@@ -481,6 +487,15 @@ impl Components {
                 self.change(|inside| {
                     inside.known = manifest.abouts().cloned().collect();
                     inside.optional = manifest.optional().cloned().collect();
+                    inside.dependencies = manifest.dependencies().map(|about| about.id.clone()).collect();
+                    // The words can change without a new version
+                    for slot in &mut inside.record.slots {
+                        let about = &mut slot.current.about;
+                        if let Some(listed) = manifest.abouts().chain(manifest.optional()).find(|it| it.id == about.id) {
+                            about.name.clone_from(&listed.name);
+                            about.purpose.clone_from(&listed.purpose);
+                        }
+                    }
                 });
                 // Of the optional ones, only what the listener asks for. The others are updated before they are used
                 for helper in

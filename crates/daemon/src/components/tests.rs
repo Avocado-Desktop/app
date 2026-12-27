@@ -276,7 +276,8 @@ async fn a_helper_is_installed_when_it_is_needed() {
         let web = site.put("web.tar.gz", &[("prepare", ""), ("run", FINDS)]).await;
         let helper = site.put(&format!("sign-in-{version}.tar.gz"), &[("run", script)]).await;
         let environment = json!({ "PATH": "/usr/bin:/bin", "ORIGIN": site.server.uri() });
-        let about = |id: &str, version: &str| json!({ "id": id, "name": id, "purpose": "", "version": version });
+        let purpose = format!("As list {version} has it");
+        let about = |id: &str, version: &str| json!({ "id": id, "name": id, "purpose": purpose, "version": version });
         let with = |mut about: Value, more: Value| {
             about.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             about
@@ -310,6 +311,12 @@ async fn a_helper_is_installed_when_it_is_needed() {
     let error = components.help("sign-in").await.unwrap_err();
     assert!(error.contains("Google is away") && !error.contains("secret"), "{error}");
     assert_eq!(component(&components, "sign-in").version.as_deref(), Some("2"));
+    // Words change without a new version
+    components.update(None).await;
+    let window = component(&components, "window");
+    assert_eq!((window.version.as_deref(), window.purpose.as_str()), (Some("1"), "As list 2 has it"));
+    let dependencies = ["web", "sign-in", "tool", "window"].map(|id| component(&components, id).is_dependency);
+    assert_eq!(dependencies, [false, false, true, true]);
     // After a restart, and without the site
     drop(components);
     let components = Components::open(site.home.path().join("components"), Some("http://127.0.0.1:9/manifest".into()));

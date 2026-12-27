@@ -419,7 +419,10 @@ fn cards(entries: Vec<Entry>, with_section: bool, cx: &App) -> Vec<AnyElement> {
             rows.push(row(entry, cx));
         }
     }
-    let title = |section: Section, name| if with_section { format!("{} • {name}", section.name()) } else { String::from(name) };
+    let title = |section: Section, name| match section.name() {
+        section if with_section && section != name => format!("{section} • {name}"),
+        _ => String::from(name),
+    };
     groups.into_iter().map(|(section, name, rows)| group(title(section, name), rows, cx)).collect()
 }
 fn row(entry: Entry, cx: &App) -> Div {
@@ -607,7 +610,7 @@ fn components(cx: &App) -> Vec<Entry> {
     };
     if !state.used {
         let about = "This server sends its songs itself, so nothing has to find them.".into();
-        return vec![entry("Installed", "No components needed", about, None, vec![])];
+        return vec![entry("Components", "No components needed", about, None, vec![])];
     }
     let automatic = toggle("Update automatically", state.automatic, |on| Command::Components(ComponentsCommand::SetAutomatic(on)));
     let checked = match state.checked {
@@ -627,8 +630,9 @@ fn components(cx: &App) -> Vec<Entry> {
         ),
         entry("Updates", "Last check", checked, Some(disabled(check, state.checking).into_any_element()), problem.into_iter().collect()),
     ];
-    for component in &state.components {
-        let Component { id, name, purpose, version, previous, size, state: now } = component;
+    let (dependencies, components): (Vec<_>, Vec<_>) = state.components.iter().partition(|component| component.is_dependency);
+    for component in components.into_iter().chain(dependencies) {
+        let Component { id, name, purpose, is_dependency, version, previous, size, state: now } = component;
         let status = match now {
             ComponentState::Missing => Some("Not installed".into()),
             ComponentState::Downloading(percent) => Some(format!("Downloading, {percent}%")),
@@ -665,7 +669,7 @@ fn components(cx: &App) -> Vec<Entry> {
             let again = disabled(again.on_click(move |_, _, cx| obey(install.clone(), cx)), state.checking);
             control = Some(div().flex().items_center().gap_2().child(again).children(control).into_any_element());
         }
-        entries.push(entry("Installed", name, purpose.clone(), control, more));
+        entries.push(entry(if *is_dependency { "Dependencies" } else { "Components" }, name, purpose.clone(), control, more));
     }
     entries
 }

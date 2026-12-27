@@ -109,6 +109,9 @@ impl Manifest {
     pub fn optional(&self) -> impl Iterator<Item = &About> {
         self.helpers.iter().map(|it| &it.about).chain(self.optional_tools.iter().map(|it| &it.about))
     }
+    pub fn dependencies(&self) -> impl Iterator<Item = &About> {
+        self.tools.iter().chain(&self.optional_tools).map(|it| &it.about)
+    }
     /// As they are listed: what the listener cares about comes first.
     pub fn abouts(&self) -> impl Iterator<Item = &About> {
         self.resolvers.iter().map(|it| &it.about).chain(self.tools.iter().map(|it| &it.about))

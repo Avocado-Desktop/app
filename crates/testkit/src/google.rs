@@ -193,14 +193,14 @@ impl Respond for Answers {
     }
 }
 
-/// Finds a sound only with a session if it is guarded, and says in the title what it was given. A second of silence.
+/// Finds a sound only with a session if it is guarded, and says in the title what it was given. Four seconds of silence: what is heard is counted once a second.
 const RESOLVER: &str = r#"
 read -r request
 title=plain
 case "$request" in *session*) title=session;; esac
 case "$request" in *handed=1*) title=again;; esac
 case "$request" in *aaaaaaaaaaa*) [ $title = plain ] && echo '{"unplayable":"Not for everybody."}' && exit;; esac
-printf '{"url":"%s/song?x=1","mimeType":"audio/wav","itag":251,"contentLength":88244,"durationMs":1000,"bitrate":1,"title":"%s","cookies":["handed=1; Domain=youtube.com"]}' "$ORIGIN" $title
+printf '{"url":"%s/song?x=1","mimeType":"audio/wav","itag":251,"contentLength":352844,"durationMs":4000,"bitrate":1,"title":"%s","cookies":["handed=1; Domain=youtube.com"]}' "$ORIGIN" $title
 "#;
 
 async fn put(server: &MockServer, name: &str, files: &[(&str, &str)]) -> Value {
@@ -221,8 +221,8 @@ async fn put(server: &MockServer, name: &str, files: &[(&str, &str)]) -> Value {
 struct Silence;
 impl Respond for Silence {
     fn respond(&self, request: &Request) -> ResponseTemplate {
-        let mut wav = b"RIFF\xac\x58\x01\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00data\x88\x58\x01\x00".to_vec();
-        wav.resize(88244, 0);
+        let mut wav = b"RIFF\x44\x62\x05\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x44\xac\x00\x00\x88\x58\x01\x00\x02\x00\x10\x00data\x20\x62\x05\x00".to_vec();
+        wav.resize(352844, 0);
         let range = request.url.query_pairs().find(|(name, _)| name == "range").unwrap().1.into_owned();
         let (from, to) = range.split_once('-').unwrap();
         ResponseTemplate::new(200).set_body_bytes(wav[from.parse().unwrap()..=to.parse().unwrap()].to_vec())

@@ -1,10 +1,10 @@
 # Avocado
 
-A native desktop client for YouTube Music, written in Rust with [GPUI Kit](https://gpui-kit.com).
+A native desktop client for YouTube Music and for music servers of your own, written in Rust with [GPUI Kit](https://gpui-kit.com).
 
 YouTube Music's server describes each page as a tree of `*Renderer` objects, and the client draws whatever arrives.
-Avocado works the same way, so anything that speaks that format (InnerTube) can be behind it. The long-term goal is
-one client for YouTube Music and for music servers of your own, through the same interface.
+Avocado works the same way, so anything that speaks that format (InnerTube) can be behind it. For servers that speak
+[OpenSubsonic](https://opensubsonic.netlify.app), such as Navidrome and Gonic, it draws the pages itself.
 
 ## Run it
 
@@ -53,7 +53,9 @@ times get the plain text that the web client gets.
 
 ## Where the music comes from
 
-From the real YouTube Music, signed out and without cookies. Anything that would write there is refused before it leaves the
+Each profile has one source, which is chosen when it is added: YouTube Music, or a server of your own.
+
+YouTube Music is used signed out and without cookies. Anything that would write there is refused before it leaves the
 computer.
 
 ### Your library
@@ -79,6 +81,19 @@ a profile is locked, and can be paused and skipped. Wrong PINs make you wait lon
 - **A forgotten PIN can't be reset.** Settings → Profiles can export a library to a file, which isn't encrypted, and import it as a new profile.
 - It is meant to keep out the people around you. Someone who copies the files and has time can try out all short PINs.
 - What was looked at before the PIN was set can still be in the cache that profiles without one share.
+
+### Your own music server
+
+Add a profile, choose "Your music server", and enter its address with your user name and password, or with an API key if it
+has those. Tried with Navidrome 0.66 and Gonic 0.23.
+
+- **The library is the server's.** Likes are its stars, and playlists are its playlists. Avocado keeps a copy, which it brings up to
+  date when the profile opens and every hour. While the server is out of reach, nothing can be changed.
+- **Dislikes stay on this computer**, because OpenSubsonic has none. Settings → Profiles can use 1 star for them.
+- **Plays are told to the server**, later if it was out of reach. Settings → Scrobbling turns that off.
+- **Songs come as the files they are.** What Avocado can't decode, such as WMA, is asked for as MP3.
+- **The login is encrypted**, with a key in your system's keyring. Without a keyring, the profile needs a PIN. The password itself
+  isn't kept, unless the server accepts nothing else. Before a password or key would be sent without HTTPS, Avocado asks.
 
 ### Background tasks
 
@@ -114,7 +129,7 @@ To try out another list, set `AVOCADO_COMPONENTS` to its address.
 | `crates/daemon` | The background process: library, database, components, queue, playback, tray, media controls |
 | `crates/innertube` | The format's types, and a client for YouTube Music's pages, ported from [YouTube.js](https://ytjs.dev) (MIT) |
 | `crates/library` | Draws the pages of a library that is kept here, in YouTube Music's format |
-| `crates/testkit` | For tests only: a music service with invented songs. It isn't part of the program |
+| `crates/testkit` | For tests only: a music service with invented songs, also as an OpenSubsonic server. It isn't part of the program |
 
 A renderer the app doesn't know shows up as a dashed box with its name; to support it, add its type in
 `crates/innertube/src/renderer.rs` and draw it in `crates/ui/src/view/nodes.rs`.
@@ -136,11 +151,16 @@ The window's tests run the real background process, muted, and need a sound devi
 `-- --ignored` for those. `--features driver` lets a script operate the running app (see
 [GPUI Kit's driver](https://gpui-kit.com/docs/driver.md)).
 
+To try Avocado with a music server that has no real songs, start the one of the tests. It prints its address and login:
+
+```sh
+cargo run -p avocado-testkit --example subsonic
+```
+
 ## Roadmap
 
 Next:
 
-- Music servers that speak OpenSubsonic
 - Signing in with Google. Resolvers can already be given more than the song's id, but only those that say they accept it
 - Downloads
 - Plugins

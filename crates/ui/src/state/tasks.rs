@@ -1,6 +1,6 @@
 use std::{collections::HashSet, sync::Arc};
 
-use avocado_daemon::protocol::{Task, TaskId};
+use avocado_daemon::protocol::{Task, TaskId, TaskKind};
 use gpui_kit::{Context, EventEmitter};
 
 /// One that was going on is finished.
@@ -22,9 +22,9 @@ impl Tasks {
     pub fn notable(&self) -> impl Iterator<Item = &Task> {
         self.all.iter().filter(|task| !task.routine && (!task.is_finished() || task.failed > 0))
     }
-    /// The one that is being done for this profile, or is next.
-    pub fn own(&self) -> Option<&Task> {
-        self.all.iter().rfind(|task| task.id != TaskId::Components && !task.is_finished())
+    /// The one of this kind that is being done, or is next.
+    pub fn under_way(&self, kind: TaskKind) -> Option<&Task> {
+        self.all.iter().rfind(|task| task.kind == kind && !task.is_finished())
     }
     pub fn is_unfolded(&self, id: TaskId) -> bool {
         self.unfolded.contains(&id)

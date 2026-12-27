@@ -19,6 +19,8 @@ use crate::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(40);
+/// A server is tried in several ways, and the listener may have to unlock the system's keyring.
+const SLOW: Duration = Duration::from_secs(180);
 
 /// Cheap to clone. Its methods need a tokio runtime.
 #[derive(Debug, Clone)]
@@ -99,7 +101,7 @@ impl Client {
     }
     /// Errors are fit to be shown.
     pub async fn profiles(&self, request: &ProfileRequest) -> Result<Value> {
-        self.answer("profiles", self.http.post(self.url("/profiles")?).json(request)).await
+        self.answer("profiles", self.http.post(self.url("/profiles")?).timeout(SLOW).json(request)).await
     }
     pub async fn keep_view(&self, view: &View) -> Result<()> {
         self.http.put(self.url("/view")?).json(view).send().await?.error_for_status()?;

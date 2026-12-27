@@ -17,6 +17,12 @@ impl Key {
     pub fn random() -> Self {
         Self(rand::random())
     }
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        Some(Self(bytes.try_into().ok()?))
+    }
     /// As SQLCipher takes it: the key itself, not something to make one from.
     pub fn for_sql(&self) -> String {
         let hex: String = self.0.iter().map(|byte| format!("{byte:02x}")).collect();

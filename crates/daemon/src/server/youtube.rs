@@ -1,15 +1,14 @@
-use std::{io, sync::Arc};
+use std::sync::Arc;
 
 use avocado_innertube::{
     server::{Answer, Body, File, Reply, Server},
     youtube::YouTube,
 };
-use bytes::Bytes;
 use serde_json::{Value, json};
 
 use crate::{
     components::Components,
-    songs::{Song, SongError, Songs},
+    songs::{SongError, Songs},
 };
 
 /// YouTube Music, signed out. Its songs are found by components.
@@ -63,18 +62,6 @@ impl Server for YouTubeMusic {
         })
     }
 }
-impl File for Song {
-    fn len(&self) -> u64 {
-        self.audio.len()
-    }
-    fn mime_type(&self) -> &str {
-        &self.mime_type
-    }
-    fn read(&self, at: u64, count: usize) -> io::Result<Bytes> {
-        self.audio.read(at, count)
-    }
-}
-
 fn is_video_id(id: &str) -> bool {
     id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }

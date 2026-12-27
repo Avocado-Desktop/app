@@ -21,7 +21,7 @@ use crate::{
 
 const ICON: &str = include_str!("../../../../assets/icon.svg");
 const ICON_SIZES: [u32; 3] = [22, 44, 64];
-const COVER_SIZE: u32 = 512;
+pub const COVER_SIZE: u32 = 512;
 
 pub struct Desktop {
     has_tray: Arc<AtomicBool>,
@@ -34,10 +34,10 @@ impl Desktop {
         let tray = AppTray { player: player.clone(), available: has_tray.clone(), icons: icons.collect(), title: None, playing: false };
         let tray = tray.spawn().await.inspect_err(|error| tracing::warn!("There will be no tray icon: {error}")).ok();
         has_tray.store(tray.is_some(), SeqCst);
-        match mpris::start(zbus::connection::Builder::session(), player.clone(), backend, covers.clone()).await {
+        match mpris::start(zbus::connection::Builder::session(), player.clone(), backend.clone(), covers.clone()).await {
             Ok(bus) => {
                 screen::follow(bus.clone(), profiles);
-                tokio::spawn(notify::run(bus, player.now(), covers));
+                tokio::spawn(notify::run(bus, player.now(), backend, covers));
             }
             Err(error) => tracing::warn!("Media keys, controls and notifications won't work: {error}"),
         }

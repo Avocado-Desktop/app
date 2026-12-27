@@ -17,6 +17,8 @@ pub enum Edit {
         status: LikeStatus,
     },
     Playlists,
+    /// The server had other playlists than this computer.
+    Copied,
     /// A page of lyrics was read.
     Lyrics {
         page: String,

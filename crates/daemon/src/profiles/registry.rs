@@ -5,7 +5,10 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::key::Wrapped;
-use crate::{instance::write_atomically, protocol::Color};
+use crate::{
+    instance::write_atomically,
+    protocol::{Color, ProfileKind},
+};
 
 /// Wrong guesses that cost nothing: everyone mistypes.
 const FREE_GUESSES: u32 = 3;
@@ -27,9 +30,14 @@ pub struct Entry {
     pub id: String,
     pub name: String,
     pub color: Color,
+    #[serde(default)]
+    pub kind: ProfileKind,
     /// With a PIN: the key that its files are encrypted with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<Wrapped>,
+    /// The system's keyring has that key instead.
+    #[serde(default)]
+    pub keyring: bool,
     #[serde(default)]
     pub guesses: Guesses,
 }
@@ -51,6 +59,14 @@ impl Guesses {
         // By a clock that was set back, the last one is yet to come
         let passed = u64::try_from(now - self.at).unwrap_or(0) / 1000;
         wait.saturating_sub(passed)
+    }
+}
+
+impl Entry {
+    /// Of a new one.
+    pub fn new(name: String, color: Color, kind: ProfileKind) -> Self {
+        let id = format!("{:016x}", rand::random::<u64>());
+        Self { id, name, color, kind, key: None, keyring: false, guesses: Guesses::default() }
     }
 }
 

@@ -34,7 +34,8 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("starting the async runtime")?;
     match cli.command {
         Some(Task::Serve { listen, headless }) => {
-            runtime.block_on(avocado_daemon::serve(&paths, avocado_daemon::Options { listen, headless, ..Default::default() }))
+            let keyring = Some(avocado_daemon::Keyring::System);
+            runtime.block_on(avocado_daemon::serve(&paths, avocado_daemon::Options { listen, headless, keyring, ..Default::default() }))
         }
         None => {
             let (client, health) = runtime.block_on(instance::connect(&paths))?;

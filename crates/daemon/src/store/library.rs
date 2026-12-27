@@ -12,7 +12,11 @@ use super::{Store, now};
 /// Plays that are remembered.
 const MAX_PLAYS: u32 = 20_000;
 
-fn column<T: rusqlite::types::FromSql, C: FromIterator<T>>(connection: &Connection, sql: &str, given: impl Params) -> rusqlite::Result<C> {
+pub(super) fn column<T: rusqlite::types::FromSql, C: FromIterator<T>>(
+    connection: &Connection,
+    sql: &str,
+    given: impl Params,
+) -> rusqlite::Result<C> {
     connection.prepare_cached(sql)?.query_map(given, |row| row.get(0))?.collect()
 }
 
@@ -22,7 +26,7 @@ impl Store {
         act(&self.profile()).inspect_err(|error| tracing::error!("Reading the library: {error}")).unwrap_or_default()
     }
     /// All of it happens, or none.
-    fn change(&self, act: impl FnOnce(&Transaction) -> rusqlite::Result<bool>) -> bool {
+    pub(super) fn change(&self, act: impl FnOnce(&Transaction) -> rusqlite::Result<bool>) -> bool {
         let changed = self.transact(act);
         if let Err(error) = self.read_marks() {
             tracing::error!("Reading the library: {error}");

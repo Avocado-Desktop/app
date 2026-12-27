@@ -20,7 +20,7 @@ use crate::{
     queue::{More, Page, Queue, Song},
     session::{Audio, Session},
     settings::{Choices, Settings},
-    store::Store,
+    store::{Store, now},
 };
 
 /// Songs in a row that wouldn't play before giving up, so a queue of them doesn't race to its end.
@@ -284,6 +284,9 @@ impl Player {
                         Ok(Edit::Offline) => {
                             let _ = events.send(Event::Toast("You’re offline. This page may be out of date.".into()));
                         }
+                        Ok(Edit::Copied) => {
+                            let _ = events.send(Event::Library);
+                        }
                         Ok(_) | Err(RecvError::Lagged(_)) => {}
                         Err(RecvError::Closed) => return,
                     }
@@ -466,8 +469,13 @@ impl Player {
             Preference::EvenLoudness(on) => chosen.even_loudness = on,
             Preference::Crossfade(seconds) => chosen.crossfade = seconds.min(LONGEST_CROSSFADE),
             Preference::Start(page) => chosen.start = page,
+            Preference::Scrobble(on) => chosen.scrobble = on,
+            Preference::DislikesAsStar(on) => chosen.dislikes_as_star = on,
         }
         self.save_choices();
+        if let Preference::DislikesAsStar(on) = preference {
+            self.backend.tasks().rate_dislikes(on);
+        }
         self.apply_choices();
         self.output.set_level(self.level());
         self.keep();
@@ -739,10 +747,11 @@ impl Player {
         }
         if !self.loaded && playing {
             self.opening += 1;
-            if self.backend.components().state().borrow().getting_ready {
+            let Some(session) = self.session.clone() else { return };
+            // A server of one's own needs no components
+            if session.account().is_none() && self.backend.components().state().borrow().getting_ready {
                 self.toast("Getting ready to play songs. This happens once.");
             }
-            let Some(session) = self.session.clone() else { return };
             let (opening, messages) = (self.opening, self.messages.clone());
             tokio::spawn(async move {
                 let result = session.audio(&video_id).await;
@@ -767,16 +776,20 @@ impl Player {
     fn count(&mut self) {
         let Some(heard) = self.heard.as_mut().filter(|_| self.loaded && !self.buffering) else { return };
         *heard += RESYNC.as_secs_f64() * self.speed;
-        if *heard >= (self.duration() / 2.).min(LONG_ENOUGH)
-            && let (Some(song), Some(store)) = (self.queue.current(), self.store())
+        let heard = *heard;
+        if heard >= (self.duration() / 2.).min(LONG_ENOUGH)
+            && let (Some(song), Some(session)) = (self.queue.current(), self.session.clone())
         {
-            store.played(&song.video_id);
+            let since = now() - (heard / self.speed * 1000.) as i64;
+            session.played(&song.video_id, since);
+            tokio::spawn(async move { session.report_plays().await });
             self.heard = None;
         }
     }
     fn play_audio(&mut self, audio: Audio) {
         (self.seconds, self.loudness_db) = (audio.seconds, audio.loudness_db);
         self.loaded = true;
+        self.tell_playing();
         self.output.load(Load {
             id: self.opening,
             media: audio.media,
@@ -788,6 +801,11 @@ impl Player {
             crossfade: std::mem::take(&mut self.fading),
         });
         self.publish();
+    }
+    fn tell_playing(&self) {
+        let (Some(song), Some(session)) = (self.queue.current(), self.session.clone()) else { return };
+        let video_id = song.video_id.clone();
+        tokio::spawn(async move { session.now_playing(&video_id).await });
     }
     fn hear(&mut self, event: audio::Event) {
         match event {
@@ -805,6 +823,7 @@ impl Player {
     fn ended(&mut self) {
         if self.queue.repeat == Repeat::One {
             self.heard = Some(0.);
+            self.tell_playing();
             return self.jump_to(0.);
         }
         if self.queue.next() {

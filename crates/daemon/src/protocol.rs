@@ -91,6 +91,8 @@ pub enum Event {
     Tasks(Arc<Vec<Task>>),
     Preferences(Preferences),
     Profiles(Arc<ProfilesState>),
+    /// It changed on the server that has it.
+    Library,
     /// A new queue was loaded on request.
     Loaded,
     Toast(String),
@@ -189,10 +191,23 @@ pub struct Preferences {
     /// Seconds in which a song goes over into the next one. 0 for not at all.
     pub crossfade: u8,
     pub start: StartPage,
+    /// Only with a server of one's own: it hears what is played.
+    pub scrobble: bool,
+    /// Also only there: a dislike is a rating of 1 star.
+    pub dislikes_as_star: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
-        Self { resume: true, keep_playing: true, notify: false, even_loudness: true, crossfade: 0, start: StartPage::Home }
+        Self {
+            resume: true,
+            keep_playing: true,
+            notify: false,
+            even_loudness: true,
+            crossfade: 0,
+            start: StartPage::Home,
+            scrobble: true,
+            dislikes_as_star: false,
+        }
     }
 }
 /// A change to one of the [`Preferences`].
@@ -205,6 +220,8 @@ pub enum Preference {
     /// Up to [`LONGEST_CROSSFADE`].
     Crossfade(u8),
     Start(StartPage),
+    Scrobble(bool),
+    DislikesAsStar(bool),
 }
 
 /// The page that a new window shows, unless it can go on where the last one was closed.
@@ -232,6 +249,27 @@ pub struct ProfilesState {
     /// The id of one of them.
     pub current: String,
     pub cover: Option<Cover>,
+    /// Whose library the current one shows, such as "me on music.example.com". None for one that is kept here, or while covered.
+    pub account: Option<String>,
+    /// The system can keep keys. Without that, a profile with an account needs a PIN.
+    pub has_keyring: bool,
+}
+/// Where the music of a profile comes from. This never changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProfileKind {
+    /// YouTube Music, signed out. The library is on this computer.
+    #[default]
+    Local,
+    Subsonic,
+}
+/// To sign in to a music server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewLogin {
+    pub address: String,
+    /// Empty for an API key.
+    pub user: String,
+    pub secret: Pin,
+    pub is_key: bool,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -239,6 +277,7 @@ pub struct Profile {
     pub name: String,
     pub color: Color,
     pub has_pin: bool,
+    pub kind: ProfileKind,
 }
 /// Why nothing of the current profile can be seen.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -286,6 +325,23 @@ pub enum ProfileRequest {
         name: String,
         color: Color,
     },
+    /// One for an account on a server, which is opened. If it answers with `{ "readable": true }`, nothing was done: the login can only
+    /// be sent so that others in the network can read it. `anyway` allows that.
+    Connect {
+        name: String,
+        color: Color,
+        login: NewLogin,
+        /// Needed if the system can't keep keys.
+        pin: Option<Pin>,
+        anyway: bool,
+    },
+    /// Again, to the same account of the current one, with the same answers.
+    SignIn {
+        login: NewLogin,
+        anyway: bool,
+    },
+    /// Answers with how many songs are disliked: `{ "count": 3 }`.
+    CountDislikes,
     Change {
         id: String,
         name: String,
@@ -310,6 +366,19 @@ pub enum TaskId {
     Own(i64),
     /// All that has to do with components is one.
     Components,
+}
+/// What it is about, for what shows its progress elsewhere too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskKind {
+    Components,
+    /// Finds out what songs, albums, playlists and artists are that a library knows only by their ids.
+    Details,
+    /// Copies a library from its server.
+    Library,
+    /// The same later, to see what changed.
+    Refresh,
+    /// Rates disliked songs on the server.
+    Dislikes,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TaskCommand {
@@ -337,6 +406,7 @@ pub enum TaskState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: TaskId,
+    pub kind: TaskKind,
     pub title: String,
     pub state: TaskState,
     pub done: usize,

@@ -10,11 +10,14 @@ use avocado_daemon::{
     Options,
     client::Client,
     instance::{Address, Paths},
-    protocol::{Component, ComponentState, ProfileRequest, StartPage},
+    protocol::{Component, ComponentState, ProfileRequest, StartPage, TaskState},
     serve,
 };
 use avocado_innertube::{LikeStatus, PageResponse, Renderer};
-use avocado_testkit::Catalog;
+use avocado_testkit::{
+    Catalog,
+    subsonic::{PASSWORD, Subsonic, Traits, USER},
+};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, MouseButton, ScrollDelta, TestAppContext, Window, WindowBounds, WindowOptions, point, px,
     size,
@@ -496,4 +499,55 @@ async fn shows_what_goes_on_in_the_background(cx: &mut TestAppContext) {
     session.until("a way out", |window, _| shows(window, "Try again Getting song details") && shows(window, "Hide details"));
     session.click("Clear finished");
     session.until("nothing", |window, cx| stores(cx).tasks.read(cx).all().is_empty() && !shows(window, "Background tasks: some failed"));
+}
+
+#[gpui_kit::test]
+async fn a_profile_on_a_music_server(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    let ldap = Traits { needs_password: true, ..Traits::default() };
+    let server = session.runtime.block_on(Subsonic::start(([0, 0, 0, 0], 0).into(), ldap));
+    session.click("Profile: Local");
+    session.click("Add profile…");
+    session.click("Your music server");
+    for (field, text) in [("Name", "Home"), ("User name", USER), ("Password", "wrong"), ("New PIN", "2580"), ("Repeat new PIN", "2580")] {
+        session.click(field);
+        session.write(text);
+    }
+    session.press("enter");
+    session.until("what is missing", |window, _| shows(window, "Enter the address of your server."));
+    session.click("Server address");
+    // Not this computer, as far as an address tells
+    session.write(&server.address);
+    session.click("Add");
+    let warning = "The connection to this server isn’t encrypted. Others in the network could read your password.";
+    session.until("the warning", |window, _| shows(window, warning));
+    // It is about that login only
+    session.click("Password");
+    for _ in 0.."wrong".len() {
+        session.press("backspace");
+    }
+    session.write(PASSWORD);
+    session.until("a new question", |window, _| !shows(window, warning) && shows(window, "Add"));
+    session.press("enter");
+    session.click("Send anyway");
+    session.until("its music", |window, _| shows(window, "Profile: Home") && shows(window, "Play Lobby Music"));
+    session.until("its playlists", |window, _| shows(window, "House party"));
+
+    for song in 0..4 {
+        let body = serde_json::json!({ "target": { "videoId": Subsonic::song(song) } });
+        let answer = session.on_window(|_, cx| stores(cx).api.post::<serde_json::Value>("like/dislike", body));
+        session.runtime.block_on(answer).unwrap();
+    }
+    session.click("Profile: Home");
+    session.click("Manage profiles…");
+    session.click("Search settings");
+    session.write("1 star");
+    session.until("only that", |window, _| !shows(window, "More about Home"));
+    session.click("Use 1 star for dislikes");
+    session.click("Rate songs");
+    session.until("the ratings", |_, cx| {
+        let tasks = stores(cx).tasks.read(cx).all();
+        tasks.iter().any(|task| task.title.contains("1 star") && task.state == TaskState::Done && task.done == 4)
+    });
+    assert_eq!(server.deeds().ratings.len(), 4);
 }

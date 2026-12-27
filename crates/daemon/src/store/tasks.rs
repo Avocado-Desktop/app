@@ -94,23 +94,33 @@ impl Store {
             profile.prepare_cached(sql)?.query_map(params![id, count], read)?.collect()
         })
     }
-    /// Each with what went wrong, if anything. After the last one, the task is done.
-    pub fn finish_steps(&self, id: i64, steps: &[(i64, Option<String>)]) {
+    /// Each with what went wrong, if anything. `more`: what they led to. After the last one, the task is done, which is answered.
+    pub fn finish_steps(&self, id: i64, steps: &[(i64, Option<String>)], more: &[String]) -> bool {
         self.transact(|change| {
             for (position, problem) in steps {
                 let state = if problem.is_some() { FAILED } else { DONE };
                 let sql = "UPDATE task_step SET state = ?3, problem = ?4 WHERE task_id = ?1 AND position = ?2";
                 change.execute(sql, params![id, position, state, problem])?;
             }
+            for item in more {
+                let next = "SELECT max(position) + 1 FROM task_step WHERE task_id = ?1";
+                let sql = format!("INSERT INTO task_step (task_id, position, item) VALUES (?1, ({next}), ?2)");
+                change.execute(&sql, params![id, item])?;
+            }
             let left = "SELECT EXISTS (SELECT 1 FROM task_step WHERE task_id = ?1 AND state = ?2)";
-            if !change.query_row(left, params![id, TODO], |row| row.get::<_, bool>(0))? {
+            let done = !change.query_row(left, params![id, TODO], |row| row.get::<_, bool>(0))?;
+            if done {
                 put(change, id, Stage::Done)?;
                 let old = "DELETE FROM task WHERE id IN
                     (SELECT id FROM task WHERE state IN ('done', 'stopped') ORDER BY id DESC LIMIT -1 OFFSET ?1)";
                 change.execute(old, [FINISHED])?;
             }
-            Ok(true)
-        });
+            Ok(done)
+        })
+    }
+    /// Leaves nothing of it.
+    pub fn forget_task(&self, id: i64) {
+        self.transact(|change| Ok(change.execute("DELETE FROM task WHERE id = ?1", [id])? > 0));
     }
     /// Only what isn't finished can be paused, resumed or stopped.
     pub fn set_task(&self, id: i64, stage: Stage) -> bool {

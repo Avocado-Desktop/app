@@ -1,10 +1,12 @@
 //! A song that can be played while it is still being downloaded.
 use std::io;
+use std::ops::Range;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use bytes::Bytes;
-use reqwest::{Client, Url, header::HeaderMap};
+use bytes::{Bytes, BytesMut};
+use futures::StreamExt;
+use reqwest::{RequestBuilder, Response};
 
 const CHUNK: u64 = 256 * 1024;
 const TRIES: u32 = 4;
@@ -13,9 +15,8 @@ const PAUSE: Duration = Duration::from_millis(500);
 
 /// Where a song comes from.
 pub struct Source {
-    pub http: Client,
-    pub url: Url,
-    pub headers: HeaderMap,
+    /// Asks for a part of it. Its address may give access to the song, so it isn't for the log.
+    pub request: Box<dyn Fn(Range<u64>) -> RequestBuilder + Send + Sync>,
     pub len: u64,
 }
 
@@ -46,7 +47,7 @@ impl Stream {
         Self(Arc::new(Inner { len, state: Mutex::new(State { chunks, wanted: 0, failed: false }), arrived: Condvar::new() }))
     }
 
-    /// Starts to download it. `None` if YouTube won't send all of it, which shows at its end.
+    /// Starts to download it. `None` if the server won't send all of it, which shows at its end.
     pub async fn open(source: Source) -> Result<Option<Self>, reqwest::Error> {
         let mut chunks = vec![None; usize::try_from(source.len.div_ceil(CHUNK)).unwrap_or_default()];
         let Some(last) = chunks.len().checked_sub(1) else { return Ok(None) };
@@ -56,6 +57,19 @@ impl Stream {
         chunks[0] = Some(start);
         let stream = Self::new(source.len, chunks);
         tokio::spawn(download(source, Arc::downgrade(&stream.0)));
+        Ok(Some(stream))
+    }
+
+    /// Of a server that only sends all of it. It can be read while it arrives, if its length is known.
+    pub async fn whole(response: Response) -> Result<Option<Self>, reqwest::Error> {
+        let Some(len) = response.content_length().filter(|len| *len > 0) else {
+            let bytes = response.bytes().await.map_err(reqwest::Error::without_url)?;
+            let part = |at: usize| Some(bytes.slice(at..bytes.len().min(at + CHUNK as usize)));
+            let chunks: Vec<_> = (0..bytes.len()).step_by(CHUNK as usize).map(part).collect();
+            return Ok((!chunks.is_empty()).then(|| Self::new(bytes.len() as u64, chunks)));
+        };
+        let stream = Self::new(len, vec![None; usize::try_from(len.div_ceil(CHUNK)).unwrap_or_default()]);
+        tokio::spawn(receive(response, Arc::downgrade(&stream.0)));
         Ok(Some(stream))
     }
 
@@ -89,6 +103,35 @@ impl Stream {
     }
 }
 
+/// In one go, from its start to its end.
+async fn receive(response: Response, stream: Weak<Inner>) {
+    let mut parts = response.bytes_stream();
+    let (mut index, mut kept) = (0, BytesMut::new());
+    let mut going = true;
+    while going {
+        match parts.next().await {
+            Some(Ok(part)) => kept.extend_from_slice(&part),
+            Some(Err(error)) => {
+                tracing::warn!("The rest of a song: {}", error.without_url());
+                going = false;
+            }
+            None => going = false,
+        }
+        let Some(stream) = stream.upgrade() else { return };
+        let mut state = stream.state();
+        while let Some(chunk) = state.chunks.get_mut(index) {
+            let size = (stream.len - index as u64 * CHUNK).min(CHUNK) as usize;
+            if kept.len() < size {
+                break;
+            }
+            *chunk = Some(kept.split_to(size).freeze());
+            index += 1;
+        }
+        state.failed = !going && index < state.chunks.len();
+        stream.arrived.notify_all();
+    }
+}
+
 async fn download(source: Source, stream: Weak<Inner>) {
     loop {
         let index = {
@@ -106,7 +149,7 @@ async fn download(source: Source, stream: Weak<Inner>) {
                     chunk = Some(bytes);
                     break;
                 }
-                Ok(None) => tracing::warn!("YouTube refused a part of a song"),
+                Ok(None) => tracing::warn!("A part of a song was refused"),
                 Err(error) => tracing::warn!("A part of a song: {error}"),
             }
         }
@@ -126,10 +169,7 @@ impl Source {
     async fn read_chunk(&self, index: usize) -> Result<Option<Bytes>, reqwest::Error> {
         let start = index as u64 * CHUNK;
         let end = self.len.min(start + CHUNK);
-        let mut url = self.url.clone();
-        url.query_pairs_mut().append_pair("range", &format!("{start}-{}", end - 1));
-        // The address gives access to the song, so it isn't for the log
-        let response = self.http.get(url).headers(self.headers.clone()).send().await.map_err(reqwest::Error::without_url)?;
+        let response = (self.request)(start..end).send().await.map_err(reqwest::Error::without_url)?;
         if !response.status().is_success() {
             return Ok(None);
         }
@@ -140,6 +180,7 @@ impl Source {
 
 #[cfg(test)]
 mod tests {
+    use reqwest::Client;
     use wiremock::matchers::query_param;
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -155,8 +196,9 @@ mod tests {
             Mock::given(query_param("range", range)).respond_with(part).mount(&server).await;
         }
         // Everything else is a 404
-        let url = Url::parse(&server.uri()).unwrap();
-        let source = Source { http: Client::new(), url, headers: HeaderMap::new(), len };
+        let url = server.uri();
+        let request = move |part: Range<u64>| Client::new().get(format!("{url}/?range={}-{}", part.start, part.end - 1));
+        let source = Source { request: Box::new(request), len };
         let stream = Stream::open(source).await.unwrap().unwrap();
         assert!(!stream.has_failed());
         let reader = stream.clone();
@@ -164,5 +206,22 @@ mod tests {
         assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
         assert!(stream.has_failed());
         assert_eq!(stream.read(2 * CHUNK, 1).unwrap()[..], [2]);
+    }
+
+    #[tokio::test]
+    async fn a_song_that_only_comes_whole_can_be_read_too() {
+        let server = MockServer::start().await;
+        let song: Vec<u8> = (0..2 * CHUNK + 5).map(|at| (at % 251) as u8).collect();
+        Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(200).set_body_bytes(song.clone())).mount(&server).await;
+        let stream = Stream::whole(reqwest::get(server.uri()).await.unwrap()).await.unwrap().unwrap();
+        assert_eq!(stream.len(), song.len() as u64);
+        let read = tokio::task::spawn_blocking(move || {
+            let mut read = vec![];
+            while read.len() < song.len() {
+                read.extend(stream.read(read.len() as u64, usize::MAX).unwrap());
+            }
+            read == song
+        });
+        assert!(read.await.unwrap());
     }
 }

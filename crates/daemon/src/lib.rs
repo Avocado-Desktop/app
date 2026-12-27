@@ -39,9 +39,12 @@ mod songs;
 mod store;
 #[cfg(feature = "server")]
 mod stream;
+#[cfg(feature = "server")]
 mod tasks;
 #[cfg(feature = "server")]
 mod views;
 
+#[cfg(feature = "server")]
+pub use profiles::Keyring;
 #[cfg(feature = "server")]
 pub use serve::{Options, serve};

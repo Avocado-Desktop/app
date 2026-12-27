@@ -68,6 +68,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/view/{visit}", get(kept_page))
         .route("/videoplayback", get(videoplayback))
         .route("/img/{file}", get(cover))
+        .route("/cover/{server}/{id}", get(cover_of_server))
         .layer(middleware::from_fn_with_state(server.clone(), authorize))
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(server)
@@ -143,6 +144,16 @@ async fn cover(Path(file): Path<String>) -> Response {
     let Some(id) = file.strip_suffix(".svg") else { return StatusCode::NOT_FOUND.into_response() };
     let headers = [(CONTENT_TYPE, "image/svg+xml"), (CACHE_CONTROL, "public, max-age=86400")];
     (headers, avocado_library::cover_svg(id)).into_response()
+}
+
+#[derive(Deserialize)]
+struct Size {
+    size: u32,
+}
+async fn cover_of_server(State(server): Shared, Path((of, id)): Path<(String, String)>, Query(Size { size }): Query<Size>) -> Response {
+    let Some(session) = server.backend.unlocked() else { return StatusCode::LOCKED.into_response() };
+    let Some(cover) = session.cover(&of, &id, size).await else { return StatusCode::NOT_FOUND.into_response() };
+    ([(CONTENT_TYPE, cover.mime_type)], cover.bytes).into_response()
 }
 
 #[derive(Deserialize)]

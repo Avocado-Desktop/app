@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::stores;
+use super::{LibraryEvent, stores};
 use crate::net::Api;
 
 /// A row of the queue.
@@ -189,6 +189,7 @@ impl Player {
                 cx.notify();
             }
             Event::Profiles(state) => stores(cx).profiles.clone().update(cx, |profiles, cx| profiles.receive(state, cx)),
+            Event::Library => stores(cx).library.clone().update(cx, |_, cx| cx.emit(LibraryEvent::Edited)),
             Event::Loaded => cx.emit(PlayerEvent::Loaded),
             Event::Toast(text) => cx.emit(PlayerEvent::Toast(text.into())),
             Event::Show { .. } => cx.emit(PlayerEvent::Show),

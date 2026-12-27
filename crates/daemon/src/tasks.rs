@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use avocado_library::LikeStatus;
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{Notify, watch},
@@ -14,62 +15,119 @@ use tokio::{
 
 use crate::{
     components::Components,
-    protocol::{ComponentState, ComponentsCommand, ComponentsState, Problem, Task, TaskCommand, TaskId, TaskState},
+    protocol::{ComponentState, ComponentsCommand, ComponentsState, Problem, Task, TaskCommand, TaskId, TaskKind, TaskState},
+    server::Fault,
     session::Session,
     store::{Saved, Stage, Step, Store},
 };
 
-/// Between two requests, so that the server isn't flooded.
-const GAP: Duration = Duration::from_secs(1);
 /// How often it is looked whether the listener's own requests are through.
 const POLITE: Duration = Duration::from_millis(100);
 /// Before the server is tried again, longer each time.
 const SOON: Duration = Duration::from_secs(15);
 const LATE: Duration = Duration::from_secs(10 * 60);
+/// How often it is looked what has changed on a server.
+const REFRESH: Duration = Duration::from_secs(60 * 60);
+/// In the profile, that its library was copied from its server before.
+const COPIED: &str = "copied";
 
-/// What a task does with its steps. The names are written down.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// Finds out what songs, albums, playlists and artists are that a library knows only by their ids.
-    Details,
-}
-impl Kind {
-    const ALL: [Self; 1] = [Self::Details];
+/// What is done with the steps of a task. The names are written down.
+impl TaskKind {
+    const OWN: [Self; 4] = [Self::Details, Self::Library, Self::Refresh, Self::Dislikes];
 
     fn name(self) -> &'static str {
         match self {
+            Self::Components => "components",
             Self::Details => "details",
+            Self::Library => "library",
+            Self::Refresh => "refresh",
+            Self::Dislikes => "dislikes",
         }
     }
     fn of(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
+        Self::OWN.into_iter().find(|kind| kind.name() == name)
     }
     fn title(self) -> &'static str {
         match self {
+            Self::Components => "Installing components",
             Self::Details => "Getting song details",
+            Self::Library => "Loading your library",
+            Self::Refresh => "Refreshing your library",
+            Self::Dislikes => "Rating disliked songs 1 star",
         }
     }
     /// How many steps are taken at once.
     fn batch(self) -> usize {
+        if self == Self::Details { 50 } else { 1 }
+    }
+    /// Between two requests, so that the server isn't flooded.
+    fn gap(self) -> Duration {
         match self {
-            Self::Details => 50,
+            Self::Components | Self::Details => Duration::from_secs(1),
+            Self::Library | Self::Refresh => Duration::from_millis(200),
+            Self::Dislikes => Duration::from_millis(500),
         }
     }
-    /// What went wrong with each step. An error is about the server: the steps are tried again later.
-    async fn take(self, session: &Session, steps: &[Step]) -> Result<Vec<Option<String>>, String> {
+    /// An error is about the server: the steps are tried again later.
+    async fn take(self, session: &Session, steps: &[Step]) -> Result<Taken, String> {
+        const GONE: &str = "It can’t be found any more.";
+        let read = |step: &Step| serde_json::from_str::<Item>(&step.item).ok();
+        let mut taken = Taken::default();
         match self {
+            Self::Components => {}
             Self::Details => {
-                let read = |step: &Step| serde_json::from_str::<Item>(&step.item).ok();
                 let items: Vec<_> = steps.iter().map(read).collect();
                 let known = session.find_out(&items.iter().flatten().cloned().collect::<Vec<_>>()).await?;
                 let mut known = known.into_iter();
                 let answer = |item: Option<Item>| match item {
                     Some(_) if known.next() == Some(true) => None,
-                    _ => Some("YouTube Music doesn’t know it any more.".to_owned()),
+                    _ => Some(GONE.to_owned()),
                 };
-                Ok(items.into_iter().map(answer).collect())
+                taken.problems = items.into_iter().map(answer).collect();
+            }
+            Self::Library | Self::Refresh => {
+                for step in steps {
+                    let Ok(part) = serde_json::from_str::<Part>(&step.item) else {
+                        taken.problems.push(Some(GONE.into()));
+                        continue;
+                    };
+                    let more = refusal(session.copy(&part).await)?;
+                    taken.problems.push(more.as_ref().err().cloned());
+                    taken.more.extend(more.unwrap_or_default());
+                }
+            }
+            Self::Dislikes => {
+                for step in steps {
+                    let song = match read(step) {
+                        Some(Item::Song(id)) => id,
+                        _ => String::new(),
+                    };
+                    // The listener may have thought better of it
+                    let still = session.store().marks().like_status(&song) == LikeStatus::Dislike;
+                    let rated = match session.account().filter(|_| still) {
+                        Some(account) => refusal(account.set_rating(&song, 1).await)?,
+                        None => Ok(()),
+                    };
+                    taken.problems.push(rated.err());
+                }
             }
         }
+        Ok(taken)
+    }
+}
+#[derive(Default)]
+struct Taken {
+    /// What went wrong with each step.
+    problems: Vec<Option<String>>,
+    /// Steps that they led to.
+    more: Vec<Part>,
+}
+/// Tells what is wrong with one thing (inside) from what is wrong with the server.
+fn refusal<T>(done: Result<T, Fault>) -> Result<Result<T, String>, String> {
+    match done {
+        Ok(done) => Ok(Ok(done)),
+        Err(fault) if fault.is_about_one() => Ok(Err(fault.to_string())),
+        Err(fault) => Err(fault.to_string()),
     }
 }
 
@@ -82,9 +140,39 @@ pub enum Item {
     List(String),
     Artist(String),
 }
-fn describe(item: &str) -> String {
+/// Of a library on a server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Part {
+    Artists,
+    /// All of them, from a position on.
+    Albums(usize),
+    /// Everything that has a star.
+    Starred,
+    /// Without their songs.
+    Playlists,
+    /// The songs of one of them.
+    List(String),
+    /// All of them, from a position on, to see which have 1 star. Only if that means something.
+    Songs(usize),
+}
+fn describe(item: &str, store: &Store) -> String {
+    if let Ok(part) = serde_json::from_str(item) {
+        return match part {
+            Part::Artists => "Artists".into(),
+            Part::Albums(_) => "Albums".into(),
+            Part::Starred => "Starred songs, albums and artists".into(),
+            Part::Playlists => "Playlists".into(),
+            // The same as an item
+            Part::List(id) => {
+                let name = store.own_playlist(&id).or_else(|| store.playlist(&id)).map(|list| list.title);
+                name.unwrap_or_else(|| format!("Album or playlist {id}"))
+            }
+            Part::Songs(_) => "Songs with 1 star".into(),
+        };
+    }
     match serde_json::from_str(item) {
-        Ok(Item::Song(id)) => format!("Song {id}"),
+        Ok(Item::Song(id)) => store.song(&id, true).map_or_else(|| format!("Song {id}"), |song| song.title),
         Ok(Item::List(id)) => format!("Album or playlist {id}"),
         Ok(Item::Artist(id)) => format!("Artist {id}"),
         Err(_) => item.to_owned(),
@@ -152,10 +240,22 @@ impl Tasks {
     /// Looks for what the library knows only by id, and finds out more if there is anything.
     pub fn find_details(&self) {
         let Some(session) = self.open().session.clone() else { return };
-        let items: Vec<_> = session.unknown().iter().filter_map(|item| serde_json::to_string(item).ok()).collect();
-        if session.store().add_task(Kind::Details.name(), &items) {
+        if session.store().add_task(TaskKind::Details.name(), &written(&session.unknown())) {
             self.changed();
         }
+    }
+    /// Dislikes are a rating of 1 star from now on, or not any more. What was sent stays.
+    pub fn rate_dislikes(&self, on: bool) {
+        let Some(session) = self.open().session.clone().filter(|session| session.account().is_some()) else { return };
+        let store = session.store();
+        for task in store.tasks().iter().filter(|task| task.kind == TaskKind::Dislikes.name()) {
+            store.set_task(task.id, Stage::Stopped);
+        }
+        if on {
+            store.add_task(TaskKind::Dislikes.name(), &written(&store.disliked().into_iter().map(Item::Song).collect::<Vec<_>>()));
+            store.add_task(TaskKind::Refresh.name(), &written(&[Part::Songs(0)]));
+        }
+        self.changed();
     }
     pub fn obey(&self, command: TaskCommand) {
         let store = self.open().session.as_ref().map(|session| session.store().clone());
@@ -184,13 +284,17 @@ impl Tasks {
     /// One task after the other, for as long as the profile is open.
     async fn work(self, session: Arc<Session>, number: u64) {
         let mut wait = SOON;
+        look_at_library(&session, true);
         loop {
             let store = session.store();
             let next = store.tasks().into_iter().filter(|task| task.stage == Stage::Going);
-            let next = next.filter_map(|task| Some((task.id, Kind::of(&task.kind)?))).next();
+            let next = next.filter_map(|task| Some((task.id, TaskKind::of(&task.kind)?))).next();
             let Some((id, kind)) = next else {
                 self.tell(number, None, None);
-                self.0.wake.notified().await;
+                session.report_plays().await;
+                if timeout(REFRESH, self.0.wake.notified()).await.is_err() {
+                    look_at_library(&session, false);
+                }
                 continue;
             };
             self.tell(number, Some(id), None);
@@ -200,12 +304,14 @@ impl Tasks {
             }
             let steps = store.next_steps(id, kind.batch());
             match kind.take(&session, &steps).await {
-                Ok(problems) => {
+                Ok(Taken { problems, more }) => {
                     let finished: Vec<_> = steps.iter().map(|step| step.position).zip(problems).collect();
-                    store.finish_steps(id, &finished);
+                    if store.finish_steps(id, &finished, &written(&more)) && kind == TaskKind::Refresh {
+                        store.forget_task(id);
+                    }
                     wait = SOON;
                     self.publish();
-                    sleep(GAP).await;
+                    sleep(kind.gap()).await;
                 }
                 Err(reason) => {
                     self.tell(number, Some(id), Some(reason));
@@ -241,6 +347,31 @@ impl Tasks {
     }
 }
 
+/// As steps.
+fn written(items: &[impl Serialize]) -> Vec<String> {
+    items.iter().filter_map(|item| serde_json::to_string(item).ok()).collect()
+}
+/// Copies the library if a server has it: the first time as something to be seen, then on the quiet. `closely`: also what takes long.
+fn look_at_library(session: &Session, closely: bool) {
+    let store = session.store();
+    let is_first = store.kept(COPIED).is_none();
+    let is_under_way = |task: &Saved| {
+        matches!(TaskKind::of(&task.kind), Some(TaskKind::Library | TaskKind::Refresh))
+            && matches!(task.stage, Stage::Going | Stage::Paused)
+    };
+    if session.account().is_none() || store.tasks().iter().any(is_under_way) {
+        return;
+    }
+    let mut parts = vec![Part::Playlists, Part::Starred, Part::Artists, Part::Albums(0)];
+    if closely || is_first {
+        parts.push(Part::Songs(0));
+    }
+    let kind = if is_first { TaskKind::Library } else { TaskKind::Refresh };
+    if store.add_task(kind.name(), &written(&parts)) {
+        store.keep(COPIED, Some(b"1"));
+    }
+}
+
 fn of_profile(task: Saved, open: &Open) -> Option<Task> {
     let state = match task.stage {
         Stage::Going if open.running != Some(task.id) => TaskState::Waiting,
@@ -249,18 +380,21 @@ fn of_profile(task: Saved, open: &Open) -> Option<Task> {
         Stage::Stopped => TaskState::Stopped,
         Stage::Done => TaskState::Done,
     };
-    let kind = Kind::of(&task.kind)?;
+    let kind = TaskKind::of(&task.kind)?;
+    let store = open.session.as_ref()?.store();
+    let steps = u32::try_from(task.total.div_ceil(kind.batch())).unwrap_or(u32::MAX);
     Some(Task {
         id: TaskId::Own(task.id),
+        kind,
         title: kind.title().into(),
         state,
         done: task.done,
         failed: task.failed,
         total: Some(task.total),
-        problems: task.problems.into_iter().map(|(item, why)| Problem { what: describe(&item), why }).collect(),
+        problems: task.problems.into_iter().map(|(item, why)| Problem { what: describe(&item, store), why }).collect(),
         // One that is over in a moment needs no buttons
-        controls: task.total > kind.batch(),
-        routine: false,
+        controls: kind.gap().saturating_mul(steps) > Duration::from_secs(1),
+        routine: kind == TaskKind::Refresh,
     })
 }
 /// While there is something to tell. In percent, if anything is downloaded.
@@ -287,6 +421,7 @@ fn of_components(state: &ComponentsState) -> Option<Task> {
     let running = state.checking || !working.is_empty();
     Some(Task {
         id: TaskId::Components,
+        kind: TaskKind::Components,
         title: if working.is_empty() && running { "Looking for updates of components" } else { "Installing components" }.into(),
         state: if running { TaskState::Running } else { TaskState::Done },
         done: percent.unwrap_or_default(),
@@ -460,6 +595,6 @@ mod tests {
         trial.shop.gone.store(false, SeqCst);
         let since = Instant::now();
         let task = trial.until("the end", |task| task.state == TaskState::Done).await;
-        assert!(since.elapsed() <= LATE + GAP && task.failed == 1);
+        assert!(since.elapsed() <= LATE + TaskKind::Details.gap() && task.failed == 1);
     }
 }

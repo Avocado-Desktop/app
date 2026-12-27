@@ -1,8 +1,9 @@
 //! Who listens. Each profile has a library, a queue and settings of its own; one is open at a time.
 mod key;
+mod keyring;
 mod registry;
 
-use std::{fs, sync::Arc};
+use std::{fs, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use avocado_innertube::server::Server;
@@ -12,7 +13,7 @@ use tokio::{
     task::spawn_blocking,
 };
 
-pub use self::key::Key;
+pub use self::{key::Key, keyring::Keyring};
 use self::{
     key::Wrapped,
     registry::{Entry, Registry},
@@ -21,7 +22,8 @@ use crate::{
     backend::Backend,
     instance::Paths,
     player::{Handle, QUEUE},
-    protocol::{Color, Cover, Pin, Profile, ProfileRequest, ProfilesState, SHORTEST_PIN},
+    protocol::{Color, Cover, NewLogin, Pin, Profile, ProfileKind, ProfileRequest, ProfilesState, SHORTEST_PIN},
+    server::{Client, Login, Subsonic, Tried},
     session::Session,
     settings::Choices,
     store::{self, Export, Store},
@@ -31,6 +33,11 @@ const FIRST: &str = "local";
 /// Of an exported file.
 const VERSION: u64 = 1;
 const LONGEST_NAME: usize = 40;
+/// In the profile, how its server knows the listener.
+const LOGIN: &str = "login";
+/// Stands for the server in the names of files. Which one it is, is nobody's business.
+const SUBSONIC: &str = "subsonic";
+const NEEDS_PIN: &str = "This system can’t keep the key of a profile with an account, so it needs a PIN.";
 
 /// Errors are fit to be shown.
 type Answer<T = Value> = Result<T, String>;
@@ -40,6 +47,7 @@ pub struct Profiles {
     server: Arc<dyn Server>,
     backend: Arc<Backend>,
     player: Handle,
+    keyring: Option<Keyring>,
     /// Held during a change, so that there is one at a time.
     open: Mutex<Open>,
     state: watch::Sender<Arc<ProfilesState>>,
@@ -49,6 +57,9 @@ struct Open {
     /// What the files of the open profile are encrypted with.
     key: Option<Key>,
     cover: Option<Cover>,
+    /// See [`ProfilesState`].
+    account: Option<String>,
+    has_keyring: bool,
 }
 
 fn unexpected(error: impl std::fmt::Display) -> String {
@@ -58,12 +69,17 @@ fn unexpected(error: impl std::fmt::Display) -> String {
 
 impl Profiles {
     /// Opens the last one, or makes the first.
-    pub async fn start(paths: Paths, server: Arc<dyn Server>, backend: Arc<Backend>, player: Handle) -> Result<Arc<Self>> {
+    pub async fn start(
+        paths: Paths,
+        server: Arc<dyn Server>,
+        backend: Arc<Backend>,
+        player: Handle,
+        keyring: Option<Keyring>,
+    ) -> Result<Arc<Self>> {
         let registry = match Registry::load(paths.profiles())? {
             Some(registry) => registry,
             None => {
-                let first =
-                    Entry { id: FIRST.into(), name: "Local".into(), color: Color::default(), key: None, guesses: Default::default() };
+                let first = Entry { id: FIRST.into(), ..Entry::new("Local".into(), Color::default(), ProfileKind::Local) };
                 let store = Store::open(&paths.server(server.id(), None), &paths.profile(FIRST), None)?;
                 adopt(&paths, &store);
                 let registry = Registry::new(paths.profiles(), first);
@@ -71,8 +87,12 @@ impl Profiles {
                 registry
             }
         };
-        let open = Mutex::new(Open { registry, key: None, cover: None });
-        let this = Arc::new(Self { paths, server, backend, player, open, state: watch::Sender::default() });
+        let has_keyring = match &keyring {
+            Some(keyring) => keyring.is_there().await,
+            None => false,
+        };
+        let open = Mutex::new(Open { registry, key: None, cover: None, account: None, has_keyring });
+        let this = Arc::new(Self { paths, server, backend, player, keyring, open, state: watch::Sender::default() });
         let mut open = this.open.lock().await;
         this.open_current(&mut open, None).await;
         this.publish(&open);
@@ -83,12 +103,19 @@ impl Profiles {
         self.state.subscribe()
     }
     fn publish(&self, open: &Open) {
-        let describe =
-            |entry: &Entry| Profile { id: entry.id.clone(), name: entry.name.clone(), color: entry.color, has_pin: entry.key.is_some() };
+        let describe = |entry: &Entry| Profile {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            color: entry.color,
+            has_pin: entry.key.is_some(),
+            kind: entry.kind,
+        };
         let state = ProfilesState {
             profiles: open.registry.profiles.iter().map(describe).collect(),
             current: open.registry.current().id.clone(),
             cover: open.cover.clone(),
+            account: open.account.clone().filter(|_| open.cover.is_none()),
+            has_keyring: open.has_keyring,
         };
         self.state.send_if_modified(|last| {
             let changed = **last != state;
@@ -98,12 +125,33 @@ impl Profiles {
     }
 
     pub async fn obey(&self, request: ProfileRequest) -> Answer {
+        // Servers may take their time, in which everything else goes on
+        let new = match &request {
+            ProfileRequest::Connect { name, login, pin, anyway, .. } => {
+                {
+                    let open = self.open.lock().await;
+                    self.name(&open, name, None)?;
+                    check_pin(pin.as_ref())?;
+                    if pin.is_none() && !open.has_keyring {
+                        return Err(NEEDS_PIN.into());
+                    }
+                }
+                Some(Client::sign_in(login, *anyway).await?)
+            }
+            ProfileRequest::SignIn { login, anyway } => Some(self.sign_in_again(login, *anyway).await?),
+            _ => None,
+        };
+        let new = match new {
+            Some(Tried::WouldBeReadable) => return Ok(json!({ "readable": true })),
+            Some(Tried::Works(login)) => Some(login),
+            None => None,
+        };
         let mut open = self.open.lock().await;
-        let done = self.carry_out(&mut open, request).await;
+        let done = self.carry_out(&mut open, request, new).await;
         self.publish(&open);
         done
     }
-    async fn carry_out(&self, open: &mut MutexGuard<'_, Open>, request: ProfileRequest) -> Answer {
+    async fn carry_out(&self, open: &mut MutexGuard<'_, Open>, request: ProfileRequest, new: Option<Login>) -> Answer {
         match request {
             ProfileRequest::Open(id) => self.go_to(open, &id).await?,
             ProfileRequest::Lock => self.cover(open).await?,
@@ -113,6 +161,10 @@ impl Profiles {
                 self.go_to(open, &id).await?;
             }
             ProfileRequest::Import(file) => self.import(open, file).await?,
+            ProfileRequest::Connect { name, color, pin, .. } => {
+                let entry = Entry::new(self.name(open, &name, None)?, color, ProfileKind::Subsonic);
+                self.connect(open, entry, &new.ok_or("There is no login.")?, pin).await?;
+            }
             // What is left concerns what is in the open one, or needs somebody who may see that
             _ if open.cover.is_some() => return Err("This profile is locked.".into()),
             ProfileRequest::Change { id, name, color } => {
@@ -120,6 +172,17 @@ impl Profiles {
                 let entry = open.registry.get_mut(&id).ok_or("That profile is gone.")?;
                 (entry.name, entry.color) = (name, color);
                 open.registry.save().map_err(unexpected)?;
+            }
+            ProfileRequest::SignIn { .. } => {
+                let session = self.backend.session().filter(|_| open.account.is_some()).ok_or("This profile has no account.")?;
+                write_login(session.store(), &new.ok_or("There is no login.")?);
+                drop(session);
+                let key = open.key.clone();
+                self.open_current(open, key).await;
+            }
+            ProfileRequest::CountDislikes => {
+                let session = self.backend.session().ok_or("This profile isn’t open.")?;
+                return Ok(json!({ "count": session.store().disliked().len() }));
             }
             ProfileRequest::SetPin { old, new } => self.set_pin(open, old, new).await?,
             ProfileRequest::Delete(id) => self.delete(open, &id).await?,
@@ -131,25 +194,59 @@ impl Profiles {
     /// Without its key, one with a PIN stays closed.
     async fn open_current(&self, open: &mut Open, key: Option<Key>) {
         let entry = open.registry.current().clone();
-        open.key = None;
-        open.cover = None;
+        (open.key, open.cover, open.account) = (None, None, None);
         if entry.key.is_some() && key.is_none() {
             open.cover = Some(Cover::Pin);
             return self.player.change_session(None).await;
         }
-        let cache = self.paths.server(self.server.id(), key.as_ref().map(|_| entry.id.as_str()));
+        let key = match (key, &self.keyring) {
+            (None, Some(keyring)) if entry.keyring => match keyring.get(&entry.id).await {
+                Ok(key) => Some(key),
+                Err(reason) => {
+                    open.cover = Some(Cover::Problem(reason));
+                    return self.player.change_session(None).await;
+                }
+            },
+            (None, None) if entry.keyring => {
+                open.cover = Some(Cover::Problem("The system’s keyring has the key of this profile, but it isn’t there.".into()));
+                return self.player.change_session(None).await;
+            }
+            (key, _) => key,
+        };
+        let cache = self.cache(&entry, key.is_some());
         let (profile, with) = (self.paths.profile(&entry.id), key.clone());
         let store = spawn_blocking(move || Store::open(&cache, &profile, with.as_ref())).await;
         match store.map_err(Into::into).and_then(|store| store) {
             Ok(store) => {
+                let session = match entry.kind {
+                    ProfileKind::Local => Session::new(entry.id, self.server.clone(), Arc::new(store), self.backend.editor()),
+                    ProfileKind::Subsonic => {
+                        let Some(login) = store.kept(LOGIN).and_then(|json| serde_json::from_slice::<Login>(&json).ok()) else {
+                            open.cover = Some(Cover::Problem("The login of this profile is damaged.".into()));
+                            return self.player.change_session(None).await;
+                        };
+                        open.account = Some(match login.user.as_str() {
+                            "" => login.host(),
+                            user => format!("{user} on {}", login.host()),
+                        });
+                        let account = Arc::new(Subsonic::new(entry.id.clone(), login));
+                        Session::with_account(entry.id, account, Arc::new(store), self.backend.editor())
+                    }
+                };
                 open.key = key;
-                let session = Session::new(entry.id, self.server.clone(), Arc::new(store), self.backend.editor());
                 self.player.change_session(Some(Arc::new(session))).await;
             }
             Err(error) => {
                 open.cover = Some(Cover::Problem(unexpected(error)));
                 self.player.change_session(None).await;
             }
+        }
+    }
+    /// Where the cache of a profile is. Those that aren't encrypted share one.
+    fn cache(&self, entry: &Entry, encrypted: bool) -> PathBuf {
+        match entry.kind {
+            ProfileKind::Local => self.paths.server(self.server.id(), encrypted.then_some(entry.id.as_str())),
+            ProfileKind::Subsonic => self.paths.server(SUBSONIC, Some(&entry.id)),
         }
     }
     async fn go_to(&self, open: &mut Open, id: &str) -> Answer<()> {
@@ -229,51 +326,110 @@ impl Profiles {
     }
     fn add(&self, open: &mut Open, name: &str, color: Color) -> Answer<String> {
         let name = self.name(open, name, None)?;
-        let id = format!("{:016x}", rand::random::<u64>());
-        open.registry.profiles.push(Entry { id: id.clone(), name, color, key: None, guesses: Default::default() });
+        let entry = Entry::new(name, color, ProfileKind::Local);
+        let id = entry.id.clone();
+        open.registry.profiles.push(entry);
         open.registry.save().map_err(unexpected)?;
         Ok(id)
     }
+    /// Adds one for an account that was signed in to, and opens it.
+    async fn connect(&self, open: &mut Open, mut entry: Entry, login: &Login, pin: Option<Pin>) -> Answer<()> {
+        let key = Key::random();
+        match (pin, &self.keyring) {
+            (Some(pin), _) => entry.key = Some(wrap(&key, pin).await?),
+            (None, Some(keyring)) => {
+                keyring.put(&entry.id, &entry.name, &key).await?;
+                entry.keyring = true;
+            }
+            (None, None) => return Err(NEEDS_PIN.into()),
+        }
+        let (cache, profile, with) = (self.cache(&entry, true), self.paths.profile(&entry.id), key.clone());
+        let store = spawn_blocking(move || Store::open(&cache, &profile, Some(&with))).await;
+        let written = store.map_err(Into::into).and_then(|store| store).map(|store| write_login(&store, login)).map_err(unexpected);
+        let id = entry.id.clone();
+        let last = std::mem::replace(&mut open.registry.last, id.clone());
+        open.registry.profiles.push(entry.clone());
+        if let Err(error) = written.and_then(|()| open.registry.save().map_err(unexpected)) {
+            open.registry.last = last;
+            open.registry.profiles.retain(|entry| entry.id != id);
+            self.remove(&entry).await;
+            return Err(error);
+        }
+        self.open_current(open, Some(key)).await;
+        Ok(())
+    }
+    /// The listener's other things stay as they are, so it has to be the same account.
+    async fn sign_in_again(&self, login: &NewLogin, anyway: bool) -> Answer<Tried> {
+        let session = self.backend.unlocked().ok_or("This profile is locked.")?;
+        let before = session.account().ok_or("This profile has no account.")?.login().user.to_lowercase();
+        let tried = Client::sign_in(login, anyway).await?;
+        if let Tried::Works(login) = &tried
+            && !before.is_empty()
+            && !login.user.is_empty()
+            && login.user.to_lowercase() != before
+        {
+            return Err(format!("This profile belongs to “{before}”. Add another one for “{}”.", login.user));
+        }
+        // Another one may have been opened meanwhile
+        if self.backend.unlocked().is_none_or(|now| now.id != session.id) {
+            return Err("This profile isn’t open any more.".into());
+        }
+        Ok(tried)
+    }
+    /// Everything that is kept of one.
+    async fn remove(&self, entry: &Entry) {
+        store::remove(&self.paths.profile(&entry.id));
+        store::remove(&self.cache(entry, true));
+        if let Some(keyring) = self.keyring.as_ref().filter(|_| entry.keyring) {
+            keyring.forget(&entry.id).await;
+        }
+    }
 
     async fn set_pin(&self, open: &mut Open, old: Option<Pin>, new: Option<Pin>) -> Answer<()> {
-        let id = open.registry.current().id.clone();
-        let had = open.registry.current().key.is_some();
-        if new.as_ref().is_some_and(|pin| pin.0.chars().count() < SHORTEST_PIN) {
-            return Err(format!("A PIN needs at least {SHORTEST_PIN} digits or letters."));
-        }
-        let from = if had { Some(self.key_for(open, &old.ok_or("The current PIN is missing.")?).await?) } else { None };
+        let entry = open.registry.current().clone();
+        check_pin(new.as_ref())?;
+        let from = match (&entry.key, old) {
+            (Some(_), Some(old)) => Some(self.key_for(open, &old).await?),
+            (Some(_), None) => return Err("The current PIN is missing.".into()),
+            (None, _) => open.key.clone(),
+        };
+        // A login is never left unencrypted
+        let into_keyring = new.is_none() && entry.kind != ProfileKind::Local;
         // The same key goes on, wrapped in another PIN. So no file has to be written anew
-        let to = new.as_ref().map(|_| from.clone().unwrap_or_else(Key::random));
+        let to = (new.is_some() || into_keyring).then(|| from.clone().unwrap_or_else(Key::random));
+        if let Some(key) = to.as_ref().filter(|_| into_keyring) {
+            let keyring = self.keyring.as_ref().filter(|_| open.has_keyring).ok_or(NEEDS_PIN)?;
+            keyring.put(&entry.id, &entry.name, key).await?;
+        }
         let wrapped = match (&to, new) {
-            (Some(key), Some(pin)) => {
-                let key = key.clone();
-                let wrapped = spawn_blocking(move || Wrapped::new(&key, &pin.0)).await.map_err(unexpected)?;
-                Some(wrapped.ok_or("The PIN could not be set.")?)
-            }
+            (Some(key), Some(pin)) => Some(wrap(key, pin).await?),
             _ => None,
         };
         let write_down = |open: &mut Open, key: Option<Wrapped>| {
-            if let Some(entry) = open.registry.get_mut(&id) {
+            if let Some(entry) = open.registry.get_mut(&entry.id) {
+                entry.keyring = into_keyring;
                 entry.key = key;
             }
             open.registry.save().map_err(unexpected)
         };
         // If this ends halfway, a file that isn't encrypted yet is found and finished later. One that can't be read any more
         // would be lost, so its key is written down before, and forgotten after
-        let before = open.registry.current().key.clone();
         if to.is_some() {
             write_down(open, wrapped)?;
         }
         if from != to
             && let Err(error) = self.change_key(from.clone(), to.clone()).await
         {
-            write_down(open, before)?;
+            write_down(open, entry.key.clone())?;
             return Err(error);
         }
         if to.is_none() {
             write_down(open, None)?;
         }
         open.key = to;
+        if let Some(keyring) = self.keyring.as_ref().filter(|_| entry.keyring && !into_keyring) {
+            keyring.forget(&entry.id).await;
+        }
         Ok(())
     }
     async fn change_key(&self, from: Option<Key>, to: Option<Key>) -> Answer<()> {
@@ -294,9 +450,7 @@ impl Profiles {
     }
 
     async fn delete(&self, open: &mut Open, id: &str) -> Answer<()> {
-        if open.registry.get(id).is_none() {
-            return Err("That profile is gone.".into());
-        }
+        let entry = open.registry.get(id).ok_or("That profile is gone.")?.clone();
         if open.registry.current().id == id {
             // One without a PIN, so that there is something to go on with
             let others = || open.registry.profiles.iter().filter(|entry| entry.id != id);
@@ -306,14 +460,16 @@ impl Profiles {
         }
         open.registry.profiles.retain(|entry| entry.id != id);
         open.registry.save().map_err(unexpected)?;
-        store::remove(&self.paths.profile(id));
-        store::remove(&self.paths.server(self.server.id(), Some(id)));
+        self.remove(&entry).await;
         Ok(())
     }
 
     async fn export(&self, open: &Open) -> Answer {
         let session = self.backend.session().ok_or("This profile isn’t open.")?;
         let entry = open.registry.current();
+        if entry.kind != ProfileKind::Local {
+            return Err("The library of this profile is on your server, so there is nothing to export.".into());
+        }
         let store = session.store().clone();
         let library = spawn_blocking(move || store.export()).await.map_err(unexpected)?.map_err(unexpected)?;
         Ok(json!({ "avocado": VERSION, "server": self.server.id(), "name": entry.name, "color": entry.color, "library": library }))
@@ -336,8 +492,9 @@ impl Profiles {
         let name = names.take(open.registry.profiles.len() + 1).find(|name| self.name(open, name, None).is_ok()).unwrap_or(wanted);
         let color = serde_json::from_value(file["color"].clone()).unwrap_or_default();
 
-        let id = format!("{:016x}", rand::random::<u64>());
-        let (cache, profile) = (self.paths.server(self.server.id(), None), self.paths.profile(&id));
+        let mut entry = Entry::new(name, color, ProfileKind::Local);
+        let id = entry.id.clone();
+        let (cache, profile) = (self.cache(&entry, false), self.paths.profile(&id));
         let filled = spawn_blocking({
             let profile = profile.clone();
             move || anyhow::Ok(Store::open(&cache, &profile, None)?.import(&library)?)
@@ -346,13 +503,28 @@ impl Profiles {
             store::remove(&profile);
             return Err(unexpected(error));
         }
-        let name = self.name(open, &name, None)?;
-        open.registry.profiles.push(Entry { id: id.clone(), name, color, key: None, guesses: Default::default() });
+        entry.name = self.name(open, &entry.name, None)?;
+        open.registry.profiles.push(entry);
         self.go_to(open, &id).await?;
         // The file may say little more than ids
         self.backend.tasks().find_details();
         Ok(())
     }
+}
+
+fn check_pin(pin: Option<&Pin>) -> Answer<()> {
+    if pin.is_some_and(|pin| pin.0.chars().count() < SHORTEST_PIN) {
+        return Err(format!("A PIN needs at least {SHORTEST_PIN} digits or letters."));
+    }
+    Ok(())
+}
+async fn wrap(key: &Key, pin: Pin) -> Answer<Wrapped> {
+    let key = key.clone();
+    let wrapped = spawn_blocking(move || Wrapped::new(&key, &pin.0)).await.map_err(unexpected)?;
+    wrapped.ok_or_else(|| "The PIN could not be set.".into())
+}
+fn write_login(store: &Store, login: &Login) {
+    store.keep(LOGIN, serde_json::to_vec(login).ok().as_deref());
 }
 
 /// From before there were profiles: the settings and the queue had files of their own.

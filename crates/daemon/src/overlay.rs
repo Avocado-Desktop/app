@@ -20,6 +20,26 @@ pub fn apply(answer: &mut Value, marks: &Marks, browse_id: Option<&str>) {
     page.walk(answer);
 }
 
+/// Takes out what a server of one's own can't do: links for others, and other people's playlists as a part of the library.
+pub fn leave_out(answer: &mut Value) {
+    match answer {
+        Value::Array(items) => {
+            items.retain(|item| !cannot_be_done(item));
+            items.iter_mut().for_each(leave_out);
+        }
+        Value::Object(fields) => fields.values_mut().for_each(leave_out),
+        _ => {}
+    }
+}
+fn cannot_be_done(item: &Value) -> bool {
+    if let Some(link) = item.get("menuNavigationItemRenderer") {
+        return link.pointer("/navigationEndpoint/shareEntityEndpoint").is_some();
+    }
+    let toggle = item.get("toggleButtonRenderer").or_else(|| item.get("toggleMenuServiceItemRenderer"));
+    let list = toggle.and_then(|toggle| text(toggle, "/defaultServiceEndpoint/likeEndpoint/target/playlistId"));
+    list.is_some_and(|id| id.starts_with("PL"))
+}
+
 struct Page<'a> {
     marks: &'a Marks,
     artist: Option<&'a str>,

@@ -19,9 +19,10 @@ use zbus::{
     object_server::{Interface, InterfaceRef, SignalEmitter},
 };
 
-use super::linux::cover_file;
+use super::linux::{COVER_SIZE, cover_file};
 use crate::{
     backend::{Backend, Edit},
+    instance::write_atomically,
     player::{Handle, Now},
     protocol::{Command, ItemId, QueueItem, Repeat, SPEEDS},
     queue::{END, Song},
@@ -122,8 +123,8 @@ impl Desk {
         let byline = Byline::of(song);
         put("mpris:trackid", ObjectPath::from(track(song.id)).into());
         put("xesam:title", song.text("title").into());
-        if let Some(session) = self.backend.session() {
-            put("xesam:url", session.link(&format!("/watch?v={}", song.video_id)).into());
+        if let Some(link) = self.backend.session().and_then(|session| session.link(&format!("/watch?v={}", song.video_id))) {
+            put("xesam:url", link.into());
         }
         if seconds > 0. {
             put("mpris:length", microseconds(seconds).into());
@@ -147,7 +148,10 @@ impl Desk {
             Some(LikeStatus::Dislike) => put("xesam:userRating", 0f64.into()),
             _ => {}
         }
-        if let Some(cover) = cover(song.cover(), &self.covers).await {
+        // There is a file only for the one that plays
+        let is_current = self.now.borrow().song.as_ref().is_some_and(|now| now.id == song.id);
+        let url = song.cover().filter(|url| is_current || !url.starts_with(OF_SERVER));
+        if let Some(cover) = cover(url, &self.backend, &self.covers).await {
             put("mpris:artUrl", cover.into());
         }
         data
@@ -542,7 +546,7 @@ impl Follower {
                         }
                         self.reload_playlists().await;
                     }
-                    Ok(Edit::Playlists) | Err(RecvError::Lagged(_)) => self.reload_playlists().await,
+                    Ok(Edit::Playlists | Edit::Copied) | Err(RecvError::Lagged(_)) => self.reload_playlists().await,
                     Err(RecvError::Closed) => return,
                 },
             }
@@ -676,14 +680,44 @@ fn rating_of(song: &Song) -> Option<LikeStatus> {
     LikeStatus::deserialize(buttons.iter().find_map(|button| button.pointer("/likeButtonRenderer/likeStatus"))?).ok()
 }
 
+/// Covers of a server that needs a login, which only this process has.
+const OF_SERVER: &str = "/cover/";
+
 /// An address that the rest of the desktop can open.
-pub async fn cover(url: Option<&str>, folder: &Path) -> Option<String> {
+pub async fn cover(url: Option<&str>, backend: &Backend, folder: &Path) -> Option<String> {
     let url = url?;
+    if url.starts_with(OF_SERVER) {
+        return cover_of_server(url, backend, folder).await;
+    }
     let Some(id) = url.strip_prefix("/img/").and_then(|file| file.strip_suffix(".svg")) else { return Some(url.into()) };
     let (id, folder) = (id.to_owned(), folder.to_owned());
     // Drawn the first time
     let file = tokio::task::spawn_blocking(move || cover_file(&id, &folder)).await.ok()?;
     file.inspect_err(|error| tracing::warn!("Cover for the desktop: {error}")).ok()
+}
+
+/// As a file, of which there is only one at a time.
+async fn cover_of_server(url: &str, backend: &Backend, folder: &Path) -> Option<String> {
+    const PREFIX: &str = "playing-";
+    let name = format!(
+        "{PREFIX}{:016x}",
+        url.bytes().fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+    );
+    let file = std::path::absolute(folder.join(&name)).ok()?;
+    if !file.exists() {
+        let url = url::Url::parse("http://localhost").ok()?.join(url).ok()?;
+        let mut parts = url.path_segments()?.skip(1);
+        let (server, id) = (parts.next()?, url::form_urlencoded::parse(parts.next()?.as_bytes()).next()?.0);
+        let cover = backend.session()?.cover(server, &id, COVER_SIZE).await?;
+        for old in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if old.file_name().to_string_lossy().starts_with(PREFIX) {
+                // If it stays, the next one tries again
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        write_atomically(&file, &cover.bytes).inspect_err(|error| tracing::warn!("Cover for the desktop: {error}")).ok()?;
+    }
+    url::Url::from_file_path(file).ok().map(Into::into)
 }
 
 /// The library's playlists, as the side bar lists them.
@@ -692,7 +726,7 @@ async fn playlists(backend: &Backend, covers: &Path) -> Vec<Playlist> {
     let Some(session) = backend.unlocked() else { return playlists };
     for playlist in session.playlists().await {
         let largest = playlist.cover.pointer("/thumbnails").and_then(Value::as_array).and_then(|sizes| sizes.last()?.get("url")?.as_str());
-        let icon = cover(largest, covers).await.unwrap_or_default();
+        let icon = cover(largest.filter(|url| !url.starts_with(OF_SERVER)), backend, covers).await.unwrap_or_default();
         playlists.push(Playlist { path: playlist_path(&playlist.id), name: playlist.title, icon });
     }
     playlists
@@ -782,7 +816,7 @@ mod tests {
             let mut settings = Settings::default();
             settings.muted = true;
             let player = crate::player::Player::start(backend.clone(), settings).unwrap();
-            let profiles = Profiles::start(paths.clone(), Arc::new(Catalog::new()), backend.clone(), player.clone()).await.unwrap();
+            let profiles = Profiles::start(paths.clone(), Arc::new(Catalog::new()), backend.clone(), player.clone(), None).await.unwrap();
             let served =
                 start(Builder::address(address.as_str()), player.clone(), backend.clone(), paths.cache.join("covers")).await.unwrap();
             let client = Builder::address(address.as_str()).build().await.unwrap();
@@ -1095,7 +1129,7 @@ mod tests {
         let desktop = Builder::address(session.address.as_str()).name("org.freedesktop.Notifications");
         let _desktop = desktop.serve_at("/org/freedesktop/Notifications", Shown(shown)).build().await.unwrap();
         let covers = session._home.path().join("covers");
-        tokio::spawn(super::super::notify::run(session._served.clone(), session.player.now(), covers));
+        tokio::spawn(super::super::notify::run(session._served.clone(), session.player.now(), session.backend.clone(), covers));
         let mut now = session.player.now();
         let mut hear = async |command| {
             let before = now.borrow().status.current;

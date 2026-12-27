@@ -2,6 +2,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -10,7 +11,7 @@ use tokio::sync::watch;
 use zbus::{Connection, Variant, proxy};
 
 use super::mpris;
-use crate::{instance::write_atomically, player::Now, queue::Song};
+use crate::{backend::Backend, instance::write_atomically, player::Now, queue::Song};
 
 /// Rather without a cover than late.
 const COVER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -35,7 +36,7 @@ trait Notifications {
     ) -> zbus::Result<u32>;
 }
 
-pub async fn run(bus: Connection, mut now: watch::Receiver<Now>, covers: PathBuf) {
+pub async fn run(bus: Connection, mut now: watch::Receiver<Now>, backend: Arc<Backend>, covers: PathBuf) {
     let Ok(desktop) = NotificationsProxy::new(&bus).await else { return };
     let Ok(http) = Client::builder().timeout(COVER_TIMEOUT).build() else { return };
     let (mut told, mut last) = (None, 0);
@@ -49,7 +50,7 @@ pub async fn run(bus: Connection, mut now: watch::Receiver<Now>, covers: PathBuf
         if let Some(song) = song.filter(|song| told != Some(song.id)) {
             told = Some(song.id);
             if wanted {
-                match tell(&desktop, &http, &song, &covers, last).await {
+                match tell(&desktop, &http, &song, &backend, &covers, last).await {
                     Ok(id) => last = id,
                     Err(error) => tracing::warn!("The notification about a song: {error}"),
                 }
@@ -61,14 +62,21 @@ pub async fn run(bus: Connection, mut now: watch::Receiver<Now>, covers: PathBuf
     }
 }
 
-async fn tell(desktop: &NotificationsProxy<'_>, http: &Client, song: &Song, covers: &Path, last: u32) -> zbus::Result<u32> {
+async fn tell(
+    desktop: &NotificationsProxy<'_>,
+    http: &Client,
+    song: &Song,
+    backend: &Backend,
+    covers: &Path,
+    last: u32,
+) -> zbus::Result<u32> {
     let mut hints = HashMap::from([
         ("desktop-entry", Variant::from("avocado")),
         // Not worth keeping, since the next one is about another song
         ("transient", Variant::from(true)),
         ("urgency", Variant::from(0u8)),
     ]);
-    if let Some(cover) = cover(http, song, covers).await {
+    if let Some(cover) = cover(http, song, backend, covers).await {
         hints.insert("image-path", Variant::from(cover));
     }
     let body = escape(&song.text("longBylineText"));
@@ -76,8 +84,8 @@ async fn tell(desktop: &NotificationsProxy<'_>, http: &Client, song: &Song, cove
     desktop.notify("Avocado", last, "avocado", &song.text("title"), &body, &[], hints, -1).await
 }
 /// As a local file, the only kind that all desktops show.
-async fn cover(http: &Client, song: &Song, covers: &Path) -> Option<String> {
-    let url = mpris::cover(song.cover(), covers).await?;
+async fn cover(http: &Client, song: &Song, backend: &Backend, covers: &Path) -> Option<String> {
+    let url = mpris::cover(song.cover(), backend, covers).await?;
     if url.starts_with("file:") {
         return Some(url);
     }

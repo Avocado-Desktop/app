@@ -5,6 +5,7 @@ mod lyrics;
 mod pages;
 mod seed;
 mod song;
+pub mod subsonic;
 mod synth;
 mod taste;
 

@@ -9,6 +9,7 @@ use crate::taste::Taste;
 use avocado_library::build::atoms::{browse, text};
 use avocado_library::build::containers::{Carousel, carousel, section_list};
 use avocado_library::build::items::{album_card, artist_card, playlist_card, radio_id, track_row};
+use avocado_library::pages::{Line, plain_lyrics, timed_lyrics};
 
 /// Whose lyrics have no times, as happens on YouTube too.
 const UNTIMED: &str = "Lucía Ferrán";
@@ -27,20 +28,13 @@ pub fn lyrics_page(video_id: &str) -> Option<Value> {
     let words = lyrics(&track.title)?;
     let source = format!("Source: {}", track.artist.name);
     if track.artist.name != UNTIMED {
-        let data = json!({ "timedLyricsData": timed(words, f64::from(track.seconds)), "sourceMessage": source });
-        let model = json!({ "timedLyricsModel": { "lyricsData": data } });
-        return Some(json!({ "contents": { "elementRenderer": { "newElement": { "type": { "componentType": { "model": model } } } } } }));
+        return Some(timed_lyrics(&timed(words, f64::from(track.seconds)), &source));
     }
-    let shelf = json!({ "musicDescriptionShelfRenderer": {
-        "description": text(words),
-        "maxCollapsedLines": 0,
-        "footer": text(&source),
-    } });
-    Some(json!({ "contents": section_list(vec![shelf]) }))
+    Some(plain_lyrics(words, &source))
 }
 
 /// Nobody sings these songs, so the lines are spread over them by their length.
-fn timed(words: &str, seconds: f64) -> Vec<Value> {
+fn timed(words: &str, seconds: f64) -> Vec<Line> {
     let weight = |line: &str| (line.chars().count() + 12) as f64;
     let total: f64 = words.lines().map(weight).sum();
     let mut at = seconds * 0.05;
@@ -49,8 +43,8 @@ fn timed(words: &str, seconds: f64) -> Vec<Value> {
         let end = at + weight(line) / total * seconds * 0.9;
         // An empty line is a pause between verses
         if !line.is_empty() {
-            let time = |seconds: f64| ((seconds * 1000.).round() as u64).to_string();
-            lines.push(json!({ "lyricLine": line, "cueRange": { "startTimeMilliseconds": time(at), "endTimeMilliseconds": time(end) } }));
+            let time = |seconds: f64| (seconds * 1000.).round() as u64;
+            lines.push((time(at), time(end), line.to_owned()));
         }
         at = end;
     }

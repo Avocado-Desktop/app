@@ -35,6 +35,13 @@ impl Profiles {
     pub fn cover(&self) -> Option<&Cover> {
         self.0.cover.as_ref()
     }
+    /// Whose library the current one shows, if a server has it.
+    pub fn account(&self) -> Option<&str> {
+        self.0.account.as_deref()
+    }
+    pub fn has_keyring(&self) -> bool {
+        self.0.has_keyring
+    }
     pub fn receive(&mut self, state: Arc<ProfilesState>, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.0, state);
         if self.0.current != before.current {

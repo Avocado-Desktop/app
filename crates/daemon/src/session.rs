@@ -17,7 +17,10 @@ use avocado_innertube::{
 use avocado_library::Playlist;
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::{sync::broadcast, task::spawn_blocking};
+use tokio::{
+    sync::{Mutex, broadcast},
+    task::spawn_blocking,
+};
 
 use crate::{
     audio::MediaSource,
@@ -25,8 +28,10 @@ use crate::{
     harvest::harvest,
     local::Local,
     overlay,
+    server::{Cover, Fault, Subsonic},
+    settings::Choices,
     store::{Shelf, Store},
-    tasks::Item,
+    tasks::{Item, Part},
 };
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -66,17 +71,39 @@ pub struct Session {
     /// Of the profile.
     pub id: String,
     server: Arc<dyn Server>,
+    /// The same, if it holds the listener's library.
+    account: Option<Arc<Subsonic>>,
     store: Arc<Store>,
     local: Local,
     edits: broadcast::Sender<Edit>,
     offline: AtomicBool,
     /// Requests of the listener that are under way.
     asking: AtomicUsize,
+    /// Held while plays are reported, so that none is twice.
+    reporting: Mutex<()>,
 }
 impl Session {
+    /// With the library on this computer.
     pub fn new(id: String, server: Arc<dyn Server>, store: Arc<Store>, edits: broadcast::Sender<Edit>) -> Self {
-        let local = Local::new(server.clone(), store.clone());
-        Self { id, server, store, local, edits, offline: AtomicBool::default(), asking: AtomicUsize::default() }
+        Self::open(id, server, None, store, edits)
+    }
+    /// With the library on that server.
+    pub fn with_account(id: String, account: Arc<Subsonic>, store: Arc<Store>, edits: broadcast::Sender<Edit>) -> Self {
+        Self::open(id, account.clone(), Some(account), store, edits)
+    }
+    fn open(
+        id: String,
+        server: Arc<dyn Server>,
+        account: Option<Arc<Subsonic>>,
+        store: Arc<Store>,
+        edits: broadcast::Sender<Edit>,
+    ) -> Self {
+        let local = Local::new(server.clone(), account.clone(), store.clone());
+        let (offline, asking, reporting) = Default::default();
+        Self { id, server, account, store, local, edits, offline, asking, reporting }
+    }
+    pub fn account(&self) -> Option<&Arc<Subsonic>> {
+        self.account.as_ref()
     }
     pub fn store(&self) -> &Arc<Store> {
         &self.store
@@ -85,9 +112,9 @@ impl Session {
         // Fails when nobody wants to know
         let _ = self.edits.send(edit);
     }
-    /// Where a page can be found by others, from a path such as `/watch?v=…`.
-    pub fn link(&self, path: &str) -> String {
-        format!("{}{path}", self.server.origin())
+    /// Where a page can be found by others, from a path such as `/watch?v=…`. On a server of one's own there are none.
+    pub fn link(&self, path: &str) -> Option<String> {
+        self.account.is_none().then(|| format!("{}{path}", self.server.origin()))
     }
     /// Those of the library, as the side bar lists them.
     pub async fn playlists(&self) -> Vec<Playlist> {
@@ -107,6 +134,53 @@ impl Session {
         self.local.find_out(items).await
     }
 
+    /// Copies a part of the library from the server, and says what is to be copied after it. Errors are about the server.
+    pub async fn copy(&self, part: &Part) -> Result<Vec<Part>, Fault> {
+        let lists = || (self.store.own_playlists(), self.store.saved());
+        let before = lists();
+        let copied = self.local.copy(part).await?;
+        if lists() != before {
+            self.tell(Edit::Copied);
+        }
+        Ok(copied)
+    }
+    /// A cover by the address that pages have for it.
+    pub async fn cover(&self, server: &str, id: &str, size: u32) -> Option<Cover> {
+        self.account.as_ref().filter(|account| account.id() == server)?.cover(id, size).await
+    }
+
+    fn scrobbles(&self) -> Option<&Subsonic> {
+        self.account.as_deref().filter(|_| Choices::load(&self.store).preferences.scrobble)
+    }
+    /// Lets the server know what can be heard right now.
+    pub async fn now_playing(&self, video_id: &str) {
+        if let Some(server) = self.scrobbles()
+            && let Err(fault) = server.now_playing(video_id).await
+        {
+            tracing::debug!("What is playing could not be told: {fault}");
+        }
+    }
+    /// A song was heard, long enough to count. `since`: milliseconds since 1970.
+    pub fn played(&self, video_id: &str, since: i64) {
+        self.store.played(video_id);
+        if self.scrobbles().is_some() {
+            self.store.owe_play(video_id, since);
+        }
+    }
+    /// Lets the server know which songs were heard, also those from when it was out of reach.
+    pub async fn report_plays(&self) {
+        let _reporting = self.reporting.lock().await;
+        while let Some((number, video_id, at)) = self.store.owed_play()
+            && let Some(server) = self.scrobbles()
+        {
+            match server.played(&video_id, at).await {
+                // It won't take it later either
+                Ok(()) | Err(Fault::Refused(0 | 10 | 70, _)) => self.store.settle_play(number),
+                Err(fault) => return tracing::debug!("Plays are reported later: {fault}"),
+            }
+        }
+    }
+
     pub async fn post(&self, endpoint: &str, body: Body) -> Reply {
         let _asking = Asking::new(&self.asking);
         if !ENDPOINTS.contains(&endpoint) {
@@ -114,7 +188,7 @@ impl Session {
         }
         let edit = edit_of(endpoint, &body);
         let page = body.get("browseId").and_then(Value::as_str).filter(|_| endpoint == "browse").map(str::to_owned);
-        let reply = match self.local.answer(endpoint, &body).await {
+        let mut reply = match self.local.answer(endpoint, &body).await {
             Some(reply) => reply,
             None => {
                 let mut reply = self.ask(endpoint, body).await;
@@ -125,6 +199,9 @@ impl Session {
                 reply
             }
         };
+        if self.account.is_some() && reply.is_ok() {
+            overlay::leave_out(&mut reply.json);
+        }
         if let Some(edit) = edit.filter(|_| reply.is_ok()) {
             self.tell(edit);
         }
@@ -138,7 +215,11 @@ impl Session {
 
     /// Asks the server, unless what it said before is recent enough.
     async fn ask(&self, endpoint: &str, body: Body) -> Reply {
-        let keeping = Keeping::of(endpoint, &body);
+        let mut keeping = Keeping::of(endpoint, &body);
+        if let Some(keeping) = keeping.as_mut().filter(|keeping| self.account.is_some() && keeping.lasts <= DAY) {
+            // It is near, and what is on it can change at any time
+            keeping.lasts = Duration::ZERO;
+        }
         let page = body.get("browseId").and_then(Value::as_str).map(str::to_owned);
         let mut old = None;
         if let Some(Keeping { shelf, key, lasts }) = keeping.clone() {
@@ -348,5 +429,40 @@ mod tests {
         assert_eq!(edits.try_recv(), Ok(Edit::Offline));
         assert!(edits.try_recv().is_err(), "said once");
         assert!(page("MPREb_3").await.is_unreachable());
+    }
+
+    #[tokio::test]
+    async fn plays_from_when_the_server_was_away_are_reported_later() {
+        use avocado_testkit::subsonic::{self, PASSWORD, Traits, USER};
+
+        use crate::{
+            protocol::{NewLogin, Pin},
+            server::{Client, Tried},
+        };
+        let server = subsonic::Subsonic::start(([127, 0, 0, 1], 0).into(), Traits::default()).await;
+        let login = NewLogin { address: server.address.clone(), user: USER.into(), secret: Pin(PASSWORD.into()), is_key: false };
+        let Ok(Tried::Works(login)) = Client::sign_in(&login, false).await else { panic!("the login is right") };
+        let home = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&home.path().join("cache.db"), &home.path().join("me.db"), None).unwrap());
+        let account = Arc::new(Subsonic::new("me".into(), login));
+        let session = Session::with_account("me".into(), account, store.clone(), broadcast::channel(8).0);
+        server.set_gone(true);
+        let song = subsonic::Subsonic::song;
+        session.played(song(0), 1000);
+        session.played("deleted-meanwhile", 1500);
+        session.played(song(1), 2000);
+        session.report_plays().await;
+        assert!(server.deeds().plays.is_empty());
+        server.set_gone(false);
+        tokio::join!(session.report_plays(), session.report_plays());
+        assert_eq!(server.deeds().plays, [(song(0).into(), 1000), (song(1).into(), 2000)]);
+        // Not if that is turned off
+        let mut choices = Choices::load(&store);
+        choices.preferences.scrobble = false;
+        choices.save(&store);
+        session.played(song(2), 3000);
+        session.report_plays().await;
+        assert_eq!((server.deeds().plays.len(), store.owed_play()), (2, None));
+        assert_eq!(store.plays(1), [song(2)]);
     }
 }

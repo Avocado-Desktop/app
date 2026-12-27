@@ -1,5 +1,13 @@
-//! The library of a listener who has no account on the server: it is kept here, and its pages are made here.
-use std::{collections::HashSet, sync::Arc, time::Duration};
+//! The listener's library. Its pages are made here, from what is kept here. If a server has the library, that is a copy: changes go to
+//! the server first.
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
+    time::Duration,
+};
 
 use avocado_innertube::server::{Body, Reply, Server};
 use avocado_library::{
@@ -7,9 +15,9 @@ use avocado_library::{
     build::{
         atoms::SHUFFLE,
         containers::Carousel,
-        items::{queue_item, track_row},
+        items::{album_card, artist_card, queue_item, track_row},
     },
-    drawn, pages,
+    decode_token, drawn, encode_token, pages,
 };
 use rand::seq::{IndexedRandom, SliceRandom};
 use serde_json::{Value, json};
@@ -18,11 +26,14 @@ use tokio::time::sleep;
 use crate::{
     harvest::harvest,
     overlay,
-    store::{Facts, Store},
-    tasks::Item,
+    server::{Fault, Subsonic},
+    settings::Choices,
+    store::{Collected, Facts, Store},
+    tasks::{Item, Part},
 };
 
 const TABS: &str = "/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs";
+const SECTIONS: &str = "/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents";
 const HOME: &str = "FEmusic_home";
 /// The most that the server is asked about at once.
 const BATCH: usize = 50;
@@ -30,10 +41,18 @@ const BATCH: usize = 50;
 const BETWEEN: Duration = Duration::from_millis(100);
 /// On the home page.
 const LISTEN_AGAIN: usize = 20;
+/// Albums or artists that are shown at once, if a server has them all.
+const SHOWN: usize = 200;
+const ALBUMS: &str = "FEmusic_liked_albums";
+const ARTISTS: &str = "FEmusic_library_corpus_track_artists";
 
 pub struct Local {
     server: Arc<dyn Server>,
+    /// The same, if it holds the library.
+    account: Option<Arc<Subsonic>>,
     store: Arc<Store>,
+    /// Counts when changes begin and end, so that a copy from in between isn't taken for the truth.
+    changes: AtomicUsize,
 }
 
 fn done(ok: bool) -> Reply {
@@ -51,13 +70,21 @@ fn serious(reply: Reply) -> Result<bool, String> {
 }
 
 impl Local {
-    pub fn new(server: Arc<dyn Server>, store: Arc<Store>) -> Self {
-        Self { server, store }
+    pub fn new(server: Arc<dyn Server>, account: Option<Arc<Subsonic>>, store: Arc<Store>) -> Self {
+        Self { server, account, store, changes: AtomicUsize::default() }
     }
 
     /// None if the server has to be asked.
     pub async fn answer(&self, endpoint: &str, body: &Body) -> Option<Reply> {
         let request = Request(body);
+        if let Some(account) = &self.account {
+            if let Some(changed) = self.change(account, endpoint, request).await {
+                return Some(changed);
+            }
+            if let Some(part) = request.text("continuation").and_then(|token| self.more(token)) {
+                return Some(part);
+            }
+        }
         Some(match endpoint {
             "guide" => Reply::ok(pages::guide(&self.playlists().await)),
             "browse" => self.browse(request.text("browseId")?).await?,
@@ -90,6 +117,183 @@ impl Local {
             }
             _ => return None,
         })
+    }
+
+    // With an account
+
+    /// None if it isn't about a change.
+    async fn change(&self, account: &Subsonic, endpoint: &str, request: Request<'_>) -> Option<Reply> {
+        const CHANGES: [&str; 8] = [
+            "like/like",
+            "like/dislike",
+            "like/removelike",
+            "subscription/subscribe",
+            "subscription/unsubscribe",
+            "playlist/create",
+            "playlist/delete",
+            "browse/edit_playlist",
+        ];
+        if !CHANGES.contains(&endpoint) {
+            return None;
+        }
+        self.changes.fetch_add(1, SeqCst);
+        let changed = self.change_there(account, endpoint, request).await;
+        self.changes.fetch_add(1, SeqCst);
+        Some(match changed {
+            Ok(reply) => reply,
+            Err(Fault::Unreachable) => Reply::failure(502, "Your music server can’t be reached, so nothing was changed.", "UNAVAILABLE"),
+            Err(fault) => fault.into(),
+        })
+    }
+    async fn change_there(&self, account: &Subsonic, endpoint: &str, request: Request<'_>) -> Result<Reply, Fault> {
+        let playlist = request.text("playlistId").unwrap_or_default();
+        Ok(match endpoint {
+            "subscription/subscribe" | "subscription/unsubscribe" => {
+                let (artists, on) = (request.texts("channelIds"), endpoint == "subscription/subscribe");
+                account.subscribe(&artists, on).await?;
+                done(self.store.subscribe(&artists, on))
+            }
+            "playlist/create" => {
+                let title = request.text("title").unwrap_or_default().trim();
+                let (about, songs) = (request.text("description").unwrap_or_default().trim(), request.texts("videoIds"));
+                if title.is_empty() {
+                    return Ok(done(false));
+                }
+                let id = account.create_playlist(title, about, &songs).await?;
+                self.store.put_playlist(&id, title, about, &songs);
+                Reply::ok(json!({ "status": "STATUS_SUCCEEDED", "playlistId": id }))
+            }
+            "playlist/delete" | "browse/edit_playlist" if !self.store.marks().is_own(playlist) => done(false),
+            "playlist/delete" => {
+                account.delete_playlist(playlist).await?;
+                done(self.store.delete_playlist(playlist))
+            }
+            "browse/edit_playlist" => {
+                let actions = request.playlist_actions();
+                account.edit_playlist(playlist, &actions).await?;
+                done(self.store.edit_playlist(playlist, &actions))
+            }
+            _ => {
+                let status = match endpoint {
+                    "like/like" => LikeStatus::Like,
+                    "like/dislike" => LikeStatus::Dislike,
+                    _ => LikeStatus::Indifferent,
+                };
+                match request.target() {
+                    Target { video_id: Some(id), .. } => {
+                        account.rate(id, self.store.marks().like_status(id), status, self.dislikes_as_star()).await?;
+                    }
+                    Target { playlist_id: Some(id), .. } => account.save(id, status == LikeStatus::Like).await?,
+                    Target { .. } => {}
+                }
+                self.rate(request.target(), status)
+            }
+        })
+    }
+    pub fn dislikes_as_star(&self) -> bool {
+        Choices::load(&self.store).preferences.dislikes_as_star
+    }
+
+    /// See [`Session::copy`](crate::session::Session::copy).
+    pub async fn copy(&self, part: &Part) -> Result<Vec<Part>, Fault> {
+        let Some(account) = &self.account else { return Ok(vec![]) };
+        loop {
+            let before = self.changes.load(SeqCst);
+            let unchanged = || self.changes.load(SeqCst) == before && before.is_multiple_of(2);
+            match part {
+                Part::Artists => {
+                    let artists = account.artists().await?;
+                    let ids: Vec<_> = artists.iter().map(|artist| artist.id.as_str()).collect();
+                    self.store.collect(Collected::Artists, 0, &ids, true);
+                    self.store.know(&Facts { artists, ..Facts::default() });
+                }
+                Part::Albums(from) => {
+                    let albums = account.all_albums(*from).await?;
+                    let ids: Vec<_> = albums.iter().map(|album| album.playlist_id.as_str()).collect();
+                    self.store.collect(Collected::Albums, *from, &ids, ids.is_empty());
+                    let next = from + ids.len();
+                    self.store.know(&Facts { albums, ..Facts::default() });
+                    return Ok(if next > *from { vec![Part::Albums(next)] } else { vec![] });
+                }
+                Part::Starred => {
+                    let starred = account.starred().await?;
+                    if unchanged() {
+                        self.store.set_starred(&starred);
+                        return Ok(vec![]);
+                    }
+                    sleep(BETWEEN).await;
+                    continue;
+                }
+                Part::Playlists => {
+                    let lists = account.playlists().await?;
+                    if unchanged() {
+                        self.store.set_playlists(&lists);
+                        let own = lists.into_iter().filter(|(list, _)| list.kind == PlaylistKind::Own);
+                        return Ok(own.map(|(list, _)| Part::List(list.id)).collect());
+                    }
+                    sleep(BETWEEN).await;
+                    continue;
+                }
+                Part::List(id) => {
+                    let songs = match account.playlist_songs(id).await {
+                        // It was deleted, which the next look at all of them shows
+                        Err(fault) if fault.is_missing() => return Ok(vec![]),
+                        songs => songs?,
+                    };
+                    if unchanged() {
+                        self.store.set_playlist_songs(id, &songs.iter().map(|song| song.video_id.as_str()).collect::<Vec<_>>());
+                        self.store.know(&Facts { songs, ..Facts::default() });
+                        return Ok(vec![]);
+                    }
+                    sleep(BETWEEN).await;
+                    continue;
+                }
+                Part::Songs(from) => {
+                    if !self.dislikes_as_star() {
+                        return Ok(vec![]);
+                    }
+                    let Some(songs) = account.all_songs(*from).await? else { return Ok(vec![]) };
+                    let next = from + songs.len();
+                    let bad: Vec<_> = songs.into_iter().filter(|(_, one_star)| *one_star).map(|(song, _)| song).collect();
+                    if !bad.is_empty() {
+                        self.store.dislike_too(&bad.iter().map(|song| song.video_id.as_str()).collect::<Vec<_>>());
+                        self.store.know(&Facts { songs: bad, ..Facts::default() });
+                    }
+                    return Ok(vec![Part::Songs(next)]);
+                }
+            }
+            return Ok(vec![]);
+        }
+    }
+
+    /// Everything on the server, a part at a time. The next part comes by its token.
+    fn all(&self, page: &str, from: usize) -> Option<(Vec<Value>, Option<Value>)> {
+        self.account.as_ref()?;
+        let marks = self.store.marks();
+        let (items, count) = match page {
+            ALBUMS => {
+                let ids = self.store.collected(Collected::Albums, from, SHOWN);
+                let albums = ids.iter().filter_map(|id| self.store.album(id));
+                (albums.map(|album| album_card(&marks, &album)).collect::<Vec<_>>(), ids.len())
+            }
+            ARTISTS => {
+                let ids = self.store.collected(Collected::Artists, from, SHOWN);
+                let artists = ids.iter().filter_map(|id| self.store.artist(id));
+                (artists.map(|artist| artist_card(&artist)).collect(), ids.len())
+            }
+            _ => return None,
+        };
+        let token = || encode_token(&json!({ "page": page, "from": from + SHOWN }));
+        let more = (count == SHOWN).then(|| json!([{ "nextContinuationData": { "continuation": token() } }]));
+        (!items.is_empty()).then_some((items, more))
+    }
+    fn more(&self, token: &str) -> Option<Reply> {
+        let token = decode_token(token)?;
+        let from = usize::try_from(token["from"].as_u64()?).ok()?;
+        let page = token["page"].as_str().filter(|page| [ALBUMS, ARTISTS].contains(page))?;
+        let (items, more) = self.all(page, from).unwrap_or_default();
+        let grid = json!({ "items": items, "continuations": more });
+        Some(Reply::ok(json!({ "continuationContents": { "gridContinuation": grid } })))
     }
 
     fn rate(&self, target: Target, status: LikeStatus) -> Reply {
@@ -201,9 +405,21 @@ impl Local {
     }
     fn with_own(&self, saved: Vec<Playlist>) -> Vec<Playlist> {
         let mut playlists = vec![self.liked(self.store.liked().len())];
-        playlists.extend(self.store.own_playlists());
+        playlists.extend(self.own_playlists());
         playlists.extend(saved);
         playlists
+    }
+    fn own_playlists(&self) -> Vec<Playlist> {
+        self.store.own_playlists().into_iter().map(|list| self.with_cover(list)).collect()
+    }
+    /// A server may have one for it.
+    fn with_cover(&self, mut own: Playlist) -> Playlist {
+        if self.account.is_some()
+            && let Some(theirs) = self.store.playlist(&own.id)
+        {
+            own.cover = theirs.cover;
+        }
+        own
     }
     async fn collection(&self) -> pages::Collection {
         let mut artists = vec![];
@@ -226,7 +442,11 @@ impl Local {
         self.store.marks().is_own(playlist_id).then(|| self.store.own_playlist_songs(playlist_id))
     }
     fn described(&self, playlist_id: &str, count: usize) -> Option<Playlist> {
-        if playlist_id == LIKED_ID { Some(self.liked(count)) } else { self.store.own_playlist(playlist_id) }
+        if playlist_id == LIKED_ID {
+            Some(self.liked(count))
+        } else {
+            self.store.own_playlist(playlist_id).map(|list| self.with_cover(list))
+        }
     }
 
     // Pages
@@ -240,7 +460,15 @@ impl Local {
         if !id.starts_with("FEmusic_li") {
             return None;
         }
-        Some(pages::collection(&marks, &self.collection().await, id).map_or_else(Reply::not_found, Reply::ok))
+        let Some(mut page) = pages::collection(&marks, &self.collection().await, id) else { return Some(Reply::not_found()) };
+        if let Some((items, more)) = self.all(id, 0)
+            && let Some(body) = page.pointer_mut(&format!("{SECTIONS}/0"))
+        {
+            *body = json!({ "gridRenderer": {
+                "items": items, "itemSize": "COLLECTION_STYLE_ITEM_SIZE_SMALL", "continuations": more,
+            } });
+        }
+        Some(Reply::ok(page))
     }
 
     async fn options(&self, target: Target<'_>) -> Value {
@@ -307,8 +535,7 @@ impl Local {
         let songs = self.songs(&played).await;
         let songs = songs.iter().filter(|song| marks.like_status(&song.video_id) != LikeStatus::Dislike);
         let rows: Vec<_> = songs.map(|song| track_row(&marks, song, None, true)).collect();
-        let sections = "/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents";
-        if let Some(sections) = answer.pointer_mut(sections).and_then(Value::as_array_mut)
+        if let Some(sections) = answer.pointer_mut(SECTIONS).and_then(Value::as_array_mut)
             && !rows.is_empty()
         {
             sections.insert(0, Carousel { title: "Listen again", contents: rows, per_column: Some(4), ..Carousel::default() }.build());

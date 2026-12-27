@@ -1,4 +1,5 @@
 //! What is remembered: of a server, in a cache that can be deleted, and of the listener, in the file of their profile.
+mod account;
 mod export;
 mod facts;
 mod library;
@@ -17,6 +18,7 @@ use anyhow::{Context, Result, bail};
 use avocado_library::Marks;
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub use account::Collected;
 pub use export::Export;
 pub use facts::Facts;
 pub use pages::Shelf;
@@ -29,8 +31,11 @@ const PLAIN: &[u8; 16] = b"SQLite format 3\0";
 
 /// Each brings the database one version further. Only ever add to these.
 const CACHE: &[&str] = &[concat!(include_str!("facts.sql"), include_str!("pages.sql"))];
-const PROFILE: &[&str] =
-    &[concat!(include_str!("facts.sql"), include_str!("pages.sql"), include_str!("profile.sql")), include_str!("tasks.sql")];
+const PROFILE: &[&str] = &[
+    concat!(include_str!("facts.sql"), include_str!("pages.sql"), include_str!("profile.sql")),
+    include_str!("tasks.sql"),
+    include_str!("account.sql"),
+];
 
 pub struct Store {
     /// Of the server. Facts and pages that are the same for everyone.

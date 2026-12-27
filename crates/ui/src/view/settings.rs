@@ -3,7 +3,9 @@ use std::time::{Duration, SystemTime};
 
 use avocado_daemon::{
     instance::Paths,
-    protocol::{Command, Component, ComponentState, ComponentsCommand, LONGEST_CROSSFADE, Preference, ProfileRequest},
+    protocol::{
+        Command, Component, ComponentState, ComponentsCommand, LONGEST_CROSSFADE, Preference, ProfileKind, ProfileRequest, TaskKind,
+    },
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -75,18 +77,20 @@ fn open_at(section: Section, window: &mut Window, cx: &mut App) {
 enum Section {
     General,
     Playback,
+    Scrobbling,
     Profiles,
     Components,
     Tasks,
     About,
 }
 impl Section {
-    const ALL: [Self; 6] = [Self::General, Self::Playback, Self::Profiles, Self::Components, Self::Tasks, Self::About];
+    const ALL: [Self; 7] = [Self::General, Self::Playback, Self::Scrobbling, Self::Profiles, Self::Components, Self::Tasks, Self::About];
 
     fn name(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Playback => "Playback",
+            Self::Scrobbling => "Scrobbling",
             Self::Profiles => "Profiles",
             Self::Components => "Components",
             Self::Tasks => "Background tasks",
@@ -97,6 +101,7 @@ impl Section {
         match self {
             Self::General => "Startup and the background",
             Self::Playback => "Sound and the queue",
+            Self::Scrobbling => "Who hears what you play",
             Self::Profiles => "Each has its own library, queue and settings",
             Self::Components => "Small programs that find songs on YouTube, and follow its changes",
             Self::Tasks => "What is going on, and what became of it",
@@ -107,6 +112,7 @@ impl Section {
         match self {
             Self::General => "SETTINGS",
             Self::Playback => "VOLUME_UP",
+            Self::Scrobbling => "TRENDING_UP",
             Self::Profiles => "ARTIST",
             Self::Components => "COMPONENT",
             Self::Tasks => "SORT",
@@ -256,6 +262,7 @@ impl Settings {
                 Command::SetAutoplay,
             ),
         ];
+        entries.extend(scrobbling(cx));
         entries.extend(profiles(cx));
         entries.extend(components(cx));
         entries
@@ -437,6 +444,33 @@ fn row(entry: Entry, cx: &App) -> Div {
         .children(entry.control.map(|control| div().flex_none().child(control)))
 }
 
+// Scrobbling
+
+fn scrobbling(cx: &App) -> Vec<Entry> {
+    let entry = |group, name: String, about: &'static str, control| Entry {
+        section: Section::Scrobbling,
+        group,
+        picture: None,
+        name: name.into(),
+        about: about.into(),
+        control,
+        more: vec![],
+    };
+    let stores = stores(cx);
+    match stores.profiles.read(cx).account() {
+        Some(account) => {
+            let on = stores.player.read(cx).preferences().scrobble;
+            let control = toggle("Scrobble to your music server", on, |on| Command::Prefer(Preference::Scrobble(on)));
+            let about = "Tells your server what is playing, and what you have heard. What you hear while it’s out of reach is sent later.";
+            vec![entry("Your music server", account.into(), about, Some(control))]
+        }
+        None => {
+            let about = "The history of this profile stays on this computer. A profile on a music server can tell that server.";
+            vec![entry("This profile", "Nobody is told".into(), about, None)]
+        }
+    }
+}
+
 // Profiles
 
 fn profiles(cx: &App) -> Vec<Entry> {
@@ -474,7 +508,10 @@ fn profiles(cx: &App) -> Vec<Entry> {
                 let switch = text_pill(id("switch"), Pill::Outline, "Switch", cx).accessibility_label(name);
                 switch.on_click(move |_, _, cx| request(open.clone(), cx))
             });
+            let is_local = profile.kind == ProfileKind::Local;
             let about = match (current, profile.has_pin) {
+                (true, true) if !is_local => "In use, on your music server, with a PIN",
+                (true, false) if !is_local => "In use, on your music server",
                 (true, true) => "In use, with a PIN",
                 (true, false) => "In use",
                 (false, true) => "Needs its PIN",
@@ -493,23 +530,44 @@ fn profiles(cx: &App) -> Vec<Entry> {
     let import = button("import", "Import…", |_, cx| profiles::import(cx));
     let import = entry("Profiles", "Import a library".into(), "Opens an exported file as a new profile.", import);
     // Of the last import
-    let more = stores(cx).tasks.read(cx).own().map(|task| {
-        let status = div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{}: {}", task.title, tasks::status(task)));
-        div().flex().flex_col().gap_2().mt_1().child(status).child(tasks::bar(task)).into_any_element()
-    });
+    let more = under_way(TaskKind::Details, cx);
     entries.push(Entry { more: more.into_iter().collect(), ..import });
 
     let Some(current) = profiles.current().cloned() else { return entries };
     let has_pin = current.has_pin;
+    let is_local = current.kind == ProfileKind::Local;
+    if let Some(account) = profiles.account() {
+        let about = "Whose music and library this profile shows.";
+        let login = button("login", "Change login…", |window, cx| profiles::open(Form::SignIn, window, cx));
+        let account = entry("This profile", account.into(), about, login);
+        entries.push(Entry { more: under_way(TaskKind::Library, cx).into_iter().collect(), ..account });
+        let name = "Use 1 star for dislikes";
+        let on = stores(cx).player.read(cx).preferences().dislikes_as_star;
+        let switch = Switch::new(name).checked(on).accessibility_label(name);
+        let switch = switch.on_change(|on, window, cx| profiles::rate_dislikes(*on, window, cx)).into_any_element();
+        let about = "Disliking a song rates it 1 star on your server, and songs with 1 star count as disliked.";
+        let dislikes = entry("This profile", name.into(), about, switch);
+        entries.push(Entry { more: under_way(TaskKind::Dislikes, cx).into_iter().collect(), ..dislikes });
+    }
     let set = text_pill("pin", Pill::Outline, if has_pin { "Change…" } else { "Set PIN…" }, cx)
         .on_click(move |_, window, cx| profiles::open(Form::SetPin(current.clone()), window, cx));
-    let remove = has_pin.then(|| button("remove-pin", "Remove…", |window, cx| profiles::open(Form::RemovePin, window, cx)));
+    // Without a keyring, only the PIN keeps a login safe
+    let removable = has_pin && (is_local || profiles.has_keyring());
+    let remove = removable.then(|| button("remove-pin", "Remove…", |window, cx| profiles::open(Form::RemovePin, window, cx)));
     let pin = div().flex().gap_2().children(remove).child(set).into_any_element();
     let about = "Encrypts this profile, and asks for the PIN after a start and after locking. It locks together with your screen.";
     entries.push(entry("This profile", "PIN".into(), about, pin));
-    let about = "Saves likes, playlists, subscriptions and history to a file. The file isn’t encrypted.";
-    entries.push(entry("This profile", "Export library".into(), about, button("export", "Export…", |_, cx| profiles::export(cx))));
+    if is_local {
+        let about = "Saves likes, playlists, subscriptions and history to a file. The file isn’t encrypted.";
+        entries.push(entry("This profile", "Export library".into(), about, button("export", "Export…", |_, cx| profiles::export(cx))));
+    }
     entries
+}
+/// How far a task is, below what started it.
+fn under_way(kind: TaskKind, cx: &App) -> Option<AnyElement> {
+    let task = stores(cx).tasks.read(cx).under_way(kind)?;
+    let status = div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{}: {}", task.title, tasks::status(task)));
+    Some(div().flex().flex_col().gap_2().mt_1().child(status).child(tasks::bar(task)).into_any_element())
 }
 
 // Components
@@ -648,14 +706,9 @@ fn about(cx: &App) -> Vec<AnyElement> {
             .items_center()
             .gap_4()
             .child(img("avocado/icon.svg").size_12())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().display(20.).child("Avocado"))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child("A desktop player for YouTube Music")),
-            )
+            .child(div().flex().flex_col().gap_1().child(div().display(20.).child("Avocado")).child(
+                div().text_sm().text_color(theme.muted_foreground).child("A desktop player for YouTube Music and your own music server"),
+            ))
             .into_any_element(),
         group("Details".into(), rows.collect(), cx),
         div().flex().flex_none().flex_wrap().gap_2().child(copy).child(folder).child(shortcuts).into_any_element(),

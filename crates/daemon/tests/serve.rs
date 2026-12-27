@@ -1,4 +1,6 @@
-//! The background process as the window sees it: over its socket, muted, in a home of its own.
+//! The background process as the window sees it.
+mod common;
+
 use std::{
     fs,
     sync::{
@@ -9,13 +11,9 @@ use std::{
 };
 
 use avocado_daemon::{
-    Options,
     client::Client,
     instance::{Address, Paths},
-    protocol::{
-        Color, Command, Cover, Event, Pin, Preference, Preferences, ProfileRequest, ProfilesState, QueueState, Repeat, StartPage, Status,
-    },
-    serve,
+    protocol::{Color, Command, Cover, Event, Pin, Preference, Preferences, ProfileRequest, Repeat, StartPage},
 };
 use avocado_innertube::{
     LikeTarget, WatchEndpoint,
@@ -23,122 +21,13 @@ use avocado_innertube::{
 };
 use avocado_testkit::Catalog;
 use serde_json::{Value, json};
-use tempfile::TempDir;
-use tokio::{
-    sync::mpsc::{UnboundedReceiver, UnboundedSender},
-    task::JoinHandle,
-    time::{sleep, timeout},
-};
+use tokio::time::{sleep, timeout};
+
+use common::*;
 
 const SONG: &str = "1hjkiss1nvf";
 const PLAYLIST: &str = "PLinboxzero";
-const PATIENCE: Duration = Duration::from_secs(20);
 
-struct Running {
-    client: Client,
-    address: Address,
-    paths: Paths,
-    process: JoinHandle<anyhow::Result<()>>,
-    server: Option<Arc<dyn Server>>,
-    _home: TempDir,
-}
-async fn start() -> Running {
-    start_with(Some(Arc::new(Catalog::new()))).await
-}
-/// None: YouTube Music.
-async fn start_with(server: Option<Arc<dyn Server>>) -> Running {
-    let home = tempfile::tempdir().unwrap();
-    let paths = Paths::inside(home.path());
-    fs::create_dir_all(&paths.config).unwrap();
-    fs::write(paths.config.join("settings.json"), json!({ "muted": true }).to_string()).unwrap();
-    let (address, process) = launch(&paths, server.clone()).await;
-    Running { client: Client::new(&address).unwrap(), address, paths, process, server, _home: home }
-}
-async fn launch(paths: &Paths, server: Option<Arc<dyn Server>>) -> (Address, JoinHandle<anyhow::Result<()>>) {
-    let process = tokio::spawn({
-        let paths = paths.clone();
-        async move { serve(&paths, Options { headless: true, server, ..Options::default() }).await }
-    });
-    let address = timeout(PATIENCE, async {
-        loop {
-            if let Some(address) = Address::read(paths) {
-                return address;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    });
-    (address.await.unwrap(), process)
-}
-impl Running {
-    async fn ended(&mut self) {
-        timeout(PATIENCE, &mut self.process).await.expect("it ends").unwrap().unwrap();
-        self.process = tokio::spawn(async { Ok(()) });
-    }
-    async fn restart(&mut self) {
-        self.ended().await;
-        (self.address, self.process) = launch(&self.paths, self.server.clone()).await;
-        self.client = Client::new(&self.address).unwrap();
-    }
-}
-
-/// A connected window that keeps what it was told.
-struct Window {
-    commands: UnboundedSender<Command>,
-    events: UnboundedReceiver<Event>,
-    queue: Arc<QueueState>,
-    status: Status,
-    toasts: Vec<String>,
-    loaded: bool,
-    fullscreen: bool,
-    preferences: Preferences,
-    profiles: Arc<ProfilesState>,
-}
-impl Window {
-    async fn open(running: &Running) -> Self {
-        let (commands, events) = running.client.connect().await.unwrap();
-        let mut window = Self {
-            commands,
-            events,
-            queue: Default::default(),
-            status: Status::default(),
-            toasts: vec![],
-            loaded: false,
-            fullscreen: false,
-            preferences: Preferences::default(),
-            profiles: Arc::default(),
-        };
-        // Zero until the first status
-        window.until("the first status", |window| window.status.volume > 0.).await;
-        // The last of what a new window is told
-        window.until("the profiles", |window| !window.profiles.profiles.is_empty()).await;
-        window
-    }
-    fn send(&self, command: Command) {
-        self.commands.send(command).unwrap();
-    }
-    async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
-        let wait = async {
-            while !done(self) {
-                match self.events.recv().await.expect("still connected") {
-                    Event::Queue(queue) => self.queue = queue,
-                    Event::Status(status) => self.status = status,
-                    Event::Toast(text) => self.toasts.push(text),
-                    Event::Loaded => self.loaded = true,
-                    Event::Fullscreen(on) => self.fullscreen = on,
-                    Event::Preferences(preferences) => self.preferences = preferences,
-                    Event::Profiles(profiles) => self.profiles = profiles,
-                    Event::Tabs(_) | Event::Components(_) | Event::Tasks(_) | Event::Show { .. } | Event::Quit => {}
-                }
-            }
-        };
-        if timeout(PATIENCE, wait).await.is_err() {
-            panic!("never happened: {what}; {:?} {:?}", self.status, self.toasts);
-        }
-    }
-    fn order(&self) -> Vec<&str> {
-        self.queue.items.iter().filter_map(|item| item.data["videoId"].as_str()).collect()
-    }
-}
 fn playlist() -> Command {
     Command::Load(WatchEndpoint { playlist_id: Some(PLAYLIST.into()), ..WatchEndpoint::default() })
 }

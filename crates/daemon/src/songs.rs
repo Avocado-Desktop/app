@@ -1,8 +1,9 @@
 //! Real songs: where they are is found by a component, and they are downloaded from there.
-use std::{sync::Arc, time::Duration};
+use std::{io, ops::Range, sync::Arc, time::Duration};
 
 use anyhow::Context;
-use avocado_innertube::youtube::USER_AGENT;
+use avocado_innertube::{server::File, youtube::USER_AGENT};
+use bytes::Bytes;
 use moka::{future::Cache, policy::EvictionPolicy};
 use reqwest::{
     Client, Url,
@@ -26,6 +27,18 @@ pub struct Song {
     pub player_response: Value,
 }
 
+impl File for Song {
+    fn len(&self) -> u64 {
+        self.audio.len()
+    }
+    fn mime_type(&self) -> &str {
+        &self.mime_type
+    }
+    fn read(&self, at: u64, count: usize) -> io::Result<Bytes> {
+        self.audio.read(at, count)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SongError {
     /// The song is there but won't play, for this reason.
@@ -34,16 +47,29 @@ pub enum SongError {
     NotFound(String),
 }
 
-/// What makes one song different from another.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Key {
-    video_id: String,
+/// Songs that were asked for lately, by their ids.
+pub struct Recent(Cache<String, Arc<Song>>);
+impl Default for Recent {
+    fn default() -> Self {
+        let megabytes = |_: &String, song: &Arc<Song>| u32::try_from(song.audio.len().div_ceil(1 << 20)).unwrap_or(u32::MAX);
+        Self(Cache::builder().weigher(megabytes).max_capacity(MAX_MEGABYTES).eviction_policy(EvictionPolicy::lru()).build())
+    }
+}
+impl Recent {
+    /// Requests for the same song at the same time share one download, and only successes are kept, since refusals may pass.
+    pub async fn get(&self, id: &str, find: impl Future<Output = Result<Song, SongError>>) -> Result<Arc<Song>, SongError> {
+        if self.0.get(id).await.is_some_and(|song| song.audio.has_failed()) {
+            self.0.invalidate(id).await;
+        }
+        let find = async { find.await.map(Arc::new) };
+        self.0.try_get_with(id.to_owned(), find).await.map_err(|error: Arc<SongError>| (*error).clone())
+    }
 }
 
 pub struct Songs {
     components: Components,
     http: Client,
-    cache: Cache<Key, Arc<Song>>,
+    recent: Recent,
 }
 impl Songs {
     /// # Panics
@@ -51,18 +77,10 @@ impl Songs {
     pub fn new(components: Components) -> Self {
         // It has no cookie store unless given one
         let http = Client::builder().user_agent(USER_AGENT).timeout(TIMEOUT).build().expect("TLS is available");
-        let megabytes = |_: &Key, song: &Arc<Song>| u32::try_from(song.audio.len().div_ceil(1 << 20)).unwrap_or(u32::MAX);
-        let cache = Cache::builder().weigher(megabytes).max_capacity(MAX_MEGABYTES).eviction_policy(EvictionPolicy::lru()).build();
-        Self { components, http, cache }
+        Self { components, http, recent: Recent::default() }
     }
-    /// Requests for the same song at the same time share one download, and only successes are kept, since refusals may pass.
     pub async fn get(&self, video_id: &str) -> Result<Arc<Song>, SongError> {
-        let key = Key { video_id: video_id.into() };
-        if self.cache.get(&key).await.is_some_and(|song| song.audio.has_failed()) {
-            self.cache.invalidate(&key).await;
-        }
-        let find = async { self.find(video_id).await.map(Arc::new) };
-        self.cache.try_get_with(key, find).await.map_err(|error: Arc<SongError>| (*error).clone())
+        self.recent.get(video_id, self.find(video_id)).await
     }
 
     async fn find(&self, video_id: &str) -> Result<Song, SongError> {
@@ -83,12 +101,14 @@ impl Songs {
     }
     async fn open(&self, found: &Found) -> anyhow::Result<Stream> {
         let header = |(name, value): (&String, &String)| Some((name.parse::<HeaderName>().ok()?, value.parse::<HeaderValue>().ok()?));
-        let source = Source {
-            http: self.http.clone(),
-            url: Url::parse(&found.url)?,
-            headers: HeaderMap::from_iter(found.headers.iter().filter_map(header)),
-            len: found.content_length,
+        let headers = HeaderMap::from_iter(found.headers.iter().filter_map(header));
+        let (http, url) = (self.http.clone(), Url::parse(&found.url)?);
+        let request = move |part: Range<u64>| {
+            let mut url = url.clone();
+            url.query_pairs_mut().append_pair("range", &format!("{}-{}", part.start, part.end - 1));
+            http.get(url).headers(headers.clone())
         };
+        let source = Source { request: Box::new(request), len: found.content_length };
         Stream::open(source).await?.context("YouTube refused to send all of it")
     }
 }

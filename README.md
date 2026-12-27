@@ -105,7 +105,8 @@ A profile can be for a channel of your Google account. Its library, Home page an
   when you first sign in and never runs otherwise. Avocado gets the cookies of YouTube, and never sees your password.
 - **The cookies are encrypted**, with a key in your system's keyring, or with a PIN where there is none. Avocado renews them by itself.
 - **If Google ends the login**, pages you have seen can still be opened. Settings → Profiles signs you in again. Signing out there, or
-  deleting the profile, ends it at Google too, and says so if that didn't work.
+  deleting the profile, asks Google to end it too. In the first trial Google went on accepting it; Avocado says so then, and you can end
+  it in your Google Account → Security → Your devices.
 - **Songs are found without your account** where that is possible. It is used for those that need one, such as with an age limit, and
   always if you have Premium.
 - **What you play is in your history**, as on the website.

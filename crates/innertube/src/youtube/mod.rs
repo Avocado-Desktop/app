@@ -99,7 +99,14 @@ impl YouTube {
         });
         let request = request.as_object().cloned().unwrap_or_default();
         match self.0.post("account/accounts_list", request).await {
-            Ok(answer) if answer.status.is_success() => Ok(Channel::all(&answer.json)),
+            Ok(answer) if answer.status.is_success() => {
+                let all = Channel::all(&answer.json);
+                if all.is_empty() {
+                    tracing::warn!("The list of channels has another shape: {}", shape(&answer.json));
+                    return Ok(vec![self.only_channel().await]);
+                }
+                Ok(all)
+            }
             Err(ApiError::SignedOut) => Err("Google didn’t accept the sign-in.".into()),
             Ok(answer) => Err(format!("YouTube Music answered {}.", answer.status.as_u16())),
             Err(error) => {
@@ -107,6 +114,15 @@ impl YouTube {
                 Err("YouTube Music could not be reached.".into())
             }
         }
+    }
+    /// When there is no list. Requests go to the account's first channel by themselves, so it needs little more than a name.
+    async fn only_channel(&self) -> Channel {
+        let menu = self.0.post("account/account_menu", Map::new()).await.ok().filter(|answer| answer.status.is_success());
+        let found = menu.as_ref().and_then(|menu| Channel::of_menu(&menu.json));
+        if let (Some(menu), None) = (&menu, &found) {
+            tracing::warn!("So has the menu: {}", shape(&menu.json));
+        }
+        found.unwrap_or_else(|| Channel { name: "YouTube Music".into(), ..Channel::default() })
     }
     /// For a component. `None` without an account, or when it can't be used now.
     pub async fn access(&self) -> Option<Access> {
@@ -236,6 +252,25 @@ impl YouTube {
         let model = json!({ "timedLyricsModel": { "lyricsData": data } });
         Some(json!({ "contents": { "elementRenderer": { "newElement": { "type": { "componentType": { "model": model } } } } } }))
     }
+}
+
+/// The names of what is in an answer, without anything that is about the listener.
+fn shape(answer: &Value) -> String {
+    fn collect<'a>(node: &'a Value, names: &mut std::collections::BTreeSet<&'a str>) {
+        match node {
+            Value::Array(items) => items.iter().for_each(|item| collect(item, names)),
+            Value::Object(fields) => fields.iter().for_each(|(name, value)| {
+                if ["Renderer", "Action", "Endpoint", "Item"].iter().any(|end| name.ends_with(end)) {
+                    names.insert(name);
+                }
+                collect(value, names);
+            }),
+            _ => {}
+        }
+    }
+    let mut names = Default::default();
+    collect(answer, &mut names);
+    names.into_iter().collect::<Vec<_>>().join(", ")
 }
 
 fn http() -> Client {

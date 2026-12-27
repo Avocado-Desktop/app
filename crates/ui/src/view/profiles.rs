@@ -159,7 +159,13 @@ impl Content {
         cx.on_release(|this, cx| {
             if !this.channels.is_empty() || (this.busy && this.is_googles()) {
                 let cancelled = stores(cx).api.profiles(ProfileRequest::CancelGoogle);
-                cx.background_spawn(cancelled).detach();
+                cx.spawn(async move |cx| {
+                    let answer = cancelled.await;
+                    if let Some(note) = answer.as_ref().ok().and_then(|answer| answer["note"].as_str()) {
+                        cx.update(|cx| toast(note.to_owned(), cx));
+                    }
+                })
+                .detach();
             }
         })
         .detach();

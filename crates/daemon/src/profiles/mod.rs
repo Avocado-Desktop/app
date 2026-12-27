@@ -173,8 +173,7 @@ impl Profiles {
                 });
             }
             ProfileRequest::CancelGoogle => {
-                self.google.cancel();
-                return Ok(json!({}));
+                return Ok(noted(self.google.cancel().await));
             }
             ProfileRequest::OpenGoogleAgain => {
                 let session = self.backend.unlocked().filter(|session| session.google().is_some());
@@ -184,7 +183,7 @@ impl Profiles {
                 }
                 // Another one may have been opened meanwhile
                 if self.backend.unlocked().is_none_or(|now| now.id != id) {
-                    self.google.cancel();
+                    self.google.cancel().await;
                     return Err("This profile isn’t open any more.".into());
                 }
                 None
@@ -248,8 +247,8 @@ impl Profiles {
                 let login = match owner.ok_or("This profile is damaged.".to_owned()).and_then(|owner| self.google.choose_again(&owner)) {
                     Ok(login) => login,
                     Err(reason) => {
-                        self.google.cancel();
-                        return Err(reason);
+                        let note = self.google.cancel().await;
+                        return Err(note.map_or(reason.clone(), |note| format!("{reason} {note}")));
                     }
                 };
                 // Nothing of the old one may be written after this
@@ -262,7 +261,7 @@ impl Profiles {
                 let key = open.key.clone();
                 self.open_current(open, key).await;
                 if let Some(old) = old.filter(|old| !old.has_ended()).and_then(|old| old.login()) {
-                    google::end(self.google.youtube(old, Arc::new(|_| {})));
+                    return Ok(noted(google::end(self.google.youtube(old, Arc::new(|_| {}))).await));
                 }
             }
             ProfileRequest::SignOut => self.backend.session().ok_or("This profile isn’t open.")?.sign_out().await?,
@@ -273,11 +272,7 @@ impl Profiles {
                 return Ok(json!({ "count": session.store().disliked().len() }));
             }
             ProfileRequest::SetPin { old, new } => self.set_pin(open, old, new).await?,
-            ProfileRequest::Delete(id) => {
-                if let Some(note) = self.delete(open, &id).await? {
-                    return Ok(json!({ "note": note }));
-                }
-            }
+            ProfileRequest::Delete(id) => return Ok(noted(self.delete(open, &id).await?)),
             ProfileRequest::Export => return self.export(open).await,
         }
         Ok(json!({}))
@@ -666,6 +661,9 @@ fn write_login(store: &Store, login: &Login) {
     store.keep(LOGIN, serde_json::to_vec(login).ok().as_deref());
 }
 
+fn noted(note: Option<String>) -> Value {
+    note.map_or_else(|| json!({}), |note| json!({ "note": note }))
+}
 fn write_google(store: &Store, login: &youtube::Login) {
     store.keep(LOGIN, serde_json::to_vec(login).ok().as_deref());
 }

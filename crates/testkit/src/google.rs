@@ -25,6 +25,8 @@ pub struct State {
     pub sessions: Vec<String>,
     /// Doesn't end a login when told to.
     pub stubborn: bool,
+    /// Has no list of channels, only a menu that names the account.
+    pub listless: bool,
     pub premium: bool,
     pub likes: usize,
     pub history: Vec<String>,
@@ -54,6 +56,10 @@ impl Respond for Answers {
                 state.history.push(request.url.query().unwrap_or_default().into());
                 ResponseTemplate::new(204)
             }
+            "/youtubei/v1/account/accounts_list" if known && state.listless => ok(json!({ "actions": [] })),
+            "/youtubei/v1/account/account_menu" if known => ok(json!({ "actions": [{ "openPopupAction": { "popup": {
+                "activeAccountHeaderRenderer": { "accountName": { "runs": [{ "text": "Mira O." }] } },
+            } } }] })),
             "/youtubei/v1/account/accounts_list" if known => {
                 let item = |name: &str, tokens: Value| {
                     json!({ "accountItem": {

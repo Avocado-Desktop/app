@@ -257,3 +257,20 @@ async fn songs_use_the_account_when_that_helps() {
         assert!(history[0].contains(GUARDED) && history[0].contains("cpn="));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_needs_no_list_of_channels() {
+    let mut site = Trial::new(Some(Keyring::in_memory())).await;
+    site.google.state().listless = true;
+    site.google.state().stubborn = true;
+    site.google.hand_over("1");
+    let answer = site.ask(ProfileRequest::OpenGoogle).await.unwrap();
+    assert_eq!(answer["channels"][0]["name"], "Mira O.");
+    // Google goes on accepting it, which nobody would know otherwise
+    let note = site.ask(ProfileRequest::CancelGoogle).await.unwrap();
+    assert!(note["note"].as_str().unwrap().contains("Your devices"));
+    site.ask(ProfileRequest::OpenGoogle).await.unwrap();
+    site.connect(0, "Mira", None).await.unwrap();
+    site.window.until("the account", |window| window.profiles.account.as_deref() == Some("Mira O.")).await;
+    assert_eq!(site.page("FEmusic_home").await.unwrap(), "FEmusic_home of mira");
+}

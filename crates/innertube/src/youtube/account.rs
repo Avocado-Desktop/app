@@ -102,6 +102,17 @@ impl Channel {
         Self::collect(answer, &mut found);
         found
     }
+    /// Who is signed in, of the answer for the account's menu.
+    pub(super) fn of_menu(answer: &Value) -> Option<Self> {
+        match answer {
+            Value::Array(items) => items.iter().find_map(Self::of_menu),
+            Value::Object(fields) => match fields.get("activeAccountHeaderRenderer") {
+                Some(header) => Self::read(header),
+                None => fields.values().find_map(Self::of_menu),
+            },
+            _ => None,
+        }
+    }
     fn collect(node: &Value, found: &mut Vec<Self>) {
         match node {
             Value::Array(items) => items.iter().for_each(|item| Self::collect(item, found)),
@@ -122,8 +133,8 @@ impl Channel {
             let runs = || Some(text.get("runs")?.as_array()?.iter().filter_map(|run| run["text"].as_str()).collect());
             text["simpleText"].as_str().map(str::to_owned).or_else(runs)
         };
-        // Without a channel there is no library either
-        if item["isDisabled"] == true || item["hasChannel"] == false {
+        // Without a channel there still is a library
+        if item["isDisabled"] == true {
             return None;
         }
         let tokens = item.pointer("/serviceEndpoint/selectActiveIdentityEndpoint/supportedTokens").and_then(Value::as_array);
@@ -382,9 +393,9 @@ mod tests {
             json!({ "accountItem": item })
         };
         let answer = json!({ "contents": [{ "accountSectionListRenderer": { "contents": [{ "accountItemSectionRenderer": { "contents": [
-            item("Me", json!({}), json!({ "hasChannel": true })),
+            item("Me", json!({}), json!({ "hasChannel": false })),
             item("Band", json!({ "pageIdToken": { "pageId": "123" } }), json!({})),
-            item("None", json!({}), json!({ "hasChannel": false })),
+            item("Off", json!({}), json!({ "isDisabled": true })),
         ] } }] } }] });
         let channel = |id: Option<&str>, name: &str| Channel {
             id: id.map(Into::into),

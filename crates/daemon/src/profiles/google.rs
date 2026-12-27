@@ -70,7 +70,7 @@ impl Google {
     /// Shows the window, and returns the channels of who signed in. None if it was closed.
     pub async fn sign_in(&self) -> Answer<Option<Vec<Channel>>> {
         let _signing_in = self.signing_in.try_lock().map_err(|_| "The window for signing in is open already.")?;
-        self.forget();
+        self.forget().await;
         let answer = tokio::select! {
             answer = self.components.help(HELPER) => answer?,
             // Dropping the other one closes the window
@@ -88,11 +88,8 @@ impl Google {
         let youtube = self.youtube(login, Arc::new(|_| {}));
         let found = async {
             let channels = youtube.channels().await?;
-            if channels.is_empty() {
-                return Err("This Google account has no YouTube channel. Create one on youtube.com, then try again.".into());
-            }
             let access = youtube.access().await.ok_or("YouTube Music could not be reached.")?;
-            Ok((channels, access.user))
+            Ok::<_, String>((channels, access.user))
         };
         match found.await {
             Ok((channels, user)) => {
@@ -100,20 +97,22 @@ impl Google {
                 Ok(Some(channels))
             }
             Err(reason) => {
-                end(youtube);
-                Err(reason)
+                // It may still be good for whoever has it
+                Err(match end(youtube).await {
+                    Some(note) => format!("{reason} {note}"),
+                    None => reason,
+                })
             }
         }
     }
-    /// Closes the window, and ends a login that nobody chose a channel of.
-    pub fn cancel(&self) {
+    /// Closes the window, and ends a login that nobody chose a channel of. Returns what the listener should know if that failed.
+    pub async fn cancel(&self) -> Option<String> {
         self.cancelled.notify_waiters();
-        self.forget();
+        self.forget().await
     }
-    fn forget(&self) {
-        if let Some(waiting) = self.waiting().take() {
-            end(waiting.youtube);
-        }
+    async fn forget(&self) -> Option<String> {
+        let waiting = self.waiting().take()?;
+        end(waiting.youtube).await
     }
     fn waiting(&self) -> std::sync::MutexGuard<'_, Option<Waiting>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
@@ -139,11 +138,9 @@ impl Google {
         *self.waiting() = None;
     }
 }
-/// Nobody needs it, so Google shouldn't accept it any more either.
-pub fn end(youtube: YouTube) {
-    tokio::spawn(async move {
-        if let Err(reason) = youtube.sign_out().await {
-            tracing::warn!("A sign-in that isn't used: {reason}");
-        }
-    });
+/// Nobody needs it, so Google shouldn't accept it any more either. Returns what the listener should know if it still does.
+pub async fn end(youtube: YouTube) -> Option<String> {
+    let reason = youtube.sign_out().await.err()?;
+    tracing::warn!("A sign-in that isn't used: {reason}");
+    Some(reason)
 }

@@ -347,7 +347,7 @@ pub enum ProfileRequest {
     /// Opens a window with Google's page, and answers when that is closed: with the channels there, `{ "channels": [Channel] }`, or
     /// `{ "cancelled": true }`. Takes as long as the listener does, and longer the first time, since the window is installed then.
     OpenGoogle,
-    /// Closes that window, or forgets the login that came from it.
+    /// Closes that window, or ends the login that came from it. May answer with a note, as [`Delete`](Self::Delete) does.
     CancelGoogle,
     /// A profile for one of these channels, by its place, which is opened.
     ConnectGoogle {

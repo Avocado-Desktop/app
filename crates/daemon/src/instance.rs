@@ -64,6 +64,10 @@ impl Paths {
     pub fn log(&self) -> PathBuf {
         self.cache.join("serve.log")
     }
+    /// How a login with Google lasts: when its cookies were renewed and why, and never what they are. Goes on over restarts.
+    pub fn sign_in_log(&self) -> PathBuf {
+        self.cache.join("sign-in.log")
+    }
     fn address(&self) -> PathBuf {
         self.runtime.join("serve.json")
     }

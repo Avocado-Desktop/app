@@ -79,7 +79,9 @@ impl YouTube {
     }
     #[doc(hidden)]
     pub fn signed_in_at(music: &str, renewal: &str, login: Login, keep: Keep) -> Self {
-        Self(Arc::new(Api::new(http(), music.to_owned(), Some(Account::new(login, keep, renewal)))), Arc::default())
+        let account = Account::new(login, keep, renewal);
+        account.report();
+        Self(Arc::new(Api::new(http(), music.to_owned(), Some(account))), Arc::default())
     }
 
     /// As it is now, since its cookies change.

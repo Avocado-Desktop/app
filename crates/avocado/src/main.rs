@@ -1,10 +1,19 @@
 //! One program, two processes: the window, and the background process it plays through.
-use std::net::SocketAddr;
+use std::{
+    fs::{self, File},
+    net::SocketAddr,
+    sync::Mutex,
+};
 
 use anyhow::{Context, Result};
 use avocado_daemon::instance::{self, Paths};
 use clap::{Parser, Subcommand};
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{
+    EnvFilter, Layer,
+    filter::{LevelFilter, Targets},
+    layer::SubscriberExt,
+    util::SubscriberInitExt,
+};
 
 /// A music player for YouTube Music, or anything that speaks its format.
 #[derive(Parser)]
@@ -28,9 +37,15 @@ enum Task {
 
 fn main() -> Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,avocado=info"));
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let cli = Cli::parse();
     let paths = Paths::find()?;
+    let everything = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter);
+    let sign_in = cli.command.is_some().then(|| sign_in_log(&paths)).flatten();
+    let sign_in = sign_in.map(|file| {
+        let only = Targets::new().with_target("avocado_innertube::youtube::account", LevelFilter::INFO);
+        tracing_subscriber::fmt::layer().with_ansi(false).with_target(false).with_writer(Mutex::new(file)).with_filter(only)
+    });
+    tracing_subscriber::registry().with(everything).with(sign_in).init();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().context("starting the async runtime")?;
     match cli.command {
         Some(Task::Serve { listen, headless }) => {
@@ -47,6 +62,12 @@ fn main() -> Result<()> {
     }
 }
 
+/// It is worth nothing to who has no Google profile, so it isn't worth an error either.
+fn sign_in_log(paths: &Paths) -> Option<File> {
+    let file = paths.sign_in_log();
+    fs::create_dir_all(file.parent()?).ok()?;
+    File::options().create(true).append(true).open(file).ok()
+}
 /// From whatever started this process. It allows the open window to take the focus.
 fn activation_token() -> Option<String> {
     std::env::var("XDG_ACTIVATION_TOKEN").ok()

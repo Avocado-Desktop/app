@@ -257,7 +257,10 @@ impl Account {
         let mut login = self.login();
         let changed = login.take(headers, from);
         if !changed.is_empty() {
-            tracing::debug!("New cookies: {}", changed.join(", "));
+            // Those that a renewal is about. The others change with every answer
+            if changed.iter().any(|name| name.ends_with("PSIDTS")) {
+                tracing::info!("New cookies from {}: {}", from.path(), changed.join(", "));
+            }
             (self.keep)(&login);
         }
     }
@@ -297,6 +300,10 @@ impl Account {
             }
             Err(error) => tracing::warn!("Renewing the sign-in ({why}): {}", error.without_url()),
         }
+    }
+    /// What it is like after a while without use.
+    pub fn report(&self) {
+        tracing::info!("A sign-in is opened, renewed {} min ago. {}", (now() - self.now().renewed) / 60, self.ages());
     }
     /// How old those cookies are that change, in minutes.
     fn ages(&self) -> String {

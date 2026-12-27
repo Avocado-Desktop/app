@@ -40,17 +40,8 @@ const SOON: u64 = 10 * 60;
 /// The listener has to find a password, and maybe a phone.
 const HELPER_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// What a program needs to open a window.
-const DESKTOP: [&str; 9] = [
-    "DISPLAY",
-    "WAYLAND_DISPLAY",
-    "XAUTHORITY",
-    "XDG_RUNTIME_DIR",
-    "XDG_SESSION_TYPE",
-    "XDG_CURRENT_DESKTOP",
-    "DBUS_SESSION_BUS_ADDRESS",
-    "LANG",
-    "PATH",
-];
+const DESKTOP: [&str; 8] =
+    ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP", "DBUS_SESSION_BUS_ADDRESS", "LANG", "PATH"];
 const LOOK_AGAIN: Duration = Duration::from_secs(60 * 60);
 
 /// Clones are the same.
@@ -313,12 +304,15 @@ impl Components {
         let _gone = Temporary(temporary.clone());
         let mut environment: BTreeMap<_, _> =
             DESKTOP.iter().filter_map(|name| Some((String::from(*name), std::env::var(name).ok()?))).collect();
+        // What the session says it is may not be where this process is
+        let kind = if environment.contains_key("WAYLAND_DISPLAY") { "wayland" } else { "x11" };
+        environment.insert("XDG_SESSION_TYPE".into(), kind.into());
         environment.insert("HOME".into(), temporary.to_string_lossy().into_owned());
         let program = self.program(&helper.about, &helper.folder, environment, &tool, Some("avocado: "));
         let arguments: Vec<_> = start.run.iter().map(|text| text.replace("{temporary}", &temporary.to_string_lossy())).collect();
         let answer = program.run(&arguments, "", HELPER_LIMIT).await.map_err(|error| {
             tracing::warn!("{}: {error:#}", helper.about.name);
-            format!("The window for signing in ended: {error:#}.")
+            format!("The window for signing in could not go on: {error:#}.")
         })?;
         // The error would quote it
         serde_json::from_str(answer.trim()).map_err(|_| "The window for signing in gave an answer of another shape.".into())

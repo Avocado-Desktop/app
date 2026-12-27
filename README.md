@@ -55,8 +55,8 @@ times get the plain text that the web client gets.
 
 Each profile has one source, which is chosen when it is added: YouTube Music, or a server of your own.
 
-YouTube Music is used signed out and without cookies. Anything that would write there is refused before it leaves the
-computer.
+YouTube Music is used signed out and without cookies, unless the profile is for a Google account. Signed out, anything that
+would write there is refused before it leaves the computer.
 
 ### Your library
 
@@ -94,6 +94,25 @@ has those. Tried with Navidrome 0.66 and Gonic 0.23.
 - **Songs come as the files they are.** What Avocado can't decode, such as WMA, is asked for as MP3.
 - **The login is encrypted**, with a key in your system's keyring. Without a keyring, the profile needs a PIN. The password itself
   isn't kept, unless the server accepts nothing else. Before a password or key would be sent without HTTPS, Avocado asks.
+
+### Google accounts
+
+A profile can be for a channel of your Google account. Its library, Home page and history are then those of YouTube Music.
+
+- **Avocado isn't made or approved by Google**, which might object to your account being used with it. A spare one is safer.
+- **You sign in on Google's own page**, in a window whose address you can see. It is
+  [a component](https://github.com/Avocado-Desktop/components) that runs in Electron (about 280 MB on the disk), which is downloaded
+  when you first sign in and never runs otherwise. Avocado gets the cookies of YouTube, and never sees your password.
+- **The cookies are encrypted**, with a key in your system's keyring, or with a PIN where there is none. Avocado renews them by itself.
+- **If Google ends the login**, pages you have seen can still be opened. Settings → Profiles signs you in again. Signing out there, or
+  deleting the profile, ends it at Google too, and says so if that didn't work.
+- **Songs are found without your account** where that is possible. It is used for those that need one, such as with an age limit, and
+  always if you have Premium.
+- **What you play is in your history**, as on the website.
+- Uploaded songs aren't supported.
+
+How long such a login lasts is still being tested. `sign-in.log` in the cache folder says when it was renewed and why, without any
+cookies.
 
 ### Background tasks
 
@@ -161,7 +180,7 @@ cargo run -p avocado-testkit --example subsonic
 
 Next:
 
-- Signing in with Google. Resolvers can already be given more than the song's id, but only those that say they accept it
+- A longer test of how long a sign-in with Google lasts
 - Downloads
 - Plugins
 - macOS and Windows. The code is meant to be portable, but nothing is tested there, and the tray icon and media

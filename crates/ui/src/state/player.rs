@@ -187,6 +187,7 @@ impl Player {
                 self.preferences = preferences;
                 cx.notify();
             }
+            Event::Profiles(state) => stores(cx).profiles.clone().update(cx, |profiles, cx| profiles.receive(state, cx)),
             Event::Loaded => cx.emit(PlayerEvent::Loaded),
             Event::Toast(text) => cx.emit(PlayerEvent::Toast(text.into())),
             Event::Show { .. } => cx.emit(PlayerEvent::Show),

@@ -15,7 +15,7 @@ use url::Url;
 
 use crate::{
     instance::Address,
-    protocol::{Command, Event, Health, Part, View},
+    protocol::{Command, Event, Health, Part, ProfileRequest, View, Welcome},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(40);
@@ -76,9 +76,11 @@ impl Client {
         if let (Some(request), Value::Object(body)) = (request.as_object_mut(), body) {
             request.extend(body.into_iter().filter(|(_, value)| !value.is_null()));
         }
-        let sent = self.http.post(url).json(&request).send().await;
-        let response = sent.map_err(|error| {
-            tracing::warn!("{endpoint}: {error}");
+        self.answer(&endpoint, self.http.post(url).json(&request)).await
+    }
+    async fn answer(&self, what: &str, request: reqwest::RequestBuilder) -> Result<Value> {
+        let response = request.send().await.map_err(|error| {
+            tracing::warn!("{what}: {error}");
             anyhow!("Avocado’s background process is not responding.")
         })?;
         let ok = response.status().is_success();
@@ -91,9 +93,13 @@ impl Client {
             }
         }
     }
-    /// Where the last window was closed.
-    pub async fn view(&self) -> Result<Option<View>> {
+    /// For a new window.
+    pub async fn welcome(&self) -> Result<Welcome> {
         Ok(self.http.get(self.url("/view")?).send().await?.error_for_status()?.json().await?)
+    }
+    /// Errors are fit to be shown.
+    pub async fn profiles(&self, request: &ProfileRequest) -> Result<Value> {
+        self.answer("profiles", self.http.post(self.url("/profiles")?).json(request)).await
     }
     pub async fn keep_view(&self, view: &View) -> Result<()> {
         self.http.put(self.url("/view")?).json(view).send().await?.error_for_status()?;

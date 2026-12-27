@@ -2,6 +2,7 @@
 pub mod dialogs;
 mod guide;
 mod items;
+mod lock;
 mod lyrics;
 mod menu;
 mod nodes;
@@ -9,6 +10,7 @@ mod page;
 mod parts;
 mod player_bar;
 mod player_page;
+mod profiles;
 mod queue;
 pub mod settings;
 mod shell;

@@ -6,11 +6,17 @@ use avocado_innertube::PageResponse;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Task, Window,
-    WindowBounds, base::TestSupportExt, component::ActiveTheme, div, ease_out_quint, prelude::FluentBuilder, px, relative,
+    WindowBounds,
+    base::TestSupportExt,
+    component::{ActiveTheme, WindowExt},
+    div, ease_out_quint,
+    prelude::FluentBuilder,
+    px, relative,
 };
 
 use super::{
     guide::Guide,
+    lock::LockScreen,
     page::{Page, Setting, waiting},
     parts::{Pill, text_pill},
     player_bar::PlayerBar,
@@ -19,7 +25,9 @@ use super::{
 };
 use crate::{
     actions::{self, CONTEXT, CloseWindow, Search},
-    state::{LibraryEvent, PagePosition, Place, PlayerEvent, Position, Restored, Visit, WindowSize, stores, toast},
+    state::{
+        LibraryEvent, PagePosition, Place, PlayerEvent, Position, ProfilesEvent, Restored, Visit, WindowSize, place_of, stores, toast,
+    },
     theme::{Metrics, TOP_BAR, Typography, u},
 };
 
@@ -53,6 +61,7 @@ pub struct Shell {
     top_bar: Entity<TopBar>,
     player_bar: Entity<PlayerBar>,
     player_page: Entity<PlayerPage>,
+    lock: Entity<LockScreen>,
     title: String,
     /// As last reported.
     fullscreen: Option<bool>,
@@ -60,7 +69,7 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(restored: Option<Restored>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(restored: Restored, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let resting = cx.focus_handle();
         window.focus(&resting, cx);
         cx.on_focus_lost(window, |this, window, cx| window.focus(&this.resting, cx)).detach();
@@ -90,7 +99,9 @@ impl Shell {
         })
         .detach();
         cx.subscribe_in(&stores.player, window, |this, _, event, window, cx| this.on_player(event, window, cx)).detach();
-        let (position, page) = restored.map_or((None, None), |restored| (Some(restored.position), restored.page));
+        cx.observe(&stores.profiles, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&stores.profiles, window, |this, _, event, window, cx| this.on_profiles(event, window, cx)).detach();
+        let Restored { position, page, .. } = restored;
         let (earlier, search, tab) = match position {
             Some(position) => (position.pages, position.search, Some(position.tab)),
             None => Default::default(),
@@ -113,6 +124,7 @@ impl Shell {
             top_bar,
             player_bar: cx.new(PlayerBar::new),
             player_page,
+            lock: cx.new(|cx| LockScreen::new(window, cx)),
             title: String::new(),
             fullscreen: None,
             lost: false,
@@ -122,6 +134,9 @@ impl Shell {
             this.show(router.visit(), router.place().is_search(), page, cx);
         }
         this.visit(cx);
+        if is_covered(cx) {
+            this.lock.update(cx, |lock, cx| lock.prepare(window, cx));
+        }
         this
     }
 
@@ -180,11 +195,42 @@ impl Shell {
         }
     }
 
+    fn on_profiles(&mut self, event: &ProfilesEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // They show what belongs to the profile
+        window.close_all_dialogs(cx);
+        let switched = matches!(event, ProfilesEvent::Switched);
+        if switched {
+            self.pages.clear();
+            self.earlier.clear();
+            (self.shown, self.failed, self.loading) = (None, None, false);
+            // No answer that is still on its way is wanted
+            self.request += 1;
+            stores(cx).library.clone().update(cx, |library, cx| library.forget(cx));
+            self.top_bar.update(cx, |bar, cx| bar.clear(window, cx));
+        }
+        if is_covered(cx) {
+            self.lock.update(cx, |lock, cx| lock.prepare(window, cx));
+        } else {
+            window.focus(&self.resting, cx);
+        }
+        if switched || self.pages.is_empty() {
+            // It may have been closed until now, so only now its choice is known
+            let start = place_of(stores(cx).player.read(cx).preferences().start);
+            stores(cx).router.clone().update(cx, |router, cx| router.restart(start, cx));
+        } else {
+            self.visit(cx);
+        }
+        cx.notify();
+    }
+
     fn page(&self, visit: Visit) -> Option<&Entity<Page>> {
         self.pages.iter().find(|kept| kept.visit == visit).map(|kept| &kept.page)
     }
     /// Shows the place the router is at, fetching it if it isn't there anymore.
     fn visit(&mut self, cx: &mut Context<Self>) {
+        if is_covered(cx) {
+            return;
+        }
         let router = stores(cx).router.read(cx);
         let (visit, watching) = (router.visit(), router.watching());
         self.player_page.update(cx, |page, cx| page.set_open(watching, cx));
@@ -299,6 +345,7 @@ impl Shell {
                 Place::Browse { .. } => self.page(router.visit()).and_then(|page| page.read(cx).title().map(SharedString::to_string)),
             },
         };
+        let name = name.filter(|_| player.is_playing() || !is_covered(cx));
         let title = name.map_or("Avocado".to_owned(), |name| format!("{name} | Avocado"));
         if title != self.title {
             window.set_window_title(&title);
@@ -306,6 +353,27 @@ impl Shell {
         }
     }
 
+    fn notice(&self, bottom: f32, cx: &App) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let text = stores(cx).notices.read(cx).current()?.clone();
+        let notice = div()
+            .id("notice")
+            .test_support()
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .absolute()
+            .left_6()
+            .bottom(u(bottom))
+            .max_w(px(480.))
+            .px_6()
+            .py_4()
+            .rounded(theme.radius)
+            .bg(theme.foreground)
+            .text_color(theme.background)
+            .text_sm()
+            .child(text);
+        Some(notice.into_any_element())
+    }
     fn content(&self, metrics: &Metrics, cx: &mut Context<Self>) -> AnyElement {
         if let Some((_, reason)) = &self.failed {
             return div()
@@ -334,6 +402,10 @@ impl Shell {
     }
 }
 
+fn is_covered(cx: &App) -> bool {
+    stores(cx).profiles.read(cx).cover().is_some()
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -353,10 +425,14 @@ impl Render for Shell {
             let quit = text_pill("quit", Pill::Solid, "Close", cx).on_click(|_, window, _| window.remove_window());
             return shell.flex().flex_col().items_center().justify_center().gap_4().child(text).child(quit);
         }
+        if is_covered(cx) {
+            let shell = shell.key_context(CONTEXT).track_focus(&self.resting);
+            let shell = actions::handle_sound(shell, &self.resting).on_action(|_: &CloseWindow, window, _| window.remove_window());
+            return shell.child(self.lock.clone()).children(self.notice(24., cx));
+        }
         let watching = stores(cx).router.read(cx).watching();
         let playing = stores(cx).player.read(cx).current().is_some();
         let bar = if playing { metrics.player_bar } else { 0. };
-        let notice = stores(cx).notices.read(cx).current().cloned();
         let sheet = watching.then(|| {
             let motion = Animation::new(Duration::from_millis(if self.settled { 1 } else { 300 })).with_easing(ease_out_quint());
             let far = metrics.height;
@@ -385,23 +461,6 @@ impl Render for Shell {
             .child(div().absolute().top_0().left_0().h_full().child(self.guide.clone()))
             .child(div().absolute().top_0().left_0().w_full().child(self.top_bar.clone()))
             .child(div().absolute().bottom_0().left_0().w_full().child(self.player_bar.clone()))
-            .children(notice.map(|text| {
-                div()
-                    .id("notice")
-                    .test_support()
-                    .role(Role::Status)
-                    .aria_label(text.clone())
-                    .absolute()
-                    .left_6()
-                    .bottom(u(bar + 24.))
-                    .max_w(px(480.))
-                    .px_6()
-                    .py_4()
-                    .rounded(theme.radius)
-                    .bg(theme.foreground)
-                    .text_color(theme.background)
-                    .text_sm()
-                    .child(text)
-            }))
+            .children(self.notice(bar + 24., cx))
     }
 }

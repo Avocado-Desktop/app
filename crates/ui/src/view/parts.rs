@@ -99,6 +99,8 @@ pub enum Pill {
     Text,
     /// Lime, for subscribing.
     Accent,
+    /// For what can't be undone.
+    Danger,
 }
 /// One that is named by the text on it.
 pub fn text_pill(id: impl Into<ElementId>, look: Pill, text: impl Into<SharedString>, cx: &App) -> Button {
@@ -113,6 +115,7 @@ pub fn pill(id: impl Into<ElementId>, look: Pill, cx: &App) -> Button {
         Pill::Solid => (solid(cx), theme.foreground.opacity(0.85), theme.background),
         Pill::Outline | Pill::Text => (none, theme.secondary, theme.foreground),
         Pill::Accent => (none, theme.primary.opacity(0.15), theme.primary),
+        Pill::Danger => (theme.danger, theme.danger_hover, theme.danger_foreground),
     };
     colored(id, fill, hover, color, cx)
         .rounded(px(18.))

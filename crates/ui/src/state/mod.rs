@@ -5,6 +5,7 @@ mod notices;
 mod player;
 mod position;
 mod prefs;
+mod profiles;
 mod router;
 
 use gpui_kit::{App, AppContext, Entity, Global, SharedString};
@@ -14,7 +15,8 @@ pub use library::{Library, LibraryEvent, like_button_of, press};
 pub use notices::Notices;
 pub use player::{Item, Player, PlayerEvent};
 pub use position::{PagePosition, Position, Restored};
-pub use prefs::{Prefs, StartPage, WindowSize};
+pub use prefs::{Prefs, START_PAGES, WindowSize, page_name, place_of};
+pub use profiles::{Profiles, ProfilesEvent, request};
 pub use router::{EXPLORE, LIBRARY, Place, Router, Visit};
 
 use crate::net::Api;
@@ -28,13 +30,14 @@ pub struct Stores {
     pub components: Entity<Components>,
     pub notices: Entity<Notices>,
     pub prefs: Entity<Prefs>,
+    pub profiles: Entity<Profiles>,
 }
 impl Global for Stores {}
 
 impl Stores {
-    /// `last`: where the last window was.
-    pub fn install(api: Api, prefs: Prefs, last: Option<&Position>, cx: &mut App) {
-        let router = last.map_or_else(|| Router::at(prefs.start.place()), |last| last.router.clone());
+    pub fn install(api: Api, prefs: Prefs, restored: &Restored, cx: &mut App) {
+        let last = restored.position.as_ref();
+        let router = last.map_or_else(|| Router::at(place_of(restored.start)), |last| last.router.clone());
         let ratings = last.map(|last| last.ratings.clone()).unwrap_or_default();
         let stores = Self {
             router: cx.new(|_| router),
@@ -43,6 +46,7 @@ impl Stores {
             components: cx.new(|_| Components::default()),
             notices: cx.new(|_| Notices::default()),
             prefs: cx.new(|_| prefs),
+            profiles: cx.new(|_| Profiles::new(restored.profiles.clone())),
             api,
         };
         cx.set_global(stores);

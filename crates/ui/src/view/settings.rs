@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use avocado_daemon::{
     instance::Paths,
-    protocol::{Command, Component, ComponentState, ComponentsCommand, LONGEST_CROSSFADE, Preference},
+    protocol::{Command, Component, ComponentState, ComponentsCommand, LONGEST_CROSSFADE, Preference, ProfileRequest},
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -26,11 +26,12 @@ use super::{
     guide::entry_row,
     menu::menu_item,
     parts::{Pill, Round, disabled, nothing_here, round, text_pill},
+    profiles::{self, Form, avatar},
 };
 use crate::{
     actions::send,
     assets::{find_icon, icon},
-    state::{StartPage, stores, toast},
+    state::{START_PAGES, page_name, request, stores, toast},
     theme::{Typography, u},
 };
 
@@ -44,8 +45,14 @@ fn height(window: &Window) -> Pixels {
     px(HEIGHT).min(window.viewport_size().height - px(2. * MARGIN))
 }
 pub fn open(window: &mut Window, cx: &mut App) {
+    open_at(Section::General, window, cx);
+}
+pub fn open_profiles(window: &mut Window, cx: &mut App) {
+    open_at(Section::Profiles, window, cx);
+}
+fn open_at(section: Section, window: &mut Window, cx: &mut App) {
     window.close_all_dialogs(cx);
-    let settings = cx.new(|cx| Settings::new(window, cx));
+    let settings = cx.new(|cx| Settings::new(section, window, cx));
     window.open_dialog(cx, move |frame, window, cx| {
         let room = window.viewport_size();
         frame
@@ -67,16 +74,18 @@ pub fn open(window: &mut Window, cx: &mut App) {
 enum Section {
     General,
     Playback,
+    Profiles,
     Components,
     About,
 }
 impl Section {
-    const ALL: [Self; 4] = [Self::General, Self::Playback, Self::Components, Self::About];
+    const ALL: [Self; 5] = [Self::General, Self::Playback, Self::Profiles, Self::Components, Self::About];
 
     fn name(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Playback => "Playback",
+            Self::Profiles => "Profiles",
             Self::Components => "Components",
             Self::About => "About",
         }
@@ -85,6 +94,7 @@ impl Section {
         match self {
             Self::General => "Startup and the background",
             Self::Playback => "Sound and the queue",
+            Self::Profiles => "Each has its own library, queue and settings",
             Self::Components => "Small programs that find songs on YouTube, and follow its changes",
             Self::About => "Version and details",
         }
@@ -93,6 +103,7 @@ impl Section {
         match self {
             Self::General => "SETTINGS",
             Self::Playback => "VOLUME_UP",
+            Self::Profiles => "ARTIST",
             Self::Components => "COMPONENT",
             Self::About => "INFO_OUTLINE",
         }
@@ -103,6 +114,8 @@ impl Section {
 struct Entry {
     section: Section,
     group: &'static str,
+    /// Before the text.
+    picture: Option<AnyElement>,
     name: SharedString,
     about: SharedString,
     control: Option<AnyElement>,
@@ -122,10 +135,11 @@ struct Settings {
     crossfade: Entity<SelectState<Vec<SharedString>>>,
 }
 impl Settings {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(section: Section, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stores = stores(cx).clone();
         cx.observe(&stores.components, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.player, |_, _, cx| cx.notify()).detach();
+        cx.observe(&stores.profiles, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         cx.subscribe(&search, |_, _, event, cx| {
             if let InputEvent::Change = event {
@@ -133,13 +147,13 @@ impl Settings {
             }
         })
         .detach();
-        let chosen = stores.prefs.read(cx).start;
-        let at = StartPage::ALL.iter().position(|page| *page == chosen).map(IndexPath::new);
-        let start = cx.new(|cx| SelectState::new(StartPage::ALL.map(StartPage::name).to_vec(), at, window, cx));
+        let chosen = stores.player.read(cx).preferences().start;
+        let at = START_PAGES.iter().position(|page| *page == chosen).map(IndexPath::new);
+        let start = cx.new(|cx| SelectState::new(START_PAGES.map(page_name).to_vec(), at, window, cx));
         cx.subscribe(&start, |_, _, event, cx| {
             let SelectEvent::Confirm(name) = event;
-            if let Some(page) = StartPage::ALL.into_iter().find(|page| Some(page.name()) == *name) {
-                self::stores(cx).prefs.clone().update(cx, |prefs, cx| prefs.change(|prefs| prefs.start = page, cx));
+            if let Some(page) = START_PAGES.into_iter().find(|page| Some(page_name(*page)) == *name) {
+                send(Command::Prefer(Preference::Start(page)), cx);
             }
         })
         .detach();
@@ -155,7 +169,7 @@ impl Settings {
             }
         })
         .detach();
-        Self { section: Section::General, search, start, crossfade }
+        Self { section, search, start, crossfade }
     }
     fn query(&self, cx: &App) -> String {
         self.search.read(cx).value().trim().to_lowercase()
@@ -173,6 +187,7 @@ impl Settings {
         let switch = |section, group, name: &'static str, about: &'static str, on, command: fn(bool) -> Command| Entry {
             section,
             group,
+            picture: None,
             name: name.into(),
             about: about.into(),
             control: Some(toggle(name, on, command)),
@@ -192,6 +207,7 @@ impl Settings {
             Entry {
                 section: Section::General,
                 group: "Startup",
+                picture: None,
                 name: "Starting page".into(),
                 about: "Shown when Avocado starts. From the tray, you return to where you were.".into(),
                 control: Some(div().w(px(160.)).child(start).into_any_element()),
@@ -219,6 +235,7 @@ impl Settings {
             Entry {
                 section: Section::Playback,
                 group: "Sound",
+                picture: None,
                 name: "Crossfade".into(),
                 about: "Fades the end of a song into the start of the next. Skipping stays instant.".into(),
                 control: Some(div().w(px(160.)).child(crossfade).into_any_element()),
@@ -233,6 +250,7 @@ impl Settings {
                 Command::SetAutoplay,
             ),
         ];
+        entries.extend(profiles(cx));
         entries.extend(components(cx));
         entries
     }
@@ -406,8 +424,78 @@ fn row(entry: Entry, cx: &App) -> Div {
         .min_h(u(64.))
         .px_4()
         .py_3()
+        .children(entry.picture)
         .child(text)
         .children(entry.control.map(|control| div().flex_none().child(control)))
+}
+
+// Profiles
+
+fn profiles(cx: &App) -> Vec<Entry> {
+    let profiles = stores(cx).profiles.read(cx);
+    let entry = |group, name: String, about: &'static str, control: AnyElement| Entry {
+        section: Section::Profiles,
+        group,
+        picture: None,
+        name: name.into(),
+        about: about.into(),
+        control: Some(control),
+        more: vec![],
+    };
+    let only = profiles.all().len() == 1;
+    let mut entries: Vec<_> = profiles
+        .all()
+        .iter()
+        .map(|profile| {
+            let current = profiles.is_current(profile);
+            let id = |what| SharedString::from(format!("{} {what}", profile.id));
+            let whose = profile.clone();
+            let more = round(id("more"), "MORE_VERT", format!("More about {}", profile.name), Round::of(36., 20.), cx)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    let (edit, delete) = (whose.clone(), whose.clone());
+                    let edit = menu_item("Edit…", Some("EDIT"))
+                        .on_click(move |_, window, cx| profiles::open(Form::Edit(edit.clone()), window, cx));
+                    let delete = menu_item("Delete…", Some("DELETE"))
+                        .on_click(move |_, window, cx| profiles::open(Form::Delete(delete.clone()), window, cx));
+                    // There always is one
+                    menu.min_w(px(242.)).item(edit).when(!only, |menu| menu.item(delete))
+                });
+            let open = ProfileRequest::Open(profile.id.clone());
+            let switch = (!current).then(|| {
+                let name = format!("Switch to {}", profile.name);
+                let switch = text_pill(id("switch"), Pill::Outline, "Switch", cx).accessibility_label(name);
+                switch.on_click(move |_, _, cx| request(open.clone(), cx))
+            });
+            let about = match (current, profile.has_pin) {
+                (true, true) => "In use, with a PIN",
+                (true, false) => "In use",
+                (false, true) => "Needs its PIN",
+                (false, false) => "Open to everyone at this computer",
+            };
+            let control = div().flex().items_center().gap_2().children(switch).child(more).into_any_element();
+            let picture = Some(avatar(profile, 36., cx).into_any_element());
+            Entry { picture, ..entry("Profiles", profile.name.clone(), about, control) }
+        })
+        .collect();
+    let button = |id: &'static str, name, does: fn(&mut Window, &mut App)| {
+        text_pill(id, Pill::Outline, name, cx).on_click(move |_, window, cx| does(window, cx)).into_any_element()
+    };
+    let add = button("add", "Add…", |window, cx| profiles::open(Form::Add, window, cx));
+    entries.push(entry("Profiles", "Add a profile".into(), "For another person, or another taste.", add));
+    let import = button("import", "Import…", |_, cx| profiles::import(cx));
+    entries.push(entry("Profiles", "Import a library".into(), "Opens an exported file as a new profile.", import));
+
+    let Some(current) = profiles.current().cloned() else { return entries };
+    let has_pin = current.has_pin;
+    let set = text_pill("pin", Pill::Outline, if has_pin { "Change…" } else { "Set PIN…" }, cx)
+        .on_click(move |_, window, cx| profiles::open(Form::SetPin(current.clone()), window, cx));
+    let remove = has_pin.then(|| button("remove-pin", "Remove…", |window, cx| profiles::open(Form::RemovePin, window, cx)));
+    let pin = div().flex().gap_2().children(remove).child(set).into_any_element();
+    let about = "Encrypts this profile, and asks for the PIN after a start and after locking. It locks together with your screen.";
+    entries.push(entry("This profile", "PIN".into(), about, pin));
+    let about = "Saves likes, playlists, subscriptions and history to a file. The file isn’t encrypted.";
+    entries.push(entry("This profile", "Export library".into(), about, button("export", "Export…", |_, cx| profiles::export(cx))));
+    entries
 }
 
 // Components
@@ -418,6 +506,7 @@ fn components(cx: &App) -> Vec<Entry> {
     let entry = |group, name: &str, about: String, control, more| Entry {
         section: Section::Components,
         group,
+        picture: None,
         name: name.to_owned().into(),
         about: about.into(),
         control,

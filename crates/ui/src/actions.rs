@@ -124,8 +124,8 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// Everything but [`Search`] and [`CloseWindow`]. `resting` has the focus while no control does.
-pub fn handle<E: InteractiveElement>(element: E, resting: &FocusHandle) -> E {
+/// What works while the profile is locked too: only the sound. `resting` has the focus while no control does.
+pub fn handle_sound<E: InteractiveElement>(element: E, resting: &FocusHandle) -> E {
     /// A focused control wants this key for itself: Space presses a button, arrows move a slider.
     fn unless_on_control(resting: &FocusHandle, command: Command) -> impl Fn(&mut Window, &mut App) + 'static {
         let resting = resting.clone();
@@ -145,15 +145,19 @@ pub fn handle<E: InteractiveElement>(element: E, resting: &FocusHandle) -> E {
         .on_action(|_: &NextSong, _, cx| send(Command::Next, cx))
         .on_action(|_: &Back10, _, cx| send(Command::SeekBy(-10.), cx))
         .on_action(|_: &Forward10, _, cx| send(Command::SeekBy(10.), cx))
-        .on_action(|_: &Shuffle, _, cx| toggle_shuffle(cx))
-        .on_action(|_: &ChangeRepeat, _, cx| send(Command::CycleRepeat, cx))
-        .on_action(|_: &Faster, _, cx| change_speed(true, cx))
-        .on_action(|_: &Slower, _, cx| change_speed(false, cx))
         .on_action(|_: &Stop, _, cx| send(Command::Stop, cx))
         .on_action(|_: &ToggleFullscreen, window, _| window.toggle_fullscreen())
         .on_action(|_: &VolumeUp, _, cx| change_volume(10., cx))
         .on_action(|_: &VolumeDown, _, cx| change_volume(-10., cx))
         .on_action(|_: &Mute, _, cx| toggle_mute(cx))
+}
+/// Everything but [`Search`] and [`CloseWindow`].
+pub fn handle<E: InteractiveElement>(element: E, resting: &FocusHandle) -> E {
+    handle_sound(element, resting)
+        .on_action(|_: &Shuffle, _, cx| toggle_shuffle(cx))
+        .on_action(|_: &ChangeRepeat, _, cx| send(Command::CycleRepeat, cx))
+        .on_action(|_: &Faster, _, cx| change_speed(true, cx))
+        .on_action(|_: &Slower, _, cx| change_speed(false, cx))
         .on_action(|_: &Like, window, cx| rate_current(LikeStatus::Like, window, cx))
         .on_action(|_: &Dislike, window, cx| rate_current(LikeStatus::Dislike, window, cx))
         .on_action(|_: &TogglePlayerPage, _, cx| toggle_player_page(cx))

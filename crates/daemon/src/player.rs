@@ -15,10 +15,12 @@ use tokio::sync::{
 
 use crate::{
     audio::{self, Load, LoadId, Output},
-    backend::{Audio, Backend, Edit},
+    backend::{Backend, Edit},
     protocol::{Command, Event, ItemId, LONGEST_CROSSFADE, Preference, Preferences, Repeat, SPEEDS, Status, Tabs},
     queue::{More, Page, Queue, Song},
-    settings::Settings,
+    session::{Audio, Session},
+    settings::{Choices, Settings},
+    store::Store,
 };
 
 /// Songs in a row that wouldn't play before giving up, so a queue of them doesn't race to its end.
@@ -38,6 +40,11 @@ pub enum Message {
     Command(Command),
     /// The same, for who wants to know when it was done.
     Obey(Command, oneshot::Sender<()>),
+    /// Another profile, or none that can be played from.
+    Session(Option<Arc<Session>>, oneshot::Sender<()>),
+    Locked(bool, oneshot::Sender<()>),
+    /// An answer to what was asked in the session of this number.
+    Of(u64, Box<Message>),
     /// No window is left.
     NoWindow,
     Audio(LoadId, audio::Event),
@@ -98,11 +105,14 @@ pub struct Now {
     /// None without a window.
     pub fullscreen: Option<bool>,
     pub preferences: Preferences,
+    /// Only the current song may be shown.
+    pub locked: bool,
 }
 impl Default for Now {
     fn default() -> Self {
         let (status, queue, tabs) = Default::default();
-        Self { status, queue, tabs, song: None, at: Instant::now(), seeks: 0, fullscreen: None, preferences: Preferences::default() }
+        let preferences = Preferences::default();
+        Self { status, queue, tabs, song: None, at: Instant::now(), seeks: 0, fullscreen: None, preferences, locked: false }
     }
 }
 impl Now {
@@ -121,6 +131,22 @@ impl Handle {
         let (done, wait) = oneshot::channel();
         let _ = self.messages.send(Message::Obey(command, done));
         let _ = wait.await;
+    }
+    /// Pauses, writes the queue down, and goes on with that of another profile.
+    pub async fn change_session(&self, session: Option<Arc<Session>>) {
+        let (done, wait) = oneshot::channel();
+        let _ = self.messages.send(Message::Session(session, done));
+        let _ = wait.await;
+    }
+    pub async fn set_locked(&self, locked: bool) {
+        let (done, wait) = oneshot::channel();
+        let _ = self.messages.send(Message::Locked(locked, done));
+        let _ = wait.await;
+    }
+    /// Says something that the player has nothing to do with.
+    pub fn tell(&self, event: Event) {
+        // Fails when no window is open
+        let _ = self.events.send(event);
     }
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
@@ -141,7 +167,12 @@ impl Handle {
 
 pub struct Player {
     backend: Arc<Backend>,
+    session: Option<Arc<Session>>,
+    /// Counts them.
+    sessions: u64,
+    locked: bool,
     settings: Settings,
+    choices: Choices,
     output: Output,
     queue: Queue,
     messages: mpsc::UnboundedSender<Message>,
@@ -194,7 +225,11 @@ impl Player {
         let handle = Handle { messages: messages.clone(), events: events.clone(), now: watch, window_closed: Arc::default() };
         let mut player = Self {
             backend,
+            session: None,
+            sessions: 0,
+            locked: false,
             settings,
+            choices: Choices::default(),
             output,
             queue: Queue::default(),
             messages,
@@ -220,10 +255,7 @@ impl Player {
             kept: Instant::now(),
         };
         player.apply_volume();
-        player.apply_crossfade();
-        player.now.send_modify(|now| now.preferences = player.settings.preferences);
-        player.restore();
-        player.queue_changed();
+        player.apply_choices();
         tokio::spawn({
             let (events, mut components) = (player.events.clone(), player.backend.components().state());
             async move {
@@ -278,6 +310,16 @@ impl Player {
                 // Fails when nobody waits any more
                 let _ = done.send(());
             }
+            Message::Session(session, done) => {
+                self.change_session(session);
+                let _ = done.send(());
+            }
+            Message::Locked(locked, done) => {
+                self.locked = locked;
+                self.now.send_modify(|now| now.locked = locked);
+                let _ = done.send(());
+            }
+            Message::Of(session, message) if session == self.sessions => self.handle(*message),
             Message::NoWindow => {
                 self.set_fullscreen(None);
                 self.keep();
@@ -309,11 +351,14 @@ impl Player {
             Message::Added { place, result } => self.added(place, result),
             Message::Tabs { video_id, result } => self.got_tabs(&video_id, result),
             // About something that was replaced meanwhile
-            Message::Audio(..) | Message::Opened { .. } | Message::Loaded { .. } | Message::Retuned { .. } => {}
+            Message::Of(..) | Message::Audio(..) | Message::Opened { .. } | Message::Loaded { .. } | Message::Retuned { .. } => {}
         }
     }
 
     fn obey(&mut self, command: Command) {
+        if self.locked && !is_harmless(&command) {
+            return;
+        }
         match command {
             Command::Load(endpoint) => {
                 self.request += 1;
@@ -366,8 +411,8 @@ impl Player {
                 }
             }
             Command::SetAutoplay(on) => {
-                self.settings.autoplay = on;
-                self.settings.save();
+                self.choices.autoplay = on;
+                self.save_choices();
                 self.extend(false);
             }
             Command::SetVolume { volume, muted } if volume.is_finite() => {
@@ -399,21 +444,57 @@ impl Player {
     }
 
     fn prefer(&mut self, preference: Preference) {
-        let chosen = &mut self.settings.preferences;
+        let chosen = &mut self.choices.preferences;
         match preference {
             Preference::Resume(on) => chosen.resume = on,
-            Preference::KeepPlaying(on) => chosen.keep_playing = on,
+            Preference::KeepPlaying(on) => {
+                self.settings.keep_playing = on;
+                self.settings.save();
+            }
             Preference::Notify(on) => chosen.notify = on,
             Preference::EvenLoudness(on) => chosen.even_loudness = on,
             Preference::Crossfade(seconds) => chosen.crossfade = seconds.min(LONGEST_CROSSFADE),
+            Preference::Start(page) => chosen.start = page,
         }
-        let chosen = *chosen;
-        self.settings.save();
+        self.save_choices();
+        self.apply_choices();
+        self.output.set_level(self.level());
+        self.keep();
+    }
+    fn apply_choices(&self) {
+        let chosen = Preferences { keep_playing: self.settings.keep_playing, ..self.choices.preferences };
         self.now.send_modify(|now| now.preferences = chosen);
         self.emit(Event::Preferences(chosen));
-        self.output.set_level(self.level());
         self.apply_crossfade();
+    }
+    fn save_choices(&self) {
+        if let Some(store) = self.store() {
+            self.choices.save(store);
+        }
+    }
+
+    // Profiles
+
+    fn store(&self) -> Option<&Store> {
+        self.session.as_ref().map(|session| &**session.store())
+    }
+    fn change_session(&mut self, session: Option<Arc<Session>>) {
         self.keep();
+        self.stop();
+        // Whatever is on its way belongs to the one before
+        self.sessions += 1;
+        self.request += 1;
+        (self.loading, self.extending, self.failures, self.locked) = (false, false, 0, false);
+        (self.queue, self.prepared, self.speed) = (Queue::default(), None, 1.);
+        self.output.set_speed(1.);
+        self.session = session.clone();
+        self.choices = self.store().map(Choices::load).unwrap_or_default();
+        self.backend.set_session(session);
+        self.now.send_modify(|now| now.locked = false);
+        self.restore();
+        self.apply_choices();
+        self.set_tabs(Tabs::default());
+        self.queue_changed();
     }
 
     // Over a restart
@@ -421,18 +502,19 @@ impl Player {
     /// Writes the queue down, or forgets it if that isn't wanted.
     fn keep(&mut self) {
         self.kept = Instant::now();
-        if !self.settings.preferences.resume || self.queue.current().is_none() {
-            return self.backend.store().keep(QUEUE, None);
+        let Some(store) = self.store() else { return };
+        if !self.choices.preferences.resume || self.queue.current().is_none() {
+            return store.keep(QUEUE, None);
         }
         let json = serde_json::to_vec(&Kept { position: self.position(), queue: &self.queue }).unwrap_or_default();
-        self.backend.store().keep(QUEUE, Some(&json));
+        store.keep(QUEUE, Some(&json));
     }
     /// Paused, where it was left.
     fn restore(&mut self) {
-        if !self.settings.preferences.resume {
+        if !self.choices.preferences.resume {
             return;
         }
-        let Some(json) = self.backend.store().kept(QUEUE) else { return };
+        let Some(json) = self.store().and_then(|store| store.kept(QUEUE)) else { return };
         match serde_json::from_slice::<Kept<Queue>>(&json) {
             Ok(Kept { position, queue }) if queue.is_sound() && position.is_finite() => {
                 (self.queue, self.start_at, self.stopped) = (queue, position.max(0.), false);
@@ -445,17 +527,18 @@ impl Player {
     // Asking and telling
 
     fn ask(&self, endpoint: &'static str, body: Value, message: impl FnOnce(Answer) -> Message + Send + 'static) {
-        let (backend, messages) = (self.backend.clone(), self.messages.clone());
+        let Some(session) = self.session.clone() else { return };
+        let (messages, number) = (self.messages.clone(), self.sessions);
         let body = if let Value::Object(body) = body { body } else { Body::new() };
         tokio::spawn(async move {
-            let reply = backend.post(endpoint, body).await;
+            let reply = session.post(endpoint, body).await;
             let result = if reply.is_ok() {
                 Ok(reply.json)
             } else {
                 let reason = reply.json.pointer("/error/message").and_then(Value::as_str);
                 Err(reason.unwrap_or("Could not load the queue.").to_owned())
             };
-            let _ = messages.send(message(result));
+            let _ = messages.send(Message::Of(number, Box::new(message(result))));
         });
     }
     fn emit(&self, event: Event) {
@@ -505,7 +588,7 @@ impl Player {
             speed: self.speed,
             shuffle: self.queue.is_shuffled(),
             repeat: self.queue.repeat,
-            autoplay: self.settings.autoplay,
+            autoplay: self.choices.autoplay,
             volume: self.settings.volume,
             muted: self.settings.muted,
             has_next: self.queue.has_next(),
@@ -574,7 +657,7 @@ impl Player {
     }
     /// Near the end, asks for more songs.
     fn extend(&mut self, now: bool) {
-        let Some(more) = self.queue.wants_more(self.settings.autoplay, now).filter(|_| !self.extending) else { return };
+        let Some(more) = self.queue.wants_more(self.choices.autoplay, now).filter(|_| !self.extending) else { return };
         self.extending = true;
         let by_automix = matches!(more, More::Automix(_));
         let body = match more {
@@ -648,9 +731,10 @@ impl Player {
             if self.backend.components().state().borrow().getting_ready {
                 self.toast("Getting ready to play songs. This happens once.");
             }
-            let (opening, backend, messages) = (self.opening, self.backend.clone(), self.messages.clone());
+            let Some(session) = self.session.clone() else { return };
+            let (opening, messages) = (self.opening, self.messages.clone());
             tokio::spawn(async move {
-                let result = backend.audio(&video_id).await;
+                let result = session.audio(&video_id).await;
                 let _ = messages.send(Message::Opened { opening, result });
             });
         }
@@ -664,8 +748,8 @@ impl Player {
         let Some(next) = self.queue.peek_next().map(|song| song.video_id.clone()) else { return };
         if self.prepared.as_ref() != Some(&next) {
             self.prepared = Some(next.clone());
-            let backend = self.backend.clone();
-            tokio::spawn(async move { backend.prepare(&next).await });
+            let Some(session) = self.session.clone() else { return };
+            tokio::spawn(async move { session.prepare(&next).await });
         }
     }
     /// Called once a second while something plays.
@@ -673,9 +757,9 @@ impl Player {
         let Some(heard) = self.heard.as_mut().filter(|_| self.loaded && !self.buffering) else { return };
         *heard += RESYNC.as_secs_f64() * self.speed;
         if *heard >= (self.duration() / 2.).min(LONG_ENOUGH)
-            && let Some(song) = self.queue.current()
+            && let (Some(song), Some(store)) = (self.queue.current(), self.store())
         {
-            self.backend.store().played(&song.video_id);
+            store.played(&song.video_id);
             self.heard = None;
         }
     }
@@ -685,7 +769,7 @@ impl Player {
         self.output.load(Load {
             id: self.opening,
             media: audio.media,
-            ahead: (self.settings.preferences.crossfade > 0).then_some(audio.again),
+            ahead: (self.choices.preferences.crossfade > 0).then_some(audio.again),
             seconds: audio.seconds,
             level: self.level(),
             at: self.start_at,
@@ -757,13 +841,36 @@ impl Player {
         self.output.set_volume(if self.settings.muted { 0. } else { self.settings.volume / 100. });
     }
     fn apply_crossfade(&self) {
-        self.output.set_crossfade(self.settings.preferences.crossfade.into());
+        self.output.set_crossfade(self.choices.preferences.crossfade.into());
     }
     /// Turns loud songs down to the common level. Quiet ones stay, as on YouTube: there is no headroom to raise them.
     fn level(&self) -> f32 {
-        let excess = if self.settings.preferences.even_loudness { self.loudness_db.max(0.) } else { 0. };
+        let excess = if self.choices.preferences.even_loudness { self.loudness_db.max(0.) } else { 0. };
         10f64.powf(-excess / 20.) as f32
     }
+}
+
+/// What anyone at the computer may do while a profile is locked: nothing that shows or changes what is in it.
+fn is_harmless(command: &Command) -> bool {
+    use Command::*;
+    matches!(
+        command,
+        Toggle
+            | Play
+            | Pause
+            | Stop
+            | Next
+            | Previous
+            | SkipNext
+            | SkipPrevious
+            | Seek(_)
+            | SeekBy(_)
+            | SetVolume { .. }
+            | Show { .. }
+            | SetFullscreen(_)
+            | WindowIsFullscreen(_)
+            | Quit
+    )
 }
 
 fn watch_body(endpoint: &WatchEndpoint) -> Value {

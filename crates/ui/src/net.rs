@@ -2,7 +2,10 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, anyhow, bail};
-use avocado_daemon::{client::Client, protocol::Part};
+use avocado_daemon::{
+    client::Client,
+    protocol::{Part, ProfileRequest},
+};
 use avocado_innertube::PageResponse;
 use futures::{FutureExt, StreamExt, future::BoxFuture};
 use gpui_kit::http_client::{AsyncBody, HttpClient, Request, Response, Url, http::HeaderValue};
@@ -97,15 +100,30 @@ impl Api {
         async move { task.await.ok().flatten().filter(|parts| !parts.is_empty()) }.boxed()
     }
 
-    /// Where the last window was closed. Waits for the answer, so that nothing else is shown before.
-    pub fn restore(&self) -> Option<Restored> {
+    /// Waits for the answer, so that nothing else is shown before.
+    pub fn welcome(&self) -> Restored {
         self.runtime.block_on(async {
-            let view = timeout(PATIENCE, self.client.view()).await;
-            let position = view.ok()?.inspect_err(|error| tracing::warn!("Where the last window was: {error:#}")).ok()??;
-            let position = Position::of_view(position)?;
-            let page = timeout(PATIENCE, self.kept_page(position.router.visit())).await.ok().flatten();
-            Some(Restored { position, page })
+            let welcome = match timeout(PATIENCE, self.client.welcome()).await {
+                Ok(Ok(welcome)) => welcome,
+                Ok(Err(error)) => {
+                    tracing::warn!("What a new window needs: {error:#}");
+                    Default::default()
+                }
+                Err(_) => Default::default(),
+            };
+            let position = welcome.view.and_then(Position::of_view);
+            let page = match &position {
+                Some(position) => timeout(PATIENCE, self.kept_page(position.router.visit())).await.ok().flatten(),
+                None => None,
+            };
+            Restored { position, page, start: welcome.start, profiles: welcome.profiles }
         })
+    }
+    /// Errors are fit to be shown.
+    pub fn profiles(&self, request: ProfileRequest) -> BoxFuture<'static, Result<Value>> {
+        let client = self.client.clone();
+        let task = self.runtime.spawn(async move { client.profiles(&request).await });
+        async move { task.await? }.boxed()
     }
     /// Tells the background process where the window is, soon.
     pub fn remember(&self, position: Position) {

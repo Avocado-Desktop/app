@@ -18,7 +18,8 @@ impl Link {
 }
 
 /// Covers, here and below, are `{ "thumbnails": […] }` as the format has them. Null if there is none.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Song {
     pub video_id: String,
     pub title: String,
@@ -30,7 +31,8 @@ pub struct Song {
     pub explicit: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Album {
     /// Of its page.
     pub id: String,
@@ -42,7 +44,8 @@ pub struct Album {
     pub cover: Value,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Artist {
     pub id: String,
     pub name: String,
@@ -51,7 +54,7 @@ pub struct Artist {
     pub cover: Value,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlaylistKind {
     /// The songs with a thumbs up.
     Liked,
@@ -61,7 +64,8 @@ pub enum PlaylistKind {
     Other,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Playlist {
     pub id: String,
     pub kind: PlaylistKind,

@@ -1,6 +1,5 @@
 //! `avocado serve`: puts the parts together, and decides when to stop.
 use std::{
-    fs,
     net::{Ipv4Addr, SocketAddr},
     sync::{Arc, atomic::Ordering::SeqCst},
     time::Duration,
@@ -16,20 +15,17 @@ use crate::{
     desktop::Desktop,
     http::{self, Server},
     instance::{self, Address, Paths},
-    player::{Player, QUEUE},
+    player::Player,
+    profiles::Profiles,
     protocol::{Command, Event},
     server::YouTubeMusic,
     settings::Settings,
-    store::Store,
 };
 
 /// A window that reconnects has this long before the process counts as unused.
 const LINGER: Duration = Duration::from_secs(2);
 /// Lets windows hear that this is the end.
 const GOODBYE: Duration = Duration::from_millis(200);
-
-/// The only one there is.
-const PROFILE: &str = "local";
 
 #[derive(Default)]
 pub struct Options {
@@ -57,24 +53,36 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
     };
     components.start();
     let music = options.server.clone().unwrap_or_else(|| Arc::new(YouTubeMusic::new(components.clone())));
-    let store = Arc::new(Store::open(&paths.server(music.id()), &paths.profile(PROFILE))?);
-    adopt_queue(paths, &store);
-    let backend = Arc::new(Backend::new(music, components, store));
+    let backend = Arc::new(Backend::new(components));
     let player = Player::start(backend.clone(), settings).context("starting the audio thread")?;
-    let desktop =
-        if options.headless { None } else { Some(Desktop::start(player.clone(), backend.clone(), paths.cache.join("covers")).await) };
+    let profiles = Profiles::start(paths.clone(), music, backend.clone(), player.clone()).await?;
+    let desktop = if options.headless {
+        None
+    } else {
+        Some(Desktop::start(player.clone(), backend.clone(), profiles.clone(), paths.cache.join("covers")).await)
+    };
 
     let listener = TcpListener::bind(options.listen.unwrap_or((Ipv4Addr::LOCALHOST, 0).into())).await.context("opening a port")?;
     let address = Address { url: format!("http://{}", listener.local_addr()?), token: format!("{:032x}", rand::random::<u128>()) };
     let server = Arc::new(Server {
         backend,
         player: player.clone(),
+        profiles: profiles.clone(),
         token: address.token.clone(),
         build: instance::build_id(),
         windows: Default::default(),
         views: Default::default(),
     });
     let mut events = player.subscribe();
+    tokio::spawn({
+        let (player, mut state) = (player.clone(), profiles.state());
+        async move {
+            while state.changed().await.is_ok() {
+                let now = state.borrow_and_update().clone();
+                player.tell(Event::Profiles(now));
+            }
+        }
+    });
     let router = http::router(server.clone());
     let serving = tokio::spawn(async move { axum::serve(listener, router).await });
     // Last: whoever reads it expects an answer
@@ -114,20 +122,10 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
     tracing::info!("Stopping");
     Address::remove(paths);
     sleep(GOODBYE).await;
+    // Closes the profile's file
+    player.change_session(None).await;
     serving.abort();
     Ok(())
-}
-
-/// Before there were profiles, the queue had a file of its own.
-fn adopt_queue(paths: &Paths, store: &Store) {
-    let file = paths.data.join("queue-live.json");
-    let Ok(json) = fs::read(&file) else { return };
-    if store.kept(QUEUE).is_none() {
-        store.keep(QUEUE, Some(&json));
-    }
-    if let Err(error) = fs::remove_file(&file) {
-        tracing::warn!("{}: {error}", file.display());
-    }
 }
 
 async fn stop_signal() {

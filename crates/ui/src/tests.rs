@@ -10,7 +10,7 @@ use avocado_daemon::{
     Options,
     client::Client,
     instance::{Address, Paths},
-    protocol::{Component, ComponentState},
+    protocol::{Component, ComponentState, StartPage},
     serve,
 };
 use avocado_innertube::{LikeStatus, PageResponse, Renderer};
@@ -28,7 +28,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 use crate::{
     install,
     net::Api,
-    state::{Place, Router, StartPage, stores},
+    state::{Place, Router, stores},
     view::Shell,
 };
 
@@ -74,8 +74,8 @@ impl<'a> Session<'a> {
         let api = Api::new(Client::new(&address).unwrap(), runtime.handle().clone()).unwrap();
         let prefs = paths.config.join("window.json");
         let opening = cx.update(|cx| {
-            let restored = api.restore();
-            install(api, prefs, restored.as_ref(), cx);
+            let restored = api.welcome();
+            install(api, prefs, &restored, cx);
             cx.set_reduce_motion(true);
             let bounds = Bounds::new(Default::default(), size(px(1440.), px(900.)));
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
@@ -343,7 +343,7 @@ async fn changes_settings(cx: &mut TestAppContext) {
     session.click("Starting page");
     session.press("down");
     session.press("enter");
-    session.until("the choice", |_, cx| stores(cx).prefs.read(cx).start == StartPage::Explore);
+    session.until("the choice", |_, cx| stores(cx).player.read(cx).preferences().start == StartPage::Explore);
     session.click("Close settings");
     session.until("the window", |window, _| !shows(window, "Search settings"));
 }
@@ -402,4 +402,84 @@ async fn a_new_window_goes_on_where_the_last_one_was(cx: &mut TestAppContext) {
     session.until("results", |window, _| shows(window, "Songs"));
     session.on_window(|_, cx| stores(cx).router.clone().update(cx, |router, cx| router.back(cx)));
     session.until("the home page, scrolled", |window, _| seen.iter().all(|(y, label)| top(window, label) == *y));
+}
+
+#[gpui_kit::test]
+async fn profiles_come_and_go(cx: &mut TestAppContext) {
+    fn liked(cx: &App) -> bool {
+        !stores(cx).library.read(cx).ratings().is_empty()
+    }
+    let mut session = Session::start(cx).await;
+    session.click("Play Kettle");
+    session.until("a song", |_, cx| stores(cx).player.read(cx).is_playing());
+    session.press("+");
+    session.until("the like", |_, cx| liked(cx));
+    session.press("/");
+    session.write("ket");
+
+    session.click("Profile: Local");
+    session.click("Add profile…");
+    session.click("Add");
+    session.until("what is missing", |window, _| shows(window, "Enter a name."));
+    session.click("Name");
+    session.write("Kid");
+    session.press("enter");
+    session.until("an empty profile", |window, cx| shows(window, "Profile: Kid") && shows(window, "Play Kettle") && queue(cx).is_empty());
+    session.on_window(|_, cx| {
+        assert!(!liked(cx) && !stores(cx).router.read(cx).can_go_back());
+        assert_eq!(stores(cx).api.position().unwrap().search, "");
+    });
+
+    // A PIN, which it takes twice
+    session.click("Profile: Kid");
+    session.click("Manage profiles…");
+    session.click("Set PIN…");
+    session.click("New PIN");
+    session.write("2580");
+    session.click("Repeat new PIN");
+    session.write("2508");
+    session.press("enter");
+    session.until("the difference", |window, _| shows(window, "The two PINs are different."));
+    session.press("backspace");
+    session.press("backspace");
+    session.write("80");
+    session.press("enter");
+    session.until("the PIN", |window, cx| {
+        stores(cx).profiles.read(cx).current().is_some_and(|profile| profile.has_pin) && !shows(window, "New PIN")
+    });
+
+    session.click("Play Kettle");
+    session.until("a song", |_, cx| stores(cx).player.read(cx).is_playing());
+    session.on_window(|_, cx| crate::actions::go(Place::playlist("LM"), cx));
+    session.until("Liked Music", |_, cx| !stores(cx).router.read(cx).place().is_home());
+    session.click("Profile: Kid");
+    session.click("Lock now");
+    session.until("the lock", |window, _| shows(window, "Unlock") && shows(window, "Pause") && !shows(window, "Settings"));
+    // Neither do keys get past it
+    session.press("ctrl-,");
+    assert!(session.on_window(|window, _| !shows(window, "Search settings")));
+    session.write("0000");
+    session.press("enter");
+    session.until("the refusal", |window, _| shows(window, "That PIN is wrong."));
+    session.write("2580");
+    session.press("enter");
+    session
+        .until("the same place", |window, cx| shows(window, "Settings") && stores(cx).router.read(cx).place().playlist_id() == Some("LM"));
+    assert!(session.on_window(|_, cx| stores(cx).player.read(cx).is_playing()));
+
+    // A new window is covered too, and another profile isn't
+    session.click("Profile: Kid");
+    session.click("Lock now");
+    session.until("the lock", |window, _| shows(window, "Unlock"));
+    session.reopen().await;
+    session.until("the lock", |window, _| shows(window, "Unlock") && !shows(window, "Settings"));
+    session.click("Open Local");
+    session.until("the first profile", |window, cx| shows(window, "Profile: Local") && shows(window, "Play Kettle") && queue(cx).len() > 5);
+
+    session.click("Profile: Local");
+    session.click("Manage profiles…");
+    session.click("More about Kid");
+    session.click("Delete…");
+    session.click("Delete");
+    session.until("only one", |_, cx| stores(cx).profiles.read(cx).all().len() == 1);
 }

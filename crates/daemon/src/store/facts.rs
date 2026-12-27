@@ -1,12 +1,14 @@
 //! Songs, albums, artists and playlists, as far as the server told about them.
 use avocado_library::{Album, Artist, Link, Playlist, Song};
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Type};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Store;
 
 /// Found in the answers of a server. What a page leaves out stays as it was known before.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Facts {
     pub songs: Vec<Song>,
     pub albums: Vec<Album>,
@@ -75,56 +77,67 @@ pub(super) fn write(connection: &mut Connection, facts: &Facts) -> rusqlite::Res
 }
 
 fn song(connection: &Connection, video_id: &str) -> rusqlite::Result<Option<Song>> {
-    let mut query = connection.prepare_cached("SELECT * FROM song WHERE video_id = ?1")?;
-    let read = |row: &Row| {
-        let (album, id): (Option<String>, Option<String>) = (row.get(4)?, row.get(5)?);
-        Ok(Song {
-            video_id: row.get(0)?,
-            title: row.get(1)?,
-            seconds: row.get(2)?,
-            artists: artists(row, 3)?,
-            album: album.map(|name| Link { name, id }),
-            year: row.get(6)?,
-            cover: cover(row, 7)?,
-            explicit: row.get(8)?,
-        })
-    };
-    query.query_row([video_id], read).optional()
+    connection.prepare_cached("SELECT * FROM song WHERE video_id = ?1")?.query_row([video_id], read_song).optional()
+}
+fn read_song(row: &Row) -> rusqlite::Result<Song> {
+    let (album, id): (Option<String>, Option<String>) = (row.get(4)?, row.get(5)?);
+    Ok(Song {
+        video_id: row.get(0)?,
+        title: row.get(1)?,
+        seconds: row.get(2)?,
+        artists: artists(row, 3)?,
+        album: album.map(|name| Link { name, id }),
+        year: row.get(6)?,
+        cover: cover(row, 7)?,
+        explicit: row.get(8)?,
+    })
 }
 fn album(connection: &Connection, playlist_id: &str) -> rusqlite::Result<Option<Album>> {
-    let mut query = connection.prepare_cached("SELECT * FROM album WHERE playlist_id = ?1")?;
-    let read = |row: &Row| {
-        Ok(Album {
-            playlist_id: row.get(0)?,
-            id: row.get(1)?,
-            title: row.get(2)?,
-            year: row.get(3)?,
-            artists: artists(row, 4)?,
-            cover: cover(row, 5)?,
-        })
-    };
-    query.query_row([playlist_id], read).optional()
+    connection.prepare_cached("SELECT * FROM album WHERE playlist_id = ?1")?.query_row([playlist_id], read_album).optional()
+}
+fn read_album(row: &Row) -> rusqlite::Result<Album> {
+    Ok(Album {
+        playlist_id: row.get(0)?,
+        id: row.get(1)?,
+        title: row.get(2)?,
+        year: row.get(3)?,
+        artists: artists(row, 4)?,
+        cover: cover(row, 5)?,
+    })
 }
 fn artist(connection: &Connection, id: &str) -> rusqlite::Result<Option<Artist>> {
-    let mut query = connection.prepare_cached("SELECT * FROM artist WHERE id = ?1")?;
-    let read = |row: &Row| Ok(Artist { id: row.get(0)?, name: row.get(1)?, audience: row.get(2)?, cover: cover(row, 3)? });
-    query.query_row([id], read).optional()
+    connection.prepare_cached("SELECT * FROM artist WHERE id = ?1")?.query_row([id], read_artist).optional()
+}
+fn read_artist(row: &Row) -> rusqlite::Result<Artist> {
+    Ok(Artist { id: row.get(0)?, name: row.get(1)?, audience: row.get(2)?, cover: cover(row, 3)? })
 }
 fn playlist(connection: &Connection, id: &str) -> rusqlite::Result<Option<Playlist>> {
-    let mut query = connection.prepare_cached("SELECT * FROM playlist WHERE id = ?1")?;
-    let read = |row: &Row| {
-        Ok(Playlist {
-            id: row.get(0)?,
-            title: row.get(1)?,
-            description: row.get(2)?,
-            owner: row.get(3)?,
-            count: row.get(4)?,
-            cover: cover(row, 5)?,
-            shared: true,
-            ..Playlist::default()
-        })
-    };
-    query.query_row([id], read).optional()
+    connection.prepare_cached("SELECT * FROM playlist WHERE id = ?1")?.query_row([id], read_playlist).optional()
+}
+fn read_playlist(row: &Row) -> rusqlite::Result<Playlist> {
+    Ok(Playlist {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        description: row.get(2)?,
+        owner: row.get(3)?,
+        count: row.get(4)?,
+        cover: cover(row, 5)?,
+        shared: true,
+        ..Playlist::default()
+    })
+}
+
+/// Everything there is.
+pub(super) fn all(connection: &Connection) -> rusqlite::Result<Facts> {
+    fn rows<T>(connection: &Connection, table: &str, read: fn(&Row) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
+        connection.prepare(&format!("SELECT * FROM {table} ORDER BY 1"))?.query_map([], read)?.collect()
+    }
+    Ok(Facts {
+        songs: rows(connection, "song", read_song)?,
+        albums: rows(connection, "album", read_album)?,
+        artists: rows(connection, "artist", read_artist)?,
+        playlists: rows(connection, "playlist", read_playlist)?,
+    })
 }
 
 /// Whether nothing is missing that a page would show.

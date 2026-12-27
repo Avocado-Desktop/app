@@ -12,7 +12,9 @@ use avocado_daemon::{
     Options,
     client::Client,
     instance::{Address, Paths},
-    protocol::{Command, Event, Preference, Preferences, QueueState, Repeat, Status},
+    protocol::{
+        Color, Command, Cover, Event, Pin, Preference, Preferences, ProfileRequest, ProfilesState, QueueState, Repeat, StartPage, Status,
+    },
     serve,
 };
 use avocado_innertube::{
@@ -89,6 +91,7 @@ struct Window {
     loaded: bool,
     fullscreen: bool,
     preferences: Preferences,
+    profiles: Arc<ProfilesState>,
 }
 impl Window {
     async fn open(running: &Running) -> Self {
@@ -102,11 +105,12 @@ impl Window {
             loaded: false,
             fullscreen: false,
             preferences: Preferences::default(),
+            profiles: Arc::default(),
         };
         // Zero until the first status
         window.until("the first status", |window| window.status.volume > 0.).await;
         // The last of what a new window is told
-        while !matches!(window.events.recv().await, Some(Event::Preferences(preferences)) if { window.preferences = preferences; true }) {}
+        window.until("the profiles", |window| !window.profiles.profiles.is_empty()).await;
         window
     }
     fn send(&self, command: Command) {
@@ -122,6 +126,7 @@ impl Window {
                     Event::Loaded => self.loaded = true,
                     Event::Fullscreen(on) => self.fullscreen = on,
                     Event::Preferences(preferences) => self.preferences = preferences,
+                    Event::Profiles(profiles) => self.profiles = profiles,
                     Event::Tabs(_) | Event::Components(_) | Event::Show { .. } | Event::Quit => {}
                 }
             }
@@ -362,17 +367,28 @@ async fn the_queue_is_there_again_after_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_queue_from_before_profiles_is_taken_over() {
+async fn what_was_there_before_profiles_is_taken_over() {
     let mut running = start().await;
     let mut window = Window::open(&running).await;
-    // One that can't be read is no obstacle
-    let file = running.paths.data.join("queue-live.json");
+    window.send(playlist());
+    window.until("a queue", |window| window.loaded).await;
+    let queue = json!({ "position": 12., "queue": { "songs": [], "nonsense": true } }).to_string();
     window.send(Command::Quit);
     running.ended().await;
-    fs::write(&file, r#"{ "position": 1, "queue": { "songs": [] } }"#).unwrap();
+    let Paths { data, config, .. } = running.paths.clone();
+    fs::remove_file(running.paths.profiles()).unwrap();
+    fs::remove_dir_all(data.join("profiles")).unwrap();
+    // One that can't be read is no obstacle
+    fs::write(data.join("queue-live.json"), queue).unwrap();
+    let old = json!({ "volume": 40., "muted": true, "autoplay": false, "preferences": { "crossfade": 8, "keep_playing": false } });
+    fs::write(config.join("settings.json"), old.to_string()).unwrap();
+    fs::write(config.join("window.json"), r#"{ "mini_guide": true, "start": "Explore" }"#).unwrap();
     running.restart().await;
-    window = Window::open(&running).await;
-    assert!(window.queue.items.is_empty() && !file.exists());
+    let window = Window::open(&running).await;
+    assert!(window.queue.items.is_empty() && !data.join("queue-live.json").exists());
+    assert_eq!((window.status.volume, window.status.autoplay), (40., false));
+    let Preferences { crossfade, keep_playing, start, .. } = window.preferences;
+    assert_eq!((crossfade, keep_playing, start), (8, false, StartPage::Explore));
 }
 
 /// The catalog, with a cable that can be pulled.
@@ -438,4 +454,131 @@ async fn the_library_is_kept_here_and_works_offline() {
     // It plays, too
     window.send(Command::Load(WatchEndpoint { playlist_id: Some("LM".into()), ..WatchEndpoint::default() }));
     window.until("the liked songs", |window| window.loaded && window.order() == [SONG]).await;
+}
+
+fn pin(pin: &str) -> Pin {
+    Pin(pin.into())
+}
+/// The home page of nothing: whether pages can be had at all.
+async fn sees_pages(running: &Running) -> bool {
+    running.client.post("browse", json!({ "browseId": "VLLM" })).await.is_ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn profiles_keep_everything_apart() {
+    let mut running = start().await;
+    let mut window = Window::open(&running).await;
+    let local = window.profiles.current.clone();
+    assert_eq!((window.profiles.profiles.len(), &window.profiles.cover), (1, &None));
+    let ask = async |running: &Running, request: ProfileRequest| running.client.profiles(&request).await;
+    let like = json!({ "target": { "videoId": SONG } });
+    let likes = async |running: &Running| {
+        let page = running.client.post("browse", json!({ "browseId": "VLLM" })).await.unwrap();
+        page.to_string().contains(SONG)
+    };
+    running.client.post("like/like", like).await.unwrap();
+    window.send(Command::Prefer(Preference::Crossfade(6)));
+    window.send(playlist());
+    window.until("a queue", |window| window.loaded).await;
+    let order: Vec<_> = window.order().iter().map(|id| id.to_string()).collect();
+
+    ask(&running, ProfileRequest::Create { name: " Kid ".into(), color: Color::Pink }).await.unwrap();
+    window.until("an empty profile", |window| window.profiles.current != local && window.queue.items.is_empty()).await;
+    assert_eq!(window.profiles.profiles[1].name, "Kid");
+    assert_eq!(window.preferences.crossfade, 0);
+    assert!(!window.status.playing && !likes(&running).await);
+    let refused = ask(&running, ProfileRequest::Create { name: "kid".into(), color: Color::Pink }).await.unwrap_err();
+    assert_eq!(refused.to_string(), "There already is a profile called “kid”.");
+
+    ask(&running, ProfileRequest::Open(local.clone())).await.unwrap();
+    window.until("the first again", |window| window.profiles.current == local && !window.queue.items.is_empty()).await;
+    assert_eq!(window.order(), order);
+    assert!(likes(&running).await && !window.status.playing);
+    assert_eq!(window.preferences.crossfade, 6);
+
+    // A copy, with the same things in it
+    let file = ask(&running, ProfileRequest::Export).await.unwrap();
+    assert_eq!(file["library"]["likes"][0]["id"], SONG);
+    assert!(ask(&running, ProfileRequest::Import(json!({ "avocado": 1 }))).await.is_err());
+    ask(&running, ProfileRequest::Import(file)).await.unwrap();
+    window.until("the copy", |window| window.profiles.profiles.len() == 3).await;
+    assert_eq!(window.profiles.profiles[2].name, "Local 2");
+    let copy = window.profiles.current.clone();
+    assert!(copy == window.profiles.profiles[2].id && likes(&running).await);
+
+    // The last one is opened at the next start, and deleting the open one leads to another
+    window.send(Command::Quit);
+    running.restart().await;
+    let mut window = Window::open(&running).await;
+    assert_eq!(window.profiles.current, copy);
+    ask(&running, ProfileRequest::Delete(copy.clone())).await.unwrap();
+    window.until("the first once more", |window| window.profiles.current == local && window.profiles.profiles.len() == 2).await;
+    assert!(!running.paths.profile(&copy).exists() && running.paths.profile(&local).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pin_covers_everything_but_the_music() {
+    let mut running = start().await;
+    let mut window = Window::open(&running).await;
+    let ask = async |running: &Running, request: ProfileRequest| running.client.profiles(&request).await;
+    running.client.post("playlist/create", json!({ "title": "Secret wishes", "videoIds": [SONG] })).await.unwrap();
+    assert!(ask(&running, ProfileRequest::Lock).await.is_err(), "there is nothing to unlock it with");
+    assert!(ask(&running, ProfileRequest::SetPin { old: None, new: Some(pin("12")) }).await.is_err());
+    ask(&running, ProfileRequest::SetPin { old: None, new: Some(pin("2580")) }).await.unwrap();
+    window.until("the PIN", |window| window.profiles.profiles[0].has_pin).await;
+    window.send(playlist());
+    window.until("a queue", |window| window.loaded && window.status.has_next).await;
+    let current = window.status.current;
+
+    ask(&running, ProfileRequest::Lock).await.unwrap();
+    window.until("the cover", |window| window.profiles.cover == Some(Cover::Pin)).await;
+    assert!(!sees_pages(&running).await);
+    assert!(ask(&running, ProfileRequest::Export).await.is_err());
+    assert!(ask(&running, ProfileRequest::SetPin { old: Some(pin("2580")), new: None }).await.is_err());
+    window.send(Command::Remove(current.unwrap()));
+    window.send(Command::SkipNext);
+    window.until("the next song", |window| window.status.current != current).await;
+    assert_eq!(window.queue.items[0].id, current.unwrap(), "it wasn't removed");
+    let wrong = ask(&running, ProfileRequest::Unlock(pin("2581"))).await.unwrap_err();
+    assert_eq!(wrong.to_string(), "That PIN is wrong.");
+    ask(&running, ProfileRequest::Unlock(pin("2580"))).await.unwrap();
+    window.until("no cover", |window| window.profiles.cover.is_none()).await;
+    assert!(sees_pages(&running).await);
+
+    // After a restart it is closed, and its files say nothing
+    window.send(Command::Quit);
+    running.restart().await;
+    let window = Window::open(&running).await;
+    assert!(window.profiles.cover == Some(Cover::Pin) && window.queue.items.is_empty() && !sees_pages(&running).await);
+    let local = window.profiles.current.clone();
+    let file = fs::read(running.paths.profile(&local)).unwrap();
+    assert!(!file.starts_with(b"SQLite") && !file.windows(6).any(|part| part == b"Secret"));
+
+    // Guessing gets slow, also over a restart
+    for _ in 0..3 {
+        assert_eq!(ask(&running, ProfileRequest::Unlock(pin("0000"))).await.unwrap_err().to_string(), "That PIN is wrong.");
+    }
+    window.send(Command::Quit);
+    running.restart().await;
+    let mut window = Window::open(&running).await;
+    let slow = ask(&running, ProfileRequest::Unlock(pin("2580"))).await.unwrap_err().to_string();
+    assert!(slow.starts_with("Too many wrong PINs."), "{slow}");
+    // Which is in nobody else's way
+    ask(&running, ProfileRequest::Create { name: "Other".into(), color: Color::Blue }).await.unwrap();
+    window.until("another profile", |window| window.profiles.cover.is_none()).await;
+    assert!(sees_pages(&running).await);
+    ask(&running, ProfileRequest::Open(local.clone())).await.unwrap();
+    sleep(Duration::from_secs(5)).await;
+    ask(&running, ProfileRequest::Unlock(pin("2580"))).await.unwrap();
+    window.until("the queue", |window| window.profiles.cover.is_none() && window.queue.items.len() > 2).await;
+    let guide = running.client.post("guide", json!({})).await.unwrap().to_string();
+    assert!(guide.contains("Secret wishes"));
+
+    // Another PIN, and none
+    let set = |old: &str, new: Option<&str>| ProfileRequest::SetPin { old: Some(pin(old)), new: new.map(pin) };
+    assert!(ask(&running, set("9999", None)).await.is_err());
+    ask(&running, set("2580", Some("abcde"))).await.unwrap();
+    ask(&running, set("abcde", None)).await.unwrap();
+    assert!(fs::read(running.paths.profile(&local)).unwrap().starts_with(b"SQLite"));
+    assert!(running.client.post("guide", json!({})).await.unwrap().to_string().contains("Secret wishes"));
 }

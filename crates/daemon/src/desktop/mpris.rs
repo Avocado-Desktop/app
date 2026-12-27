@@ -100,7 +100,9 @@ struct MaybePlaylist {
 
 impl Desk {
     fn now(&self) -> Now {
-        self.now.borrow().clone()
+        let now = self.now.borrow().clone();
+        // Only the song that plays is told then
+        if now.locked { Now { queue: Arc::default(), tabs: Arc::default(), ..now } } else { now }
     }
     fn library(&self) -> std::sync::RwLockReadGuard<'_, Library> {
         self.library.read().unwrap_or_else(|e| e.into_inner())
@@ -120,7 +122,9 @@ impl Desk {
         let byline = Byline::of(song);
         put("mpris:trackid", ObjectPath::from(track(song.id)).into());
         put("xesam:title", song.text("title").into());
-        put("xesam:url", self.backend.link(&format!("/watch?v={}", song.video_id)).into());
+        if let Some(session) = self.backend.session() {
+            put("xesam:url", session.link(&format!("/watch?v={}", song.video_id)).into());
+        }
         if seconds > 0. {
             put("mpris:length", microseconds(seconds).into());
         }
@@ -530,6 +534,14 @@ impl Follower {
                             self.desk.library.write().unwrap_or_else(|e| e.into_inner()).lyrics = Some((video_id, words));
                         }
                     }
+                    Ok(Edit::Profile) => {
+                        {
+                            let mut library = self.desk.library.write().unwrap_or_else(|e| e.into_inner());
+                            library.ratings.clear();
+                            library.lyrics = None;
+                        }
+                        self.reload_playlists().await;
+                    }
                     Ok(Edit::Playlists) | Err(RecvError::Lagged(_)) => self.reload_playlists().await,
                     Err(RecvError::Closed) => return,
                 },
@@ -677,7 +689,8 @@ pub async fn cover(url: Option<&str>, folder: &Path) -> Option<String> {
 /// The library's playlists, as the side bar lists them.
 async fn playlists(backend: &Backend, covers: &Path) -> Vec<Playlist> {
     let mut playlists = vec![];
-    for playlist in backend.playlists().await {
+    let Some(session) = backend.unlocked() else { return playlists };
+    for playlist in session.playlists().await {
         let largest = playlist.cover.pointer("/thumbnails").and_then(Value::as_array).and_then(|sizes| sizes.last()?.get("url")?.as_str());
         let icon = cover(largest, covers).await.unwrap_or_default();
         playlists.push(Playlist { path: playlist_path(&playlist.id), name: playlist.title, icon });
@@ -720,7 +733,13 @@ mod tests {
     use avocado_testkit::Catalog;
 
     use super::*;
-    use crate::{components::Components, instance::Paths, settings::Settings, store::Store};
+    use crate::{
+        components::Components,
+        instance::Paths,
+        profiles::Profiles,
+        protocol::{Pin, ProfileRequest},
+        settings::Settings,
+    };
 
     const PLAYLIST: &str = "PLinboxzero";
     const SONG: &str = "1hjkiss1nvf";
@@ -736,6 +755,7 @@ mod tests {
         signals: MessageStream,
         player: Handle,
         backend: Arc<Backend>,
+        profiles: Arc<Profiles>,
         _served: Connection,
         _home: TempDir,
     }
@@ -758,17 +778,17 @@ mod tests {
 
             let home = tempfile::tempdir().unwrap();
             let paths = Paths::inside(home.path());
-            let store = Arc::new(Store::open(&paths.server("catalog"), &paths.profile("local")).unwrap());
-            let backend = Arc::new(Backend::new(Arc::new(Catalog::new()), Components::open(paths.components(), None), store));
+            let backend = Arc::new(Backend::new(Components::open(paths.components(), None)));
             let mut settings = Settings::default();
             settings.muted = true;
             let player = crate::player::Player::start(backend.clone(), settings).unwrap();
+            let profiles = Profiles::start(paths.clone(), Arc::new(Catalog::new()), backend.clone(), player.clone()).await.unwrap();
             let served =
                 start(Builder::address(address.as_str()), player.clone(), backend.clone(), paths.cache.join("covers")).await.unwrap();
             let client = Builder::address(address.as_str()).build().await.unwrap();
             let rule = zbus::MatchRule::builder().msg_type(Kind::Signal).path(PATH).build().unwrap();
             let signals = MessageStream::for_match_rule(rule, &client, std::num::NonZero::new(1000)).await.unwrap();
-            Self { bus, address, client, signals, player, backend, _served: served, _home: home }
+            Self { bus, address, client, signals, player, backend, profiles, _served: served, _home: home }
         }
         async fn on(&self, interface: &str) -> zbus::Proxy<'static> {
             let builder = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&self.client);
@@ -983,6 +1003,40 @@ mod tests {
         assert_eq!(steps(&[1, 2, 3], &[1, 9, 3, 8]), Some((vec![2], vec![1, 3])));
         assert_eq!(steps(&[1, 2, 3], &[3, 2, 1]), None, "another order");
         assert_eq!(steps(&[1, 2], &[3, 4]), None, "nothing is left");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_locked_profile_shows_only_its_song() {
+        let mut session = Session::start().await;
+        let (list, playlists, player) = (session.on(".TrackList").await, session.on(".Playlists").await, session.on(".Player").await);
+        session.load().await;
+        let pin = Some(Pin("2580".into()));
+        session.profiles.obey(ProfileRequest::SetPin { old: None, new: pin }).await.unwrap();
+        session.profiles.obey(ProfileRequest::Lock).await.unwrap();
+        session.told("PlaylistCount", 0u32).await;
+        assert!(list.get_property::<Vec<OwnedObjectPath>>("Tracks").await.unwrap().is_empty());
+        assert!(player.get_property::<Answer>("Metadata").await.unwrap().contains_key("xesam:title"));
+        player.call::<_, _, ()>("Next", &()).await.unwrap();
+        session.profiles.obey(ProfileRequest::Unlock(Pin("2580".into()))).await.unwrap();
+        session.told("PlaylistCount", 1u32).await;
+        assert!(list.get_property::<Vec<OwnedObjectPath>>("Tracks").await.unwrap().len() > 3);
+        assert_eq!(playlists.get_property::<u32>("PlaylistCount").await.unwrap(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_profile_is_locked_together_with_the_screen() {
+        let mut session = Session::start().await;
+        let bus = Builder::address(session.address.as_str()).build().await.unwrap();
+        crate::desktop::screen::follow(bus, session.profiles.clone());
+        let pin = Some(Pin("2580".into()));
+        session.profiles.obey(ProfileRequest::SetPin { old: None, new: pin }).await.unwrap();
+        // It may not listen yet
+        while session.profiles.state().borrow().cover.is_none() {
+            let interface = "org.freedesktop.ScreenSaver";
+            session.client.emit_signal(None::<&str>, "/ScreenSaver", interface, "ActiveChanged", &true).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        session.told("PlaylistCount", 0u32).await;
     }
 
     #[test]

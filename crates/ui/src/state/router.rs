@@ -74,6 +74,13 @@ impl Router {
     pub fn at(place: Place) -> Self {
         Self { entries: vec![Entry { visit: 0, place, watching: false }], at: 0, last: 0 }
     }
+    /// Forgets where the listener was. Visits are still counted on, so that none is taken for an older one.
+    pub fn restart(&mut self, place: Place, cx: &mut Context<Self>) {
+        self.last += 1;
+        self.entries = vec![Entry { visit: self.last, place, watching: false }];
+        self.at = 0;
+        cx.notify();
+    }
     /// For one that was read from somewhere.
     pub fn is_sound(&self) -> bool {
         self.at < self.entries.len() && self.entries.iter().all(|entry| entry.visit <= self.last)
@@ -161,6 +168,17 @@ mod tests {
             assert!(router.can_go_forward());
             router.back(cx);
             assert!(router.place().is_home());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn no_visit_is_counted_twice(cx: &mut TestAppContext) {
+        let router = cx.new(|_| Router::at(Place::home()));
+        router.update(cx, |router, cx| {
+            router.go(Place::browse(EXPLORE), cx);
+            let visit = router.visit();
+            router.restart(Place::home(), cx);
+            assert!(router.visit() > visit && !router.can_go_back() && !router.can_go_forward());
         });
     }
 

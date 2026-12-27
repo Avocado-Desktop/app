@@ -29,6 +29,11 @@ impl Library {
     pub fn ratings(&self) -> &Ratings {
         &self.ratings
     }
+    /// Those of another profile are none of its business.
+    pub fn forget(&mut self, cx: &mut Context<Self>) {
+        self.ratings.clear();
+        cx.notify();
+    }
     pub fn status(&self, button: &LikeButtonRenderer) -> LikeStatus {
         self.rating(button.target.video_id.as_deref()).unwrap_or(button.like_status)
     }

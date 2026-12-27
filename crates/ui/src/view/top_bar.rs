@@ -32,6 +32,7 @@ use super::{
     items::{RowLook, row},
     menu::menu_item,
     parts::{Round, disabled, round},
+    profiles::profile_button,
     text::rich,
 };
 use crate::{
@@ -91,6 +92,7 @@ impl TopBar {
         .detach();
         cx.observe(&stores.player, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.prefs, |_, _, cx| cx.notify()).detach();
+        cx.observe(&stores.profiles, |_, _, cx| cx.notify()).detach();
         Self { input, suggestions: vec![], open: false, asking: None, solid: false, loading: false }
     }
     pub fn set(&mut self, solid: bool, loading: bool, cx: &mut Context<Self>) {
@@ -98,6 +100,12 @@ impl TopBar {
             (self.solid, self.loading) = (solid, loading);
             cx.notify();
         }
+    }
+    /// For another listener.
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.suggestions.clear();
+        self.close(cx);
     }
     pub fn text(&self, cx: &App) -> SharedString {
         self.input.read(cx).value()
@@ -288,7 +296,7 @@ impl Render for TopBar {
 
         let left = if mini { LOGO_END } else { guide };
         // As far left as it can go beside the arrows; over the results on a search page; else where pages start
-        let controls = 176.;
+        let controls = 220.;
         let start = if search {
             guide + metrics.search_gutter()
         } else if mini && width < 1150. {
@@ -363,7 +371,8 @@ impl Render for TopBar {
                                 div().absolute().left(u(start - INSET - HISTORY + 4.)).flex().gap_1().child(step_back).child(step_forward),
                             )
                             .child(div().absolute().left(u(start - INSET)).w(u(field_width)).child(self.field(field_width, window, cx)))
-                            .child(self.more(cx)),
+                            .child(self.more(cx))
+                            .children(profile_button(cx)),
                     )
                     .children(window_controls(Side::Right, window, cx)),
             )
@@ -372,17 +381,17 @@ impl Render for TopBar {
 }
 
 #[derive(Clone, Copy)]
-enum Side {
+pub enum Side {
     Left,
     Right,
 }
 #[cfg(not(target_os = "linux"))]
-fn window_controls(_: Side, _: &Window, _: &App) -> Option<Div> {
+pub fn window_controls(_: Side, _: &Window, _: &App) -> Option<Div> {
     None
 }
 /// Those that the desktop wants on this side, unless it draws them itself.
 #[cfg(target_os = "linux")]
-fn window_controls(side: Side, window: &Window, cx: &App) -> Option<Div> {
+pub fn window_controls(side: Side, window: &Window, cx: &App) -> Option<Div> {
     if !matches!(window.window_decorations(), Decorations::Client { .. }) {
         return None;
     }

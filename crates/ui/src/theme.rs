@@ -1,4 +1,5 @@
 //! Colours, type and the measures that depend on the window's width.
+use avocado_daemon::protocol::Color;
 use gpui_kit::{
     App, FontWeight, Hsla, Rems, Styled, Window,
     component::{ActiveTheme, Theme, ThemeMode, window_paddings},
@@ -68,6 +69,18 @@ pub fn apply(cx: &mut App) {
         theme.drag_border = color(0xd8fc05);
         theme.overlay = hsla(0., 0., 0., 0.6);
     });
+}
+
+/// Each is dark enough for white text on it.
+pub fn color_of(color: Color) -> Hsla {
+    Hsla::from(rgb(match color {
+        Color::Green => 0x15803d,
+        Color::Blue => 0x2563eb,
+        Color::Violet => 0x7c3aed,
+        Color::Pink => 0xbe185d,
+        Color::Red => 0xb91c1c,
+        Color::Orange => 0xc2410c,
+    }))
 }
 
 /// Behind something drawn over a picture.

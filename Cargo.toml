@@ -16,9 +16,11 @@ avocado-testkit = { path = "crates/testkit" }
 avocado-ui = { path = "crates/ui" }
 
 anyhow = "1"
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 bytes = "1"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 flate2 = "1"

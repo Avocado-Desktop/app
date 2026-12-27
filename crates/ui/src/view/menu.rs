@@ -84,10 +84,14 @@ fn entry_of(node: &Renderer, cx: &App) -> Option<Entry> {
 
 /// One row of any menu.
 pub fn menu_item(label: impl Into<SharedString>, icon: Option<&str>) -> PopupMenuItem {
-    let (label, icon) = (label.into(), icon.map(str::to_owned));
+    let icon = icon.map(str::to_owned);
+    item_with(label, move |_| icon.as_deref().and_then(|icon| find_icon(icon, 20.)).map(IntoElement::into_any_element))
+}
+/// The same with another picture, 20 pixels wide.
+pub fn item_with(label: impl Into<SharedString>, picture: impl Fn(&App) -> Option<AnyElement> + 'static) -> PopupMenuItem {
+    let label = label.into();
     let name = label.clone();
-    PopupMenuItem::element(move |window, _| {
-        let picture = icon.as_deref().and_then(|icon| find_icon(icon, 20.));
+    PopupMenuItem::element(move |window, cx| {
         let height = if window.viewport_size().height < px(700.) { 36. } else { 44. };
         div()
             .flex()
@@ -95,7 +99,7 @@ pub fn menu_item(label: impl Into<SharedString>, icon: Option<&str>) -> PopupMen
             .gap_4()
             .h(u(height))
             .px_2()
-            .child(div().size_5().flex_none().children(picture))
+            .child(div().size_5().flex_none().children(picture(cx)))
             .child(div().min_w_0().truncate().child(label.clone()))
     })
     .accessibility_label(name)

@@ -32,8 +32,8 @@ pub fn run(client: Client, runtime: Runtime) -> Result<()> {
     let prefs = Paths::find()?.config.join("window.json");
     let last = api.clone();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
-        let restored = api.restore();
-        install(api, prefs, restored.as_ref(), cx);
+        let restored = api.welcome();
+        install(api, prefs, &restored, cx);
         let options = WindowOptions {
             window_bounds: Some(bounds(cx)),
             window_min_size: Some(size(px(720.), px(480.))),
@@ -59,13 +59,13 @@ fn bounds(cx: &App) -> WindowBounds {
     if last.is_some_and(|last| last.maximized) { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }
 }
 
-fn install(api: Api, prefs: PathBuf, restored: Option<&Restored>, cx: &mut App) {
+fn install(api: Api, prefs: PathBuf, restored: &Restored, cx: &mut App) {
     gpui_kit::init(cx);
     if let Err(error) = assets::add_fonts(cx) {
         tracing::warn!("The typefaces could not be loaded: {error:#}");
     }
     cx.set_http_client(Arc::new(api.clone()));
-    Stores::install(api, Prefs::load(prefs), restored.map(|restored| &restored.position), cx);
+    Stores::install(api, Prefs::load(prefs), restored, cx);
     theme::apply(cx);
     actions::bind_keys(cx);
 }

@@ -16,7 +16,7 @@ use super::{
 use crate::{
     actions::{dispatch, send},
     assets::find_icon,
-    state::{LibraryEvent, Place, stores, toast},
+    state::{LibraryEvent, Place, ProfilesEvent, stores, toast},
     theme::{Metrics, TOP_BAR, u},
 };
 
@@ -72,6 +72,15 @@ impl Guide {
             LibraryEvent::Edited => this.load(cx),
         })
         .detach();
+        cx.subscribe(&stores.profiles, |this, _, event, cx| match event {
+            ProfilesEvent::Switched => {
+                this.sections.clear();
+                this.load(cx);
+            }
+            ProfilesEvent::Uncovered if this.sections.is_empty() => this.load(cx),
+            ProfilesEvent::Covered | ProfilesEvent::Uncovered => {}
+        })
+        .detach();
         let mut this = Self { sections: vec![], request: 0 };
         this.load(cx);
         this
@@ -79,6 +88,9 @@ impl Guide {
     pub fn load(&mut self, cx: &mut Context<Self>) {
         self.request += 1;
         let request = self.request;
+        if stores(cx).profiles.read(cx).cover().is_some() {
+            return;
+        }
         let answer = stores(cx).api.post::<GuideResponse>("guide", json!({}));
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
@@ -88,6 +100,7 @@ impl Guide {
                     cx.notify();
                 }
                 Ok(_) => {}
+                Err(_) if this.request != request => {}
                 Err(_) => toast("The sidebar could not be loaded.", cx),
             });
         })

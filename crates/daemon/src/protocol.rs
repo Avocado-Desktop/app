@@ -1,5 +1,5 @@
 //! What goes over the WebSocket: commands one way, events the other. Pages go over HTTP, in the InnerTube format.
-use std::{sync::Arc, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 use avocado_innertube::{LikeTarget, WatchEndpoint};
 use serde::{Deserialize, Serialize};
@@ -87,6 +87,7 @@ pub enum Event {
     Tabs(Arc<Tabs>),
     Components(Arc<ComponentsState>),
     Preferences(Preferences),
+    Profiles(Arc<ProfilesState>),
     /// A new queue was loaded on request.
     Loaded,
     Toast(String),
@@ -176,7 +177,7 @@ pub const LONGEST_CROSSFADE: u8 = 12;
 pub struct Preferences {
     /// The queue is there again after a restart.
     pub resume: bool,
-    /// Without a window too.
+    /// Without a window too. The only one that all profiles share.
     pub keep_playing: bool,
     /// A notification for each song.
     pub notify: bool,
@@ -184,10 +185,11 @@ pub struct Preferences {
     pub even_loudness: bool,
     /// Seconds in which a song goes over into the next one. 0 for not at all.
     pub crossfade: u8,
+    pub start: StartPage,
 }
 impl Default for Preferences {
     fn default() -> Self {
-        Self { resume: true, keep_playing: true, notify: false, even_loudness: true, crossfade: 0 }
+        Self { resume: true, keep_playing: true, notify: false, even_loudness: true, crossfade: 0, start: StartPage::Home }
     }
 }
 /// A change to one of the [`Preferences`].
@@ -199,6 +201,104 @@ pub enum Preference {
     EvenLoudness(bool),
     /// Up to [`LONGEST_CROSSFADE`].
     Crossfade(u8),
+    Start(StartPage),
+}
+
+/// The page that a new window shows, unless it can go on where the last one was closed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartPage {
+    #[default]
+    Home,
+    Explore,
+    Library,
+}
+
+/// What a new window needs before it shows anything.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Welcome {
+    /// Where the last one was closed.
+    pub view: Option<View>,
+    pub start: StartPage,
+    pub profiles: Arc<ProfilesState>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProfilesState {
+    /// Empty only before the first is told.
+    pub profiles: Vec<Profile>,
+    /// The id of one of them.
+    pub current: String,
+    pub cover: Option<Cover>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub color: Color,
+    pub has_pin: bool,
+}
+/// Why nothing of the current profile can be seen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Cover {
+    /// It wants its PIN.
+    Pin,
+    /// It could not be opened.
+    Problem(String),
+}
+/// To tell profiles apart at a glance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Color {
+    #[default]
+    Green,
+    Blue,
+    Violet,
+    Pink,
+    Red,
+    Orange,
+}
+impl Color {
+    pub const ALL: [Self; 6] = [Self::Green, Self::Blue, Self::Violet, Self::Pink, Self::Red, Self::Orange];
+}
+
+pub const SHORTEST_PIN: usize = 4;
+/// Never shown, not even in a log.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pin(pub String);
+impl fmt::Debug for Pin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Pin(…)")
+    }
+}
+
+/// Unlike a [`Command`], each has an answer: whether it worked, and why not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProfileRequest {
+    /// Pauses, and goes over to another one. If that has a PIN, it stays covered until [`Unlock`](Self::Unlock).
+    Open(String),
+    Lock,
+    /// The current one.
+    Unlock(Pin),
+    /// An empty one, which is opened.
+    Create {
+        name: String,
+        color: Color,
+    },
+    Change {
+        id: String,
+        name: String,
+        color: Color,
+    },
+    /// Of the current one. `old` is needed if it has one, and without `new` it has none afterwards.
+    SetPin {
+        old: Option<Pin>,
+        new: Option<Pin>,
+    },
+    /// With everything in it.
+    Delete(String),
+    /// Answers with the library of the current one.
+    Export,
+    /// Into a new one, which is opened.
+    Import(Value),
 }
 
 /// About the programs that find songs, which are installed apart from this one. They are told apart by their ids.

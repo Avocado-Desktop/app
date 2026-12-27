@@ -66,6 +66,20 @@ Home starts with "Listen again" once you have played something: a song counts af
 Pages you have visited are kept too, for an hour (Home and Explore) up to 30 days (lyrics). Without a network, they
 open even when they are older than that. Only information is kept: covers and songs still need the network.
 
+### Profiles
+
+Several people, or several tastes, can share one Avocado. Each profile has its own library, queue, repeat, autoplay, crossfade,
+notifications and starting page. Volume, components and what happens when the window closes are the same for all. The
+picture at the top right switches between them, which pauses the music and keeps the queue for next time.
+
+A profile can have a PIN. Its files are then encrypted ([SQLCipher](https://www.zetetic.net/sqlcipher/), with a key that
+only the PIN opens), and Avocado asks for it after a start, after "Lock now", and after your screen was locked. The music goes on while
+a profile is locked, and can be paused and skipped. Wrong PINs make you wait longer each time.
+
+- **A forgotten PIN can't be reset.** Settings → Profiles can export a library to a file, which isn't encrypted, and import it as a new profile.
+- It is meant to keep out the people around you. Someone who copies the files and has time can try out all short PINs.
+- What was looked at before the PIN was set can still be in the cache that profiles without one share.
+
 ### Components
 
 Where a song can be downloaded changes whenever YouTube does, so finding that out isn't part of the app. Small programs
@@ -99,7 +113,7 @@ To try out another list, set `AVOCADO_COMPONENTS` to its address.
 A renderer the app doesn't know shows up as a dashed box with its name; to support it, add its type in
 `crates/innertube/src/renderer.rs` and draw it in `crates/ui/src/view/nodes.rs`.
 
-On Linux, files are in `~/.local/share/avocado` (`profiles/local.db` is your library, `components/`), `~/.config/avocado` and
+On Linux, files are in `~/.local/share/avocado` (`profiles/` has a database for each profile, `profiles.json` lists them, `components/`), `~/.config/avocado` and
 `~/.cache/avocado` (`servers/` holds what is known of songs and pages, and can be deleted). `AVOCADO_HOME` puts everything in one
 folder instead.
 
@@ -120,7 +134,6 @@ The window's tests run the real background process, muted, and need a sound devi
 
 Next:
 
-- Profiles, each with a library of its own, and with a PIN if wanted
 - Background tasks that can be watched, paused and stopped
 - Music servers that speak OpenSubsonic
 - Signing in with Google. Resolvers can already be given more than the song's id, but only those that say they accept it

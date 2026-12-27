@@ -12,7 +12,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{
-        Path, Query, Request, State, WebSocketUpgrade,
+        DefaultBodyLimit, Path, Query, Request, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{
@@ -30,16 +30,20 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::{
     backend::Backend,
     player::Handle,
-    protocol::{Command, Event, Health, View},
+    profiles::Profiles,
+    protocol::{Command, Event, Health, ProfileRequest, View, Welcome},
     views::{self, For, Views},
 };
 
 /// The most that is sent for one range request. Players ask for the rest.
 const MAX_RANGE: usize = 1 << 20;
+/// A library with very many songs.
+const LARGEST_IMPORT: usize = 64 << 20;
 
 pub struct Server {
     pub backend: Arc<Backend>,
     pub player: Handle,
+    pub profiles: Arc<Profiles>,
     pub token: String,
     pub build: String,
     /// How many windows are connected.
@@ -59,6 +63,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/command", post(command))
         .route("/events", get(events))
         .route("/youtubei/v1/{*endpoint}", post(innertube))
+        .route("/profiles", post(profiles).layer(DefaultBodyLimit::max(LARGEST_IMPORT)))
         .route("/view", get(view).put(keep_view))
         .route("/view/{visit}", get(kept_page))
         .route("/videoplayback", get(videoplayback))
@@ -97,15 +102,37 @@ async fn innertube(State(server): Shared, Path(endpoint): Path<String>, Query(pa
     (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), [(CONTENT_TYPE, "application/json")], json).into_response()
 }
 
-async fn view(State(server): Shared) -> Json<Option<View>> {
-    Json(server.views().view(SystemTime::now()).cloned())
+async fn profiles(State(server): Shared, Json(request): Json<ProfileRequest>) -> Response {
+    let before = server.profiles.state().borrow().current.clone();
+    // To its end, even if the window goes away meanwhile
+    let work = tokio::spawn({
+        let server = server.clone();
+        async move { server.profiles.obey(request).await }
+    });
+    let done = work.await.unwrap_or_else(|_| Err("That didn’t work.".into()));
+    if server.profiles.state().borrow().current != before {
+        // Of the profile before
+        *server.views() = Views::default();
+    }
+    match done {
+        Ok(answer) => Json(answer).into_response(),
+        Err(reason) => (StatusCode::CONFLICT, Json(Reply::failure(409, &reason, "FAILED_PRECONDITION").json)).into_response(),
+    }
+}
+
+async fn view(State(server): Shared) -> Json<Welcome> {
+    let profiles = server.profiles.state().borrow().clone();
+    let view = server.views().view(SystemTime::now()).cloned();
+    // It has titles in it
+    let view = view.filter(|_| profiles.cover.is_none());
+    Json(Welcome { view, start: server.player.now().borrow().preferences.start, profiles })
 }
 async fn keep_view(State(server): Shared, Json(view): Json<View>) -> StatusCode {
     server.views().update(view);
     StatusCode::NO_CONTENT
 }
 async fn kept_page(State(server): Shared, Path(visit): Path<u64>) -> Response {
-    let kept = server.views().page(visit);
+    let kept = server.views().page(visit).filter(|_| server.backend.unlocked().is_some());
     match kept.map(views::parts) {
         Some(Ok(parts)) => Json(parts).into_response(),
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -124,7 +151,8 @@ struct Wanted {
     id: String,
 }
 async fn videoplayback(State(server): Shared, Query(wanted): Query<Wanted>, headers: HeaderMap) -> Response {
-    let Some(file) = server.backend.file(&wanted.id).await else { return StatusCode::NOT_FOUND.into_response() };
+    let Some(session) = server.backend.unlocked() else { return StatusCode::LOCKED.into_response() };
+    let Some(file) = session.file(&wanted.id).await else { return StatusCode::NOT_FOUND.into_response() };
     let (len, kind) = (file.len() as usize, file.mime_type().to_owned());
     let range = headers.get(RANGE).and_then(|range| range.to_str().ok());
     let Some((start, end)) = part_of(range, len) else {
@@ -205,6 +233,7 @@ async fn talk(server: &Server, mut socket: WebSocket) {
 }
 async fn snapshot(server: &Server, socket: &mut WebSocket) -> Result<(), axum::Error> {
     let now = server.player.now().borrow().clone();
+    let profiles = server.profiles.state().borrow().clone();
     let components = server.backend.components().state().borrow().clone();
     for event in [
         Event::Queue(now.queue),
@@ -212,6 +241,8 @@ async fn snapshot(server: &Server, socket: &mut WebSocket) -> Result<(), axum::E
         Event::Status(now.status),
         Event::Components(components),
         Event::Preferences(now.preferences),
+        // Last: it says whether the window may show anything
+        Event::Profiles(profiles),
     ] {
         send(socket, &event).await?;
     }

@@ -11,10 +11,11 @@ use anyhow::{Context, Result};
 use ksni::{Icon, MenuItem, ToolTip, Tray, TrayMethods, menu::StandardItem};
 use resvg::{tiny_skia::Pixmap, usvg};
 
-use super::{mpris, notify};
+use super::{mpris, notify, screen};
 use crate::{
     backend::Backend,
     player::{Handle, Now},
+    profiles::Profiles,
     protocol::Command,
 };
 
@@ -27,14 +28,17 @@ pub struct Desktop {
 }
 impl Desktop {
     /// Shows what plays for as long as the player runs.
-    pub async fn start(player: Handle, backend: Arc<Backend>, covers: PathBuf) -> Self {
+    pub async fn start(player: Handle, backend: Arc<Backend>, profiles: Arc<Profiles>, covers: PathBuf) -> Self {
         let has_tray = Arc::new(AtomicBool::new(false));
         let icons = ICON_SIZES.iter().filter_map(|size| icon(*size).inspect_err(|error| tracing::warn!("Tray icon: {error}")).ok());
         let tray = AppTray { player: player.clone(), available: has_tray.clone(), icons: icons.collect(), title: None, playing: false };
         let tray = tray.spawn().await.inspect_err(|error| tracing::warn!("There will be no tray icon: {error}")).ok();
         has_tray.store(tray.is_some(), SeqCst);
         match mpris::start(zbus::connection::Builder::session(), player.clone(), backend, covers.clone()).await {
-            Ok(bus) => drop(tokio::spawn(notify::run(bus, player.now(), covers))),
+            Ok(bus) => {
+                screen::follow(bus.clone(), profiles);
+                tokio::spawn(notify::run(bus, player.now(), covers));
+            }
             Err(error) => tracing::warn!("Media keys, controls and notifications won't work: {error}"),
         }
 

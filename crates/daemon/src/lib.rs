@@ -22,11 +22,15 @@ mod overlay;
 #[cfg(feature = "server")]
 mod player;
 #[cfg(feature = "server")]
+mod profiles;
+#[cfg(feature = "server")]
 mod queue;
 #[cfg(feature = "server")]
 mod serve;
 #[cfg(feature = "server")]
 mod server;
+#[cfg(feature = "server")]
+mod session;
 #[cfg(feature = "server")]
 mod settings;
 #[cfg(feature = "server")]

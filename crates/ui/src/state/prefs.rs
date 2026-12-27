@@ -1,5 +1,6 @@
 use std::{fs, path::PathBuf};
 
+use avocado_daemon::protocol::StartPage;
 use gpui_kit::{AppContext, Context};
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +11,6 @@ use super::{EXPLORE, LIBRARY, Place};
 #[serde(default)]
 pub struct Prefs {
     pub mini_guide: bool,
-    pub start: StartPage,
     pub window: Option<WindowSize>,
     #[serde(skip)]
     file: Option<PathBuf>,
@@ -42,29 +42,18 @@ pub struct WindowSize {
     pub maximized: bool,
 }
 
-/// The page that a new window shows, unless it can go on where the last one was closed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StartPage {
-    #[default]
-    Home,
-    Explore,
-    Library,
-}
-impl StartPage {
-    pub const ALL: [Self; 3] = [Self::Home, Self::Explore, Self::Library];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Home => "Home",
-            Self::Explore => "Explore",
-            Self::Library => "Library",
-        }
+pub const START_PAGES: [StartPage; 3] = [StartPage::Home, StartPage::Explore, StartPage::Library];
+pub fn page_name(page: StartPage) -> &'static str {
+    match page {
+        StartPage::Home => "Home",
+        StartPage::Explore => "Explore",
+        StartPage::Library => "Library",
     }
-    pub fn place(self) -> Place {
-        match self {
-            Self::Home => Place::home(),
-            Self::Explore => Place::browse(EXPLORE),
-            Self::Library => Place::browse(LIBRARY),
-        }
+}
+pub fn place_of(page: StartPage) -> Place {
+    match page {
+        StartPage::Home => Place::home(),
+        StartPage::Explore => Place::browse(EXPLORE),
+        StartPage::Library => Place::browse(LIBRARY),
     }
 }

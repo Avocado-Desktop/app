@@ -1,4 +1,6 @@
-use avocado_daemon::protocol::{Part, View};
+use std::sync::Arc;
+
+use avocado_daemon::protocol::{Part, ProfilesState, StartPage, View};
 use avocado_innertube::PageResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -40,8 +42,12 @@ impl Position {
 }
 
 /// What a new window starts with.
+#[derive(Default)]
 pub struct Restored {
-    pub position: Position,
+    /// Where the last one was closed.
+    pub position: Option<Position>,
     /// The current page, unless it has to be fetched again.
     pub page: Option<Vec<Part<PageResponse>>>,
+    pub start: StartPage,
+    pub profiles: Arc<ProfilesState>,
 }

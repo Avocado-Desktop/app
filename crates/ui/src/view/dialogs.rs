@@ -56,11 +56,15 @@ pub enum Dialog {
 }
 
 pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) {
+    let content = cx.new(|cx| Content::new(dialog, window, cx));
+    show(content, Content::confirm, window, cx);
+}
+/// In the frame of all small dialogs. `confirm`: what Enter does.
+pub fn show<T: Render>(content: Entity<T>, confirm: fn(&mut T, &mut Window, &mut Context<T>), window: &mut Window, cx: &mut App) {
     // One at a time: a step to another one replaces the first
     window.close_all_dialogs(cx);
-    let content = cx.new(|cx| Content::new(dialog, window, cx));
     window.open_dialog(cx, move |frame, _, cx| {
-        let confirm = content.clone();
+        let confirming = content.clone();
         frame
             .w(px(480.))
             .max_w(px(480.))
@@ -69,7 +73,7 @@ pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) {
             .close_button(false)
             .overlay_closable(true)
             .on_ok(move |_, window, cx| {
-                confirm.update(cx, |content, cx| content.confirm(window, cx));
+                confirming.update(cx, |content, cx| confirm(content, window, cx));
                 // Closes itself, if it had what it needs
                 false
             })
@@ -255,13 +259,13 @@ impl Content {
     }
 }
 
-fn heading(text: impl IntoElement) -> Div {
+pub fn heading(text: impl IntoElement) -> Div {
     div().display(24.).mb_4().child(text)
 }
-fn actions() -> Div {
+pub fn actions() -> Div {
     div().flex().justify_end().gap_2().mt_6()
 }
-fn close(name: &'static str, cx: &App) -> AnyElement {
+pub fn close(name: &'static str, cx: &App) -> AnyElement {
     text_pill("close", Pill::Text, name, cx).on_click(|_, window, cx| window.close_dialog(cx)).into_any_element()
 }
 

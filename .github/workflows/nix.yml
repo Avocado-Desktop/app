@@ -1,0 +1,17 @@
+# Only what could break the package: other changes of the code are built with Cargo as well.
+name: Nix
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["flake.*", "nix/**", "Cargo.*", "crates/mpv/**", "crates/*/Cargo.toml", "packaging/avocado.desktop", ".github/workflows/nix.yml"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      # Builds the package, too, and starts it
+      - run: nix flake check --print-build-logs

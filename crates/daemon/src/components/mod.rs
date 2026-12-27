@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use crate::{
-    instance::write_atomically,
+    instance::{self, write_atomically},
     protocol::{Component, ComponentState, ComponentsCommand, ComponentsState},
 };
 pub use install::download;
@@ -53,6 +53,7 @@ struct Inner {
     folder: PathBuf,
     /// None: this source doesn't need any.
     manifest: Option<String>,
+    given: Given,
     http: Client,
     inside: Mutex<Inside>,
     state: watch::Sender<Arc<ComponentsState>>,
@@ -72,6 +73,29 @@ struct Inside {
     states: BTreeMap<String, ComponentState>,
     checking: bool,
     problem: Option<String>,
+}
+
+/// Tools by their ids that whoever packaged Avocado brings along. They aren't downloaded, for systems where a download wouldn't start.
+type Given = BTreeMap<String, GivenTool>;
+#[derive(Debug, Clone, Deserialize)]
+struct GivenTool {
+    version: String,
+    /// An absolute path.
+    program: String,
+}
+impl GivenTool {
+    fn installed(&self, about: &About) -> Installed {
+        let about = About { version: self.version.clone(), ..about.clone() };
+        Installed { about, folder: String::new(), size: 0, kind: Kind::Tool { program: self.program.clone() } }
+    }
+}
+fn given() -> Given {
+    let Some(file) = instance::tools() else { return Given::new() };
+    let tools = fs::read(&file).map_err(anyhow::Error::from).and_then(|json| Ok(serde_json::from_slice(&json)?));
+    tools.unwrap_or_else(|error| {
+        tracing::warn!("{}: {error}", file.display());
+        Given::new()
+    })
 }
 
 /// Kept on disk.
@@ -119,6 +143,17 @@ impl Installed {
     }
 }
 impl Record {
+    /// With every update of the package, given tools are somewhere else.
+    fn settle(&mut self, given: &Given) {
+        self.slots.retain_mut(|slot| match given.get(&slot.current.about.id) {
+            Some(tool) => {
+                *slot = Slot { current: tool.installed(&slot.current.about), previous: None, refused: None };
+                true
+            }
+            // It was given, and has to be downloaded now
+            None => !matches!(&slot.current.kind, Kind::Tool { program } if Path::new(program).is_absolute()),
+        });
+    }
     fn slot(&self, id: &str) -> Option<&Slot> {
         self.slots.iter().find(|slot| slot.current.about.id == id)
     }
@@ -186,12 +221,16 @@ impl Components {
     /// # Panics
     /// If the system offers no way to make TLS connections.
     pub fn open(folder: PathBuf, manifest: Option<String>) -> Self {
+        Self::with(folder, manifest, given())
+    }
+    fn with(folder: PathBuf, manifest: Option<String>, given: Given) -> Self {
         let http = Client::builder().user_agent("Avocado").connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(30));
         let folder = std::path::absolute(&folder).unwrap_or(folder);
         let record = fs::read(folder.join("state.json")).ok();
-        let record: Record = record
+        let mut record: Record = record
             .and_then(|json| serde_json::from_slice(&json).inspect_err(|error| tracing::warn!("Components start over: {error}")).ok())
             .unwrap_or_default();
+        record.settle(&given);
         // Also after an update that was cut short
         for slot in &record.slots {
             tidy(&folder, slot);
@@ -199,6 +238,7 @@ impl Components {
         let this = Self(Arc::new(Inner {
             folder,
             manifest,
+            given,
             http: http.build().expect("TLS is available"),
             inside: Mutex::new(Inside { record, ..Inside::default() }),
             state: watch::Sender::default(),
@@ -439,7 +479,8 @@ impl Components {
                 },
                 version: slot.map(|slot| slot.current.about.version.clone()),
                 previous: slot.and_then(|slot| Some(slot.previous.as_ref()?.about.version.clone())),
-                size: slot.map(|slot| slot.current.size),
+                size: slot.map(|slot| slot.current.size).filter(|_| !self.0.given.contains_key(&about.id)),
+                is_given: self.0.given.contains_key(&about.id),
                 state: states.get(&about.id).cloned().unwrap_or(is),
             }
         });
@@ -553,7 +594,8 @@ impl Components {
 
     fn wants(&self, about: &About, again: Option<&str>) -> bool {
         let inside = self.inside();
-        let is_new = |slot: &Slot| slot.current.about.version != about.version && slot.refused.as_ref() != Some(&about.version);
+        let version = self.0.given.get(&about.id).map_or(&about.version, |tool| &tool.version);
+        let is_new = |slot: &Slot| slot.current.about.version != *version && slot.refused.as_ref() != Some(version);
         again == Some(&about.id) || inside.record.slot(&about.id).is_none_or(is_new)
     }
     /// A tool with all that it runs. They are switched to together, once a song was found with them.
@@ -624,6 +666,9 @@ impl Components {
     }
 
     async fn install_tool(&self, tool: &manifest::Tool) -> Result<Installed> {
+        if let Some(given) = self.0.given.get(&tool.about.id) {
+            return Ok(given.installed(&tool.about));
+        }
         let download = tool.download().context("It doesn’t exist for this kind of computer")?;
         let folder = self.unpack(&tool.about, &download.archive).await?;
         let files = self.home(&tool.about.id).join(&folder).join("files");

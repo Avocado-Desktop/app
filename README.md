@@ -42,7 +42,28 @@
 
 ## Install
 
-Avocado runs on Linux. There are no packages yet, so for now you build it yourself with [Rust](https://rustup.rs):
+Avocado runs on Linux.
+
+### Nix
+
+```sh
+nix run github:Avocado-Desktop/app
+```
+
+This builds it from source. To keep it, add the flake to yours, as `inputs.avocado.url = "github:Avocado-Desktop/app"`, and then one of these:
+
+```nix
+# NixOS
+environment.systemPackages = [ inputs.avocado.packages.x86_64-linux.default ];
+
+# Home Manager
+imports = [ inputs.avocado.homeModules.default ];
+programs.avocado.enable = true;
+```
+
+### From source
+
+There are no other packages yet, so for now you build it yourself with [Rust](https://rustup.rs):
 
 ```sh
 git clone https://github.com/Avocado-Desktop/app.git avocado

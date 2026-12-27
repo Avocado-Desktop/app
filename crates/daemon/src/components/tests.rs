@@ -131,6 +131,42 @@ async fn a_video_is_found_again_when_its_address_expired() {
 }
 
 #[tokio::test]
+async fn a_given_tool_is_used_instead_of_a_download() {
+    let site = Site::new().await;
+    site.publish(&[("web", "1", FINDS)]).await;
+    let give = |name: &str| {
+        let program = site.home.path().join(name);
+        fs::write(&program, "#!/bin/sh\nexec sh \"./$1\"\n").unwrap();
+        fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        Given::from([("tool".to_owned(), GivenTool { version: name.into(), program: program.to_string_lossy().into_owned() })])
+    };
+    let open = |given| Components::with(site.home.path().join("components"), Some(format!("{}/manifest", site.server.uri())), given);
+    let finds = async |components: &Components| {
+        components.update(None).await;
+        let songs = Songs::new(components.clone(), None, site.files());
+        assert!(songs.get("song").await.is_ok());
+        component(components, "tool")
+    };
+    let downloads = async || site.server.received_requests().await.unwrap().iter().filter(|it| it.url.path() == "/tool.tar.gz").count();
+
+    let tool = finds(&open(give("first"))).await;
+    assert_eq!((tool.version.as_deref(), tool.size, tool.is_given), (Some("first"), None, true));
+    // The next package brings another, and the old one is gone
+    fs::remove_file(site.home.path().join("first")).unwrap();
+    let components = open(give("second"));
+    assert_eq!(component(&components, "tool").version.as_deref(), Some("second"));
+    assert_eq!(finds(&components).await.previous, None);
+    assert_eq!(downloads().await, 0);
+
+    // Another build of Avocado brings none, and the other way round
+    let tool = finds(&open(Given::new())).await;
+    assert_eq!((tool.version.as_deref(), tool.is_given, downloads().await), (Some("1"), false, 1));
+    assert!(site.home.path().join("components/tool/1_0").exists());
+    assert!(finds(&open(give("third"))).await.is_given);
+    assert!(!site.home.path().join("components/tool/1_0").exists());
+}
+
+#[tokio::test]
 async fn an_update_is_tried_first_and_can_be_undone() {
     let site = Site::new().await;
     site.publish(&[("web", "1", FINDS)]).await;

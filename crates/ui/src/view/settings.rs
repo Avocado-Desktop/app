@@ -782,11 +782,12 @@ fn components(cx: &App) -> Vec<Entry> {
     ];
     let (dependencies, components): (Vec<_>, Vec<_>) = state.components.iter().partition(|component| component.is_dependency);
     for component in components.into_iter().chain(dependencies) {
-        let Component { id, name, purpose, is_dependency, version, previous, size, state: now } = component;
+        let Component { id, name, purpose, is_dependency, version, previous, size, is_given, state: now } = component;
         let status = match now {
             ComponentState::Missing => Some("Not installed".into()),
             ComponentState::Downloading(percent) => Some(format!("Downloading, {percent}%")),
             ComponentState::Preparing => Some("Preparing".into()),
+            ComponentState::Ready if *is_given => Some("Updated with Avocado".into()),
             ComponentState::Ready | ComponentState::Failed(_) => None,
         };
         let facts = [version.clone(), size.map(megabytes), status].into_iter().flatten().collect::<Vec<_>>().join(" • ");
@@ -798,7 +799,7 @@ fn components(cx: &App) -> Vec<Entry> {
             more.push(bar.into_any_element());
         }
         let install = ComponentsCommand::Install(id.clone());
-        let mut control = version.as_ref().filter(|_| !busy && !state.checking).map(|_| {
+        let mut control = version.as_ref().filter(|_| !busy && !state.checking && !is_given).map(|_| {
             let (install, back) = (install.clone(), previous.clone().map(|version| (version, ComponentsCommand::GoBack(id.clone()))));
             let look = Round::of(36., 20.);
             round(SharedString::from(format!("{id} more")), "MORE_VERT", format!("More about {name}"), look, cx)

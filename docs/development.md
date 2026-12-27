@@ -18,6 +18,8 @@ sudo pacman -S --needed base-devel curl meson nasm python-jinja
 sudo apt install build-essential curl meson nasm pkg-config python3-jinja2 xz-utils
 ```
 
+With Nix, `nix develop` has all of that ready.
+
 ## How it works
 
 YouTube Music's server describes each page as a tree of `*Renderer` objects, and the client draws whatever arrives.
@@ -85,6 +87,22 @@ an update has to match the checksum in it and start before it is used. The priva
 Whoever has it can send a program to everybody who uses the AppImage. If it is lost, those who have the AppImage no longer get updates.
 
 To try out an update, set `AVOCADO_UPDATES` to the address of another `latest.json`. It has to be signed as well.
+
+## Nix
+
+`flake.nix` offers the package, an overlay, the development shell and a module for Home Manager. The package is in `nix/package.nix`.
+
+- **libmpv:** Nix gets the files listed in `crates/mpv/sources.txt` and puts them where `build.sh` would download them to. A change of that list is all
+  it needs.
+- **Deno and Electron:** what Avocado downloads doesn't start on NixOS. `AVOCADO_TOOLS` names a JSON file with a version and an absolute path for each
+  tool, by its id in the list of components, and those are used instead. Electron has to be of the version in that list, at least up to the first dot.
+- **Newer versions:** `nix flake update` brings a newer nixpkgs, and with it Deno and Electron.
+
+```sh
+nix build
+nix flake check
+nix fmt flake.nix nix/*.nix
+```
 
 ## Tests
 

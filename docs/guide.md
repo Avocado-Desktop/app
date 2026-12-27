@@ -140,6 +140,14 @@ If it doesn't start and mentions FUSE, install your distribution's `fuse3`.
 
 Other builds, such as your own, leave updates and the app menu to you.
 
+### With Nix
+
+Avocado is updated together with your flake. Deno and Electron come from nixpkgs then, so Settings → Components can't change them, while
+the component for YouTube goes on updating itself.
+
+On another distribution than NixOS, programs from Nix may not find your graphics driver. If the window doesn't open, start it with
+[nixGL](https://github.com/nix-community/nixGL).
+
 ## Files
 
 On Linux, files are in `~/.local/share/avocado` (`profiles/` has a database for each profile, `profiles.json` lists them, `components/`, `updates/`), `~/.config/avocado` and

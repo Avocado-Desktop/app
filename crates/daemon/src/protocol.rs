@@ -522,6 +522,8 @@ pub struct Component {
     pub previous: Option<String>,
     /// In bytes, on the disk.
     pub size: Option<u64>,
+    /// Comes with this build of Avocado, and is updated with it.
+    pub is_given: bool,
     pub state: ComponentState,
 }
 /// While it is updated, and if that fails, the old version goes on working.

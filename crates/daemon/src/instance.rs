@@ -96,7 +96,12 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// The window and the background process must be from the same build to understand each other.
 pub fn build_id() -> String {
-    let modified = env::current_exe().and_then(fs::metadata).and_then(|file| file.modified()).ok();
+    let program = env::current_exe();
+    // Files have no time there, but each build has a folder of its own
+    if let Some(program) = program.as_ref().ok().filter(|program| program.starts_with("/nix/store")) {
+        return program.display().to_string();
+    }
+    let modified = program.and_then(fs::metadata).and_then(|file| file.modified()).ok();
     let seconds = modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_secs());
     format!("{} {seconds}", env!("CARGO_PKG_VERSION"))
 }
@@ -104,6 +109,11 @@ pub fn build_id() -> String {
 /// Another list of components than the published one, for trying it out.
 pub fn components() -> Option<String> {
     env::var("AVOCADO_COMPONENTS").ok().filter(|url| !url.trim().is_empty())
+}
+
+/// A list of tools that needn't be downloaded, since they come with this build.
+pub fn tools() -> Option<PathBuf> {
+    env::var_os("AVOCADO_TOOLS").filter(|file| !file.is_empty()).map(PathBuf::from)
 }
 
 /// Everything is kept in a folder that the listener chose.

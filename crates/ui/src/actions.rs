@@ -261,7 +261,8 @@ pub fn dispatch(endpoint: &Endpoint, item: Option<ItemId>, window: &mut Window, 
         Endpoint::DeletePlaylist(e) => dialogs::open(Dialog::Delete { playlist_id: e.playlist_id.clone() }, window, cx),
         Endpoint::PlaylistEdit(edit) => write("browse/edit_playlist", edit.clone(), "Playlist updated", cx),
         Endpoint::Share(e) => dialogs::open(Dialog::Share { entity: e.serialized_share_entity.clone() }, window, cx),
-        Endpoint::SignIn => toast("Avocado can’t sign in yet. Your library is saved on this computer.", cx),
+        Endpoint::Feedback(feedback) => library.update(cx, |library, cx| library.press(feedback.feedback_token.clone(), cx)),
+        Endpoint::SignIn => toast("That needs a Google account. Add a profile to sign in with one.", cx),
         Endpoint::Unknown(name) => toast(format!("Not implemented: {name}"), cx),
     }
 }

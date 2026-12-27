@@ -14,7 +14,7 @@ use avocado_innertube::{
     server::{Body, File, Reply, Server},
     youtube::LYRICS,
 };
-use avocado_library::Playlist;
+use avocado_library::{LIKED_ID, Playlist, PlaylistKind};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
@@ -28,7 +28,7 @@ use crate::{
     harvest::harvest,
     local::Local,
     overlay,
-    server::{Cover, Fault, Subsonic},
+    server::{Cover, Fault, Subsonic, YouTubeMusic},
     settings::Choices,
     store::{Shelf, Store},
     tasks::{Item, Part},
@@ -57,6 +57,7 @@ const ENDPOINTS: &[&str] = &[
     "playlist/delete",
     "browse/edit_playlist",
     "share/get_share_panel",
+    "feedback",
 ];
 
 /// A song ready to be decoded, and what the server said about it.
@@ -73,10 +74,14 @@ pub struct Session {
     server: Arc<dyn Server>,
     /// The same, if it holds the listener's library.
     account: Option<Arc<Subsonic>>,
+    /// The same, if the listener is signed in to YouTube Music. Then its pages are theirs already, and nothing is made here.
+    google: Option<Arc<YouTubeMusic>>,
     store: Arc<Store>,
     local: Local,
     edits: broadcast::Sender<Edit>,
     offline: AtomicBool,
+    /// It was told that the login ended.
+    signed_out: AtomicBool,
     /// Requests of the listener that are under way.
     asking: AtomicUsize,
     /// Held while plays are reported, so that none is twice.
@@ -91,6 +96,10 @@ impl Session {
     pub fn with_account(id: String, account: Arc<Subsonic>, store: Arc<Store>, edits: broadcast::Sender<Edit>) -> Self {
         Self::open(id, account.clone(), Some(account), store, edits)
     }
+    /// With the library that YouTube Music has.
+    pub fn with_google(id: String, google: Arc<YouTubeMusic>, store: Arc<Store>, edits: broadcast::Sender<Edit>) -> Self {
+        Self { google: Some(google.clone()), ..Self::open(id, google, None, store, edits) }
+    }
     fn open(
         id: String,
         server: Arc<dyn Server>,
@@ -99,11 +108,14 @@ impl Session {
         edits: broadcast::Sender<Edit>,
     ) -> Self {
         let local = Local::new(server.clone(), account.clone(), store.clone());
-        let (offline, asking, reporting) = Default::default();
-        Self { id, server, account, store, local, edits, offline, asking, reporting }
+        let (offline, signed_out, asking, reporting) = Default::default();
+        Self { id, server, account, google: None, store, local, edits, offline, signed_out, asking, reporting }
     }
     pub fn account(&self) -> Option<&Arc<Subsonic>> {
         self.account.as_ref()
+    }
+    pub fn google(&self) -> Option<&YouTubeMusic> {
+        self.google.as_deref()
     }
     pub fn store(&self) -> &Arc<Store> {
         &self.store
@@ -118,7 +130,10 @@ impl Session {
     }
     /// Those of the library, as the side bar lists them.
     pub async fn playlists(&self) -> Vec<Playlist> {
-        self.local.playlists().await
+        if self.google.is_none() {
+            return self.local.playlists().await;
+        }
+        listed(&self.post("guide", Body::new()).await.json)
     }
 
     /// Somebody waits for an answer.
@@ -163,13 +178,25 @@ impl Session {
     /// A song was heard, long enough to count. `since`: milliseconds since 1970.
     pub fn played(&self, video_id: &str, since: i64) {
         self.store.played(video_id);
-        if self.scrobbles().is_some() {
+        if self.scrobbles().is_some() || self.google.is_some() {
             self.store.owe_play(video_id, since);
         }
     }
     /// Lets the server know which songs were heard, also those from when it was out of reach.
     pub async fn report_plays(&self) {
         let _reporting = self.reporting.lock().await;
+        if let Some(google) = &self.google {
+            while let Some((number, video_id, _)) = self.store.owed_play() {
+                match google.youtube().played(&video_id).await {
+                    Ok(_) => self.store.settle_play(number),
+                    Err(error) => {
+                        self.notice();
+                        return tracing::debug!("Plays are reported later: {error}");
+                    }
+                }
+            }
+            return;
+        }
         while let Some((number, video_id, at)) = self.store.owed_play()
             && let Some(server) = self.scrobbles()
         {
@@ -188,8 +215,15 @@ impl Session {
         }
         let edit = edit_of(endpoint, &body);
         let page = body.get("browseId").and_then(Value::as_str).filter(|_| endpoint == "browse").map(str::to_owned);
-        let mut reply = match self.local.answer(endpoint, &body).await {
+        let made = match &self.google {
+            Some(_) => None,
+            // Of what an account has there
+            None if endpoint == "feedback" => Some(Reply::not_found()),
+            None => self.local.answer(endpoint, &body).await,
+        };
+        let mut reply = match made {
             Some(reply) => reply,
+            None if self.google.is_some() => self.ask(endpoint, body).await,
             None => {
                 let mut reply = self.ask(endpoint, body).await;
                 if reply.is_ok() {
@@ -213,11 +247,30 @@ impl Session {
         reply
     }
 
+    /// Ends the login at Google too. Errors are fit to be shown.
+    pub async fn sign_out(&self) -> Result<(), String> {
+        let google = self.google.as_ref().ok_or("This profile has no account at Google.")?;
+        let ended = google.youtube().sign_out().await;
+        // The listener knows
+        self.signed_out.store(google.youtube().has_ended(), SeqCst);
+        ended
+    }
+    /// Whether the login ended, which any request can find out.
+    fn notice(&self) {
+        let ended = self.google.as_ref().is_some_and(|google| google.youtube().has_ended());
+        if ended && !self.signed_out.swap(true, SeqCst) {
+            self.tell(Edit::SignedOut);
+        }
+    }
     /// Asks the server, unless what it said before is recent enough.
     async fn ask(&self, endpoint: &str, body: Body) -> Reply {
         let mut keeping = Keeping::of(endpoint, &body);
         if let Some(keeping) = keeping.as_mut().filter(|keeping| self.account.is_some() && keeping.lasts <= DAY) {
             // It is near, and what is on it can change at any time
+            keeping.lasts = Duration::ZERO;
+        }
+        if let Some(keeping) = keeping.as_mut().filter(|keeping| self.google.is_some() && !keeping.is_general()) {
+            // What they liked and saved is all over it
             keeping.lasts = Duration::ZERO;
         }
         let page = body.get("browseId").and_then(Value::as_str).map(str::to_owned);
@@ -231,10 +284,13 @@ impl Session {
             }
         }
         let reply = self.server.post(endpoint, body).await;
-        if reply.is_unreachable()
+        // The library stays readable after a login ended
+        let signed_out = reply.status == 401 && self.google.is_some();
+        self.notice();
+        if (reply.is_unreachable() || signed_out)
             && let Some((json, _)) = old
         {
-            if !self.offline.swap(true, SeqCst) {
+            if !signed_out && !self.offline.swap(true, SeqCst) {
                 self.tell(Edit::Offline);
             }
             return Reply::ok(json);
@@ -304,6 +360,10 @@ struct Keeping {
     lasts: Duration,
 }
 impl Keeping {
+    /// Looks the same whatever the listener does.
+    fn is_general(&self) -> bool {
+        self.lasts > DAY || ["FEmusic_home ", "FEmusic_explore "].iter().any(|page| self.key.starts_with(page))
+    }
     /// None for what is different every time, or of no use later.
     fn of(endpoint: &str, body: &Body) -> Option<Self> {
         let field = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or_default();
@@ -324,12 +384,44 @@ impl Keeping {
     }
 }
 
+/// The playlists in a side bar.
+fn listed(guide: &Value) -> Vec<Playlist> {
+    fn collect(node: &Value, found: &mut Vec<Playlist>) {
+        match node {
+            Value::Array(items) => items.iter().for_each(|item| collect(item, found)),
+            Value::Object(fields) => {
+                if let Some(entry) = fields.get("guideEntryRenderer") {
+                    let id = entry.pointer("/navigationEndpoint/browseEndpoint/browseId").and_then(Value::as_str);
+                    let text = |name: &str| entry.pointer(&format!("/{name}/runs/0/text")).and_then(Value::as_str).unwrap_or_default();
+                    if let Some(id) = id.and_then(|id| id.strip_prefix("VL")) {
+                        found.push(Playlist {
+                            id: id.into(),
+                            kind: if id == LIKED_ID { PlaylistKind::Liked } else { PlaylistKind::Own },
+                            title: text("formattedTitle").into(),
+                            description: String::new(),
+                            owner: text("formattedSubtitle").into(),
+                            count: None,
+                            cover: Value::Null,
+                            shared: true,
+                        });
+                    }
+                }
+                fields.values().for_each(|value| collect(value, found));
+            }
+            _ => {}
+        }
+    }
+    let mut found = vec![];
+    collect(guide, &mut found);
+    found
+}
+
 fn edit_of(endpoint: &str, body: &Body) -> Option<Edit> {
     let status = match endpoint {
         "like/like" => LikeStatus::Like,
         "like/dislike" => LikeStatus::Dislike,
         "like/removelike" => LikeStatus::Indifferent,
-        "playlist/create" | "playlist/delete" | "browse/edit_playlist" => return Some(Edit::Playlists),
+        "playlist/create" | "playlist/delete" | "browse/edit_playlist" | "feedback" => return Some(Edit::Playlists),
         _ => return None,
     };
     let video_id = body.get("target")?.get("videoId").and_then(Value::as_str);

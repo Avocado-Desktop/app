@@ -13,13 +13,17 @@ avocado-innertube = { workspace = true }
 avocado-library.workspace = true
 axum.workspace = true
 bytes.workspace = true
+flate2.workspace = true
 futures.workspace = true
 md-5.workspace = true
 rand.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 url.workspace = true
+wiremock.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
-flate2.workspace = true

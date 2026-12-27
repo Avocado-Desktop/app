@@ -9,6 +9,7 @@ use std::time::Duration;
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio::sync::OnceCell;
 
 use account::Account;
 pub use account::{Channel, Cookie, Keep, Login};
@@ -39,7 +40,9 @@ const WRITES: &[&str] = &[
     // Puts songs into the library, among others
     "feedback",
 ];
-pub const SIGNED_OUT: &str = "Google ended your sign-in. Sign in again in Settings → Profiles.";
+/// The page where an account is upgraded.
+const UPGRADE: &str = "SPunlimited";
+pub const SIGNED_OUT: &str = "You’re signed out. Sign in again in Settings → Profiles.";
 
 /// What a component needs to act for the listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +56,7 @@ pub struct Access {
 
 /// Clones share their connections and session.
 #[derive(Clone)]
-pub struct YouTube(Arc<Api>);
+pub struct YouTube(Arc<Api>, Arc<OnceCell<bool>>);
 
 impl YouTube {
     /// # Panics
@@ -65,7 +68,7 @@ impl YouTube {
 
     #[doc(hidden)]
     pub fn with_origin(music: &str) -> Self {
-        Self(Arc::new(Api::new(http(), music.to_owned(), None)))
+        Self(Arc::new(Api::new(http(), music.to_owned(), None)), Arc::default())
     }
     /// `keep` is told about every change, as cookies are only good for a while.
     ///
@@ -76,9 +79,13 @@ impl YouTube {
     }
     #[doc(hidden)]
     pub fn signed_in_at(music: &str, renewal: &str, login: Login, keep: Keep) -> Self {
-        Self(Arc::new(Api::new(http(), music.to_owned(), Some(Account::new(login, keep, renewal)))))
+        Self(Arc::new(Api::new(http(), music.to_owned(), Some(Account::new(login, keep, renewal)))), Arc::default())
     }
 
+    /// As it is now, since its cookies change.
+    pub fn login(&self) -> Option<Login> {
+        self.0.account().map(Account::now)
+    }
     /// Whether requests as the listener are refused for good.
     pub fn has_ended(&self) -> bool {
         self.0.account().is_some_and(Account::has_ended)
@@ -108,6 +115,31 @@ impl YouTube {
         let visitor_data = session.visitor_data.clone();
         Some(Access { login: account.now(), visitor_data, index: identity.index, user: identity.user })
     }
+    /// Whether the account pays for better sound. The site offers that to everybody else.
+    pub async fn has_premium(&self) -> bool {
+        fn offers(node: &Value) -> bool {
+            match node {
+                Value::Array(items) => items.iter().any(offers),
+                Value::Object(fields) => fields.iter().any(|(name, value)| (name == "browseId" && value == UPGRADE) || offers(value)),
+                _ => false,
+            }
+        }
+        if self.0.account().is_none_or(Account::has_ended) {
+            return false;
+        }
+        let ask = async {
+            let answer = self.0.post("guide", Map::new()).await.map_err(|_| ())?;
+            if answer.status.is_success() && answer.json.get("items").is_some() { Ok(!offers(&answer.json)) } else { Err(()) }
+        };
+        // Tried again another time if it can't be told now
+        self.1.get_or_try_init(|| ask).await.copied().unwrap_or(false)
+    }
+    /// What a component was told to set, as in `Set-Cookie`.
+    pub fn take_cookies(&self, lines: &[String]) {
+        let (Some(account), Ok(from)) = (self.0.account(), Url::parse("https://www.youtube.com/")) else { return };
+        let lines = lines.iter().filter_map(|line| Some((reqwest::header::SET_COOKIE, line.parse().ok()?)));
+        account.take(&lines.collect(), &from);
+    }
     /// What the site itself would offer of a song, for finding out what an account gets.
     #[doc(hidden)]
     pub async fn formats(&self, video_id: &str) -> Result<String, String> {
@@ -119,23 +151,26 @@ impl YouTube {
         let status = json.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("no status");
         Ok(format!("{status}, formats {}, address for the history {}", itags.join(" "), if history { "there" } else { "missing" }))
     }
-    /// Puts a song into the account's history, as the site does while playing.
-    pub async fn played(&self, video_id: &str) -> Result<(), String> {
+    /// Puts a song into the account's history, as the site does while playing. `false`: it can't be there. An error may pass.
+    pub async fn played(&self, video_id: &str) -> Result<bool, String> {
         const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let request = Map::from_iter([("videoId".to_owned(), video_id.into())]);
         let answer = self.0.post("player", request).await.map_err(|error| error.to_string())?;
         let url = answer.json.pointer("/playbackTracking/videostatsPlaybackUrl/baseUrl").and_then(Value::as_str);
-        let mut url: Url = url.ok_or("YouTube Music gave no address for it")?.parse().map_err(|_| "Its address isn’t one")?;
+        let Some(mut url) = url.and_then(|url| Url::parse(url).ok()) else {
+            return if answer.status.is_success() { Ok(false) } else { Err(format!("YouTube Music answered {}", answer.status.as_u16())) };
+        };
         // The cookies go along
         let host = url.host_str().unwrap_or_default();
         let ours: Url = self.0.origin().parse().map_err(|_| "The origin isn’t an address")?;
         if ours.host_str() != Some(host) && !host.ends_with(".youtube.com") {
-            return Err("YouTube Music gave a strange address for it".into());
+            tracing::warn!("YouTube Music gave a strange address for the history");
+            return Ok(false);
         }
         let nonce: String = (0..16).map(|_| char::from(LETTERS[rand::random_range(0..LETTERS.len())])).collect();
         url.query_pairs_mut().append_pair("ver", "2").append_pair("c", "WEB_REMIX").append_pair("cpn", &nonce);
         let answer = self.0.send(url, |http, url| http.get(url)).await.map_err(|error| error.to_string())?;
-        if answer.status().is_success() { Ok(()) } else { Err(format!("YouTube Music answered {}", answer.status().as_u16())) }
+        if answer.status().is_success() { Ok(true) } else { Err(format!("YouTube Music answered {}", answer.status().as_u16())) }
     }
     /// Ends the login at Google too, and says whether it did.
     pub async fn sign_out(&self) -> Result<(), String> {
@@ -143,12 +178,14 @@ impl YouTube {
         if self.has_ended() {
             return Ok(());
         }
-        let before = self.0.account().ok_or(FAILED)?.now();
+        let account = self.0.account().ok_or(FAILED)?;
+        let before = account.now();
         let url = format!("{}/logout", self.0.origin()).parse().map_err(|_| FAILED)?;
         self.0.send(url, |http, url| http.get(url)).await.map_err(|error| {
             tracing::warn!("Signing out: {error}");
             FAILED
         })?;
+        account.set_ended(true);
         // The answer only empties a browser. Whether the login still works, only trying it tells
         let still = Api::new(http(), self.0.origin().to_owned(), Some(Account::new(before, Arc::new(|_| {}), account::RENEWAL)));
         match still.session().await {

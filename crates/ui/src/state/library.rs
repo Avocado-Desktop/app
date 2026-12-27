@@ -19,12 +19,14 @@ pub type Ratings = HashMap<String, LikeStatus>;
 /// older response asks here first.
 pub struct Library {
     ratings: Ratings,
+    /// What was pressed in menus of the library's server, and in which order.
+    pressed: HashMap<String, usize>,
 }
 impl EventEmitter<LibraryEvent> for Library {}
 
 impl Library {
     pub fn new(ratings: Ratings) -> Self {
-        Self { ratings }
+        Self { ratings, pressed: HashMap::new() }
     }
     pub fn ratings(&self) -> &Ratings {
         &self.ratings
@@ -32,6 +34,7 @@ impl Library {
     /// Those of another profile are none of its business.
     pub fn forget(&mut self, cx: &mut Context<Self>) {
         self.ratings.clear();
+        self.pressed.clear();
         cx.notify();
     }
     pub fn status(&self, button: &LikeButtonRenderer) -> LikeStatus {
@@ -71,6 +74,22 @@ impl Library {
                 this.set(video_id, before, cx);
             }
         });
+    }
+
+    /// Sends back what a menu said it means.
+    pub fn press(&mut self, token: String, cx: &mut Context<Self>) {
+        self.write("feedback", json!({ "feedbackTokens": [token] }), "Library updated", cx, move |this, answer, _| {
+            if answer.is_some() {
+                let count = this.pressed.len() + this.pressed.values().max().copied().unwrap_or_default();
+                this.pressed.insert(token, count + 1);
+            }
+        });
+    }
+    /// Which of the two of an entry was pressed last, if any was since the page came.
+    pub fn is_pressed(&self, first: &str, second: Option<&str>) -> Option<bool> {
+        let order = |token: &str| self.pressed.get(token);
+        let (first, second) = (order(first), second.and_then(order));
+        (first.is_some() || second.is_some()).then(|| first > second)
     }
 
     /// Makes a call that changes the library, reports it, and has visible pages refetched. `then` gets the answer, if there was one.

@@ -45,6 +45,6 @@ mod tasks;
 mod views;
 
 #[cfg(feature = "server")]
-pub use profiles::Keyring;
+pub use profiles::{Keyring, Site};
 #[cfg(feature = "server")]
 pub use serve::{Options, serve};

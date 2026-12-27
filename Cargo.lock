@@ -849,8 +849,12 @@ dependencies = [
  "md-5",
  "rand 0.9.5",
  "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
  "tokio",
  "url",
+ "wiremock",
 ]
 
 [[package]]

@@ -16,7 +16,7 @@ use crate::{
     http::{self, Server},
     instance::{self, Address, Paths},
     player::Player,
-    profiles::{Keyring, Profiles},
+    profiles::{Google, Keyring, Profiles, Site},
     protocol::{Command, Event},
     server::YouTubeMusic,
     settings::Settings,
@@ -39,6 +39,8 @@ pub struct Options {
     pub components: Option<String>,
     /// Without one, a profile with an account needs a PIN.
     pub keyring: Option<Keyring>,
+    /// Instead of Google, for tests.
+    pub google: Option<Site>,
 }
 
 /// Runs until it is told to quit.
@@ -55,9 +57,10 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
     };
     components.start();
     let music = options.server.clone().unwrap_or_else(|| Arc::new(YouTubeMusic::new(components.clone())));
+    let google = Google::new(components.clone(), options.google.clone());
     let backend = Arc::new(Backend::new(components));
     let player = Player::start(backend.clone(), settings).context("starting the audio thread")?;
-    let profiles = Profiles::start(paths.clone(), music, backend.clone(), player.clone(), options.keyring.clone()).await?;
+    let profiles = Profiles::start(paths.clone(), music, backend.clone(), player.clone(), options.keyring.clone(), google).await?;
     let desktop = if options.headless {
         None
     } else {

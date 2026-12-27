@@ -243,7 +243,7 @@ impl Account {
     }
     pub fn set_ended(&self, ended: bool) {
         if self.ended.swap(ended, SeqCst) != ended && ended {
-            tracing::warn!("Google ended the sign-in. {}", self.ages());
+            tracing::warn!("The sign-in is over. {}", self.ages());
         }
     }
 

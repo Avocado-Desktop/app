@@ -24,7 +24,7 @@ use crate::{
     instance::write_atomically,
     protocol::{Component, ComponentState, ComponentsCommand, ComponentsState},
 };
-use manifest::{About, Archive, Manifest, Usage};
+use manifest::{About, Archive, Manifest, Start, Usage};
 use run::Program;
 pub use run::{Answer, Found};
 
@@ -37,6 +37,20 @@ const PREPARE_LIMIT: Duration = Duration::from_secs(600);
 const DAY: u64 = 24 * 60 * 60;
 /// When songs don't play, an update may be what is missing. Not looked for more often than this, in seconds.
 const SOON: u64 = 10 * 60;
+/// The listener has to find a password, and maybe a phone.
+const HELPER_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// What a program needs to open a window.
+const DESKTOP: [&str; 9] = [
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "LANG",
+    "PATH",
+];
 const LOOK_AGAIN: Duration = Duration::from_secs(60 * 60);
 
 /// Clones are the same.
@@ -57,6 +71,8 @@ struct Inside {
     record: Record,
     /// All that the last manifest listed, in its order.
     known: Vec<About>,
+    /// Those that are only listed once they are there.
+    optional: Vec<About>,
     /// What is happening to some of them, or went wrong.
     states: BTreeMap<String, ComponentState>,
     checking: bool,
@@ -97,12 +113,13 @@ struct Installed {
 enum Kind {
     Tool { program: String },
     Resolver(Usage),
+    Helper(Start),
 }
 impl Installed {
     fn usage(&self) -> Option<&Usage> {
         match &self.kind {
             Kind::Resolver(usage) => Some(usage),
-            Kind::Tool { .. } => None,
+            Kind::Tool { .. } | Kind::Helper(_) => None,
         }
     }
 }
@@ -157,6 +174,9 @@ pub struct Resolver {
     arguments: Vec<String>,
 }
 impl Resolver {
+    pub fn accepts(&self, name: &str) -> bool {
+        self.accepts.iter().any(|it| it == name)
+    }
     /// Leaves out what this one may not see.
     pub async fn ask(&self, request: &Map<String, Value>) -> Result<Answer> {
         let may_see = |name: &String| name == "videoId" || self.accepts.contains(name);
@@ -260,6 +280,75 @@ impl Components {
         }
         Err("What plays songs from YouTube could not be installed. See Settings.".into())
     }
+    /// Runs a helper and returns what it said. Installs the newest first, or uses what is there if that can't be had. Errors are fit
+    /// to be shown.
+    pub async fn help(&self, id: &str) -> Result<Value, String> {
+        // To its end, even if nobody waits for it any more
+        let installing = tokio::spawn({
+            let (this, id) = (self.clone(), id.to_owned());
+            async move {
+                let _busy = this.0.busy.lock().await;
+                let updated = this.install_helper(&id).await;
+                this.save();
+                updated
+            }
+        });
+        let updated = installing.await.unwrap_or_else(|_| Err(anyhow!("something went wrong")));
+        let installed = {
+            let inside = self.inside();
+            let there = inside.record.current(id).and_then(|helper| {
+                let Kind::Helper(start) = &helper.kind else { return None };
+                Some((helper.clone(), start.clone(), inside.record.current(&start.tool)?.clone()))
+            });
+            match (there, updated) {
+                (Some(there), _) => there,
+                (None, Err(error)) => return Err(format!("The window for signing in could not be installed: {error:#}.")),
+                (None, Ok(())) => return Err("The window for signing in could not be installed.".into()),
+            }
+        };
+        let (helper, start, tool) = installed;
+        let temporary = self.home(id).join("temporary");
+        let _ = fs::remove_dir_all(&temporary);
+        fs::create_dir_all(&temporary).map_err(|error| error.to_string())?;
+        let _gone = Temporary(temporary.clone());
+        let mut environment: BTreeMap<_, _> =
+            DESKTOP.iter().filter_map(|name| Some((String::from(*name), std::env::var(name).ok()?))).collect();
+        environment.insert("HOME".into(), temporary.to_string_lossy().into_owned());
+        let program = self.program(&helper.about, &helper.folder, environment, &tool, Some("avocado: "));
+        let arguments: Vec<_> = start.run.iter().map(|text| text.replace("{temporary}", &temporary.to_string_lossy())).collect();
+        let answer = program.run(&arguments, "", HELPER_LIMIT).await.map_err(|error| {
+            tracing::warn!("{}: {error:#}", helper.about.name);
+            format!("The window for signing in ended: {error:#}.")
+        })?;
+        // The error would quote it
+        serde_json::from_str(answer.trim()).map_err(|_| "The window for signing in gave an answer of another shape.".into())
+    }
+    /// With what runs it.
+    async fn install_helper(&self, id: &str) -> Result<()> {
+        let manifest = self.fetch_manifest().await?;
+        self.change(|inside| inside.optional = manifest.optional().cloned().collect());
+        let helper = manifest.helpers.iter().find(|helper| helper.about.id == id).context("it isn’t listed")?;
+        let tool = manifest.optional_tools.iter().find(|tool| tool.about.id == helper.start.tool).context("it isn’t listed")?;
+        if self.wants(&tool.about, None) {
+            self.take_over(self.install_tool(tool).await.inspect_err(|error| self.fail(&tool.about, error))?);
+        }
+        if self.wants(&helper.about, None) {
+            let folder = self.unpack(&helper.about, &helper.archive).await.inspect_err(|error| self.fail(&helper.about, error))?;
+            self.take_over(self.installed(&helper.about, folder, Kind::Helper(helper.start.clone())).await?);
+        }
+        Ok(())
+    }
+    /// Without a way back, since they are large.
+    fn take_over(&self, new: Installed) {
+        let slot = self.change(|inside| {
+            let slot = Slot { current: new, previous: None, refused: None };
+            inside.states.remove(&slot.current.about.id);
+            inside.record.slots.retain(|old| old.current.about.id != slot.current.about.id);
+            inside.record.slots.push(slot.clone());
+            slot
+        });
+        tidy(&self.0.folder, &slot);
+    }
     /// How it went with a song. A resolver that keeps failing would go unnoticed otherwise, since the next one steps in.
     pub fn report(&self, resolver: &Resolver, error: Option<&anyhow::Error>) {
         if let Some(error) = error {
@@ -294,17 +383,29 @@ impl Components {
         self.0.folder.join(id)
     }
     fn resolver(&self, resolver: &Installed, usage: &Usage, tool: &Installed) -> Resolver {
-        let program = self.program(&resolver.about, &resolver.folder, usage, tool);
+        let environment = self.environment(&resolver.about, &resolver.folder, usage);
+        let program = self.program(&resolver.about, &resolver.folder, environment, tool, None);
         let arguments = usage.run.iter().map(|text| self.fill(text, &resolver.about.id, &resolver.folder)).collect();
         Resolver { id: resolver.about.id.clone(), name: resolver.about.name.clone(), accepts: usage.accepts.clone(), program, arguments }
     }
-    fn program(&self, about: &About, folder: &str, usage: &Usage, tool: &Installed) -> Program {
-        let Kind::Tool { program } = &tool.kind else { unreachable!("resolvers are run by tools") };
+    fn environment(&self, about: &About, folder: &str, usage: &Usage) -> BTreeMap<String, String> {
+        usage.environment.iter().map(|(name, text)| (name.clone(), self.fill(text, &about.id, folder))).collect()
+    }
+    fn program(
+        &self,
+        about: &About,
+        folder: &str,
+        environment: BTreeMap<String, String>,
+        tool: &Installed,
+        only: Option<&'static str>,
+    ) -> Program {
+        let Kind::Tool { program } = &tool.kind else { unreachable!("only tools run others") };
         Program {
             name: about.name.clone(),
             path: self.home(&tool.about.id).join(&tool.folder).join("files").join(program),
             folder: self.home(&about.id).join(folder).join("files"),
-            environment: usage.environment.iter().map(|(name, text)| (name.clone(), self.fill(text, &about.id, folder))).collect(),
+            environment,
+            only,
         }
     }
     fn fill(&self, text: &str, id: &str, folder: &str) -> String {
@@ -322,10 +423,12 @@ impl Components {
     fn change<T>(&self, change: impl FnOnce(&mut Inside) -> T) -> T {
         let mut inside = self.inside();
         let result = change(&mut inside);
-        let Inside { record, known, states, checking, problem } = &*inside;
+        let Inside { record, known, optional, states, checking, problem } = &*inside;
         // Before the first manifest, what is installed
         let installed = record.slots.iter().map(|slot| &slot.current.about).filter(|about| !known.iter().any(|it| it.id == about.id));
-        let components = known.iter().chain(installed).map(|about| {
+        // Those that are being installed. The others only confuse
+        let coming = optional.iter().filter(|about| states.contains_key(&about.id) && record.slot(&about.id).is_none());
+        let components = known.iter().chain(installed).chain(coming).map(|about| {
             let slot = record.slot(&about.id);
             let is = if slot.is_some() { ComponentState::Ready } else { ComponentState::Missing };
             Component {
@@ -381,7 +484,19 @@ impl Components {
         let manifest = self.fetch_manifest().await;
         let problem = match &manifest {
             Ok(manifest) => {
-                self.change(|inside| inside.known = manifest.abouts().cloned().collect());
+                self.change(|inside| {
+                    inside.known = manifest.abouts().cloned().collect();
+                    inside.optional = manifest.optional().cloned().collect();
+                });
+                // Of the optional ones, only what the listener asks for. The others are updated before they are used
+                for helper in
+                    manifest.helpers.iter().filter(|it| again.as_ref().is_some_and(|id| [&it.about.id, &it.start.tool].contains(&id)))
+                {
+                    self.change(|inside| {
+                        inside.record.slots.retain(|slot| Some(&slot.current.about.id) != again.as_ref());
+                    });
+                    let _ = self.install_helper(&helper.about.id).await;
+                }
                 join_all(manifest.tools.iter().map(|tool| self.update_group(manifest, tool, again.as_deref()))).await;
                 self.follow(manifest);
                 None
@@ -411,7 +526,7 @@ impl Components {
     }
     /// Takes over the order, and removes what isn't listed any more.
     fn follow(&self, manifest: &Manifest) {
-        let order: Vec<_> = manifest.abouts().map(|about| &about.id).collect();
+        let order: Vec<_> = manifest.abouts().chain(manifest.optional()).map(|about| &about.id).collect();
         let place = |slot: &Slot| order.iter().position(|id| **id == slot.current.about.id);
         let gone: Vec<_> = self.change(|inside| {
             let gone = inside.record.slots.extract_if(.., |slot| place(slot).is_none()).collect();
@@ -510,7 +625,8 @@ impl Components {
     async fn install_resolver(&self, resolver: &manifest::Resolver, tool: &Installed) -> Result<Installed> {
         let folder = self.unpack(&resolver.about, &resolver.archive).await?;
         self.set(&resolver.about.id, ComponentState::Preparing);
-        let program = self.program(&resolver.about, &folder, &resolver.usage, tool);
+        let environment = self.environment(&resolver.about, &folder, &resolver.usage);
+        let program = self.program(&resolver.about, &folder, environment, tool, None);
         let arguments: Vec<_> = resolver.prepare.iter().map(|text| self.fill(text, &resolver.about.id, &folder)).collect();
         let home = self.home(&resolver.about.id);
         if let Err(error) = program.run(&arguments, "", PREPARE_LIMIT).await {
@@ -551,6 +667,16 @@ impl Components {
         match self.resolver(resolver, usage, tool).ask(&trial).await? {
             Answer::Found(_) => Ok(()),
             Answer::Unplayable { unplayable } => Err(anyhow!(unplayable)),
+        }
+    }
+}
+
+/// A folder that goes when this does.
+struct Temporary(PathBuf);
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            tracing::warn!("A folder for a while could not be removed: {error}");
         }
     }
 }

@@ -2,7 +2,10 @@
 use std::{io, ops::Range, sync::Arc, time::Duration};
 
 use anyhow::Context;
-use avocado_innertube::{server::File, youtube::USER_AGENT};
+use avocado_innertube::{
+    server::File,
+    youtube::{Access, USER_AGENT, YouTube},
+};
 use bytes::Bytes;
 use moka::{future::Cache, policy::EvictionPolicy};
 use reqwest::{
@@ -12,7 +15,7 @@ use reqwest::{
 use serde_json::{Value, json};
 
 use crate::{
-    components::{Answer, Components, Found, request},
+    components::{Answer, Components, Found, Resolver, request},
     stream::{Source, Stream},
 };
 
@@ -70,14 +73,16 @@ pub struct Songs {
     components: Components,
     http: Client,
     recent: Recent,
+    /// Whose songs they are, if anybody's.
+    account: Option<YouTube>,
 }
 impl Songs {
     /// # Panics
     /// If the system offers no way to make TLS connections.
-    pub fn new(components: Components) -> Self {
+    pub fn new(components: Components, account: Option<YouTube>) -> Self {
         // It has no cookie store unless given one
         let http = Client::builder().user_agent(USER_AGENT).timeout(TIMEOUT).build().expect("TLS is available");
-        Self { components, http, recent: Recent::default() }
+        Self { components, http, recent: Recent::default(), account }
     }
     pub async fn get(&self, video_id: &str) -> Result<Arc<Song>, SongError> {
         self.recent.get(video_id, self.find(video_id)).await
@@ -85,13 +90,42 @@ impl Songs {
 
     async fn find(&self, video_id: &str) -> Result<Song, SongError> {
         let resolvers = self.components.resolvers().await.map_err(SongError::NotFound)?;
+        let resolvers: Vec<_> = resolvers.iter().collect();
+        let Some(account) = &self.account else { return self.ask(&resolvers, video_id, None).await };
+        let as_listener = async || {
+            let accepting: Vec<_> = resolvers.iter().copied().filter(|resolver| resolver.accepts(SESSION)).collect();
+            let access = if accepting.is_empty() { None } else { account.access().await };
+            Some(self.ask(&accepting, video_id, Some(session(&access?))).await)
+        };
+        // Better sound, if that can be had
+        let pays = account.has_premium().await;
+        if pays && let Some(Ok(song)) = as_listener().await {
+            return Ok(song);
+        }
+        // Otherwise without the account, which nobody needs to know about for most songs
+        let plain = self.ask(&resolvers, video_id, None).await;
+        if let Err(SongError::Refused(_)) = &plain
+            && !pays
+            && let Some(answer) = as_listener().await
+        {
+            // Such as one that isn't for everybody's age. What was said to the listener is the better reason
+            return answer.or_else(|error| if let SongError::Refused(_) = error { Err(error) } else { plain });
+        }
+        plain
+    }
+    async fn ask(&self, resolvers: &[&Resolver], video_id: &str, session: Option<Value>) -> Result<Song, SongError> {
+        let mut request = request(video_id);
+        request.extend(session.map(|session| (SESSION.to_owned(), session)));
         for resolver in resolvers {
-            let found = match resolver.ask(&request(video_id)).await {
+            let found = match resolver.ask(&request).await {
                 Ok(Answer::Unplayable { unplayable }) => return Err(SongError::Refused(unplayable)),
                 Ok(Answer::Found(found)) => self.open(&found).await.map(|audio| (audio, found)),
                 Err(error) => Err(error),
             };
-            self.components.report(&resolver, found.as_ref().err());
+            if let (Some(account), Ok((_, found))) = (&self.account, &found) {
+                account.take_cookies(&found.cookies);
+            }
+            self.components.report(resolver, found.as_ref().err());
             if let Ok((audio, found)) = found {
                 let player_response = describe(video_id, &found);
                 return Ok(Song { audio, mime_type: found.mime_type, player_response });
@@ -113,6 +147,17 @@ impl Songs {
     }
 }
 
+/// The name of what follows, in a request.
+const SESSION: &str = "session";
+/// What a resolver gets to act for the listener.
+fn session(access: &Access) -> Value {
+    let cookies = access.login.cookies.iter().filter(|cookie| cookie.domain == "youtube.com");
+    json!({
+        "cookies": cookies.map(|cookie| format!("{}={}", cookie.name, cookie.value)).collect::<Vec<_>>().join("; "),
+        "userAgent": access.login.agent, "visitorData": access.visitor_data, "index": access.index, "user": access.user,
+        "channel": access.login.channel.id,
+    })
+}
 fn describe(video_id: &str, found: &Found) -> Value {
     let Found { itag, mime_type, duration_ms, .. } = found;
     let duration = duration_ms.max(0.).round();

@@ -20,6 +20,8 @@ pub struct Program {
     pub path: PathBuf,
     pub folder: PathBuf,
     pub environment: BTreeMap<String, String>,
+    /// What it writes to stderr may say too much. Only lines that begin like this are for the log and the listener.
+    pub only: Option<&'static str>,
 }
 
 /// Where a song is.
@@ -38,6 +40,9 @@ pub struct Found {
     /// To send along when downloading it.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// What YouTube set meanwhile, as in `Set-Cookie`. Only for a request with a session.
+    #[serde(default)]
+    pub cookies: Vec<String>,
 }
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
@@ -75,7 +80,11 @@ impl Program {
             let hear = stdout.read_to_string(&mut answer);
             let log = async {
                 let (mut lines, mut last) = (BufReader::new(stderr).lines(), None);
-                while let Ok(Some(line)) = lines.next_line().await {
+                while let Ok(Some(mut line)) = lines.next_line().await {
+                    if let Some(prefix) = self.only {
+                        let Some(fit) = line.strip_prefix(prefix) else { continue };
+                        line = fit.trim().into();
+                    }
                     tracing::info!("{}: {line}", self.name);
                     last = Some(line).filter(|line| !line.trim().is_empty()).or(last);
                 }

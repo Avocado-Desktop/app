@@ -284,6 +284,9 @@ impl Player {
                         Ok(Edit::Offline) => {
                             let _ = events.send(Event::Toast("You’re offline. This page may be out of date.".into()));
                         }
+                        Ok(Edit::SignedOut) => {
+                            let _ = events.send(Event::Toast("Google ended your sign-in. Sign in again in Settings → Profiles.".into()));
+                        }
                         Ok(Edit::Copied) => {
                             let _ = events.send(Event::Library);
                         }

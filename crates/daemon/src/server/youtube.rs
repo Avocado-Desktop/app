@@ -11,14 +11,21 @@ use crate::{
     songs::{SongError, Songs},
 };
 
-/// YouTube Music, signed out. Its songs are found by components.
+/// YouTube Music. Its songs are found by components.
 pub struct YouTubeMusic {
     youtube: YouTube,
     songs: Songs,
 }
 impl YouTubeMusic {
     pub fn new(components: Components) -> Self {
-        Self { youtube: YouTube::new(), songs: Songs::new(components) }
+        Self { youtube: YouTube::new(), songs: Songs::new(components, None) }
+    }
+    /// As somebody who has an account there.
+    pub fn signed_in(components: Components, youtube: YouTube) -> Self {
+        Self { songs: Songs::new(components, Some(youtube.clone())), youtube }
+    }
+    pub fn youtube(&self) -> &YouTube {
+        &self.youtube
     }
     async fn player(&self, video_id: &str) -> Reply {
         if !is_video_id(video_id) {

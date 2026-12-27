@@ -85,7 +85,7 @@ async fn a_song_waits_for_the_first_installation() {
     let components = site.open();
     components.start();
     assert!(components.state().borrow().getting_ready);
-    let songs = Songs::new(components.clone());
+    let songs = Songs::new(components.clone(), None);
     let song = songs.get("song").await.ok().unwrap();
     assert_eq!(song.audio.read(3, 4).unwrap()[..], *b"3456");
     let format = &song.player_response["streamingData"]["adaptiveFormats"][0];
@@ -216,7 +216,7 @@ async fn the_next_resolver_is_asked_when_one_fails() {
         let site = Site::new().await;
         site.publish(&[("web", "1", first), ("other", "1", FINDS)]).await;
         let components = site.open();
-        assert!(Songs::new(components.clone()).get("song").await.is_ok(), "{first}");
+        assert!(Songs::new(components.clone(), None).get("song").await.is_ok(), "{first}");
         // Which doesn't go unnoticed
         assert!(matches!(component(&components, "web").state, ComponentState::Failed(_)), "{first}");
         let resolver = components.resolvers().await.unwrap().remove(0);
@@ -225,10 +225,10 @@ async fn the_next_resolver_is_asked_when_one_fails() {
     }
     let site = Site::new().await;
     site.publish(&[("web", "1", r#"echo '{"unplayable":"Not here."}'"#), ("other", "1", FINDS)]).await;
-    assert_eq!(Songs::new(site.open()).get("song").await.err(), Some(SongError::Refused("Not here.".into())));
+    assert_eq!(Songs::new(site.open(), None).get("song").await.err(), Some(SongError::Refused("Not here.".into())));
     let site = Site::new().await;
     site.publish(&[("web", "1", FAILS)]).await;
-    assert!(matches!(Songs::new(site.open()).get("song").await.err(), Some(SongError::NotFound(_))));
+    assert!(matches!(Songs::new(site.open(), None).get("song").await.err(), Some(SongError::NotFound(_))));
 }
 
 #[tokio::test]
@@ -252,7 +252,7 @@ async fn whoever_takes_too_long_is_ended_with_all_it_started() {
     let mut script = fs::File::create(home.path().join("run")).unwrap();
     script.write_all(b"sleep 60 & echo $! > child; wait").unwrap();
     let environment = [("PATH".to_owned(), "/usr/bin:/bin".to_owned())].into();
-    let program = Program { name: "slow".into(), path: "/bin/sh".into(), folder: home.path().into(), environment };
+    let program = Program { name: "slow".into(), path: "/bin/sh".into(), folder: home.path().into(), environment, only: None };
     let error = program.run(&["run".into()], "", Duration::from_millis(500)).await.unwrap_err();
     assert!(error.to_string().contains("longer"), "{error}");
     let child = fs::read_to_string(home.path().join("child")).unwrap();
@@ -264,4 +264,54 @@ async fn whoever_takes_too_long_is_ended_with_all_it_started() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("the child still runs");
+}
+
+#[tokio::test]
+async fn a_helper_is_installed_when_it_is_needed() {
+    let site = Site::new().await;
+    let platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    let list = async |version: &str, script: &str| {
+        let tool = site.put("tool.tar.gz", &[("bin/tool", "#!/bin/sh\nexec sh \"./$1\" \"$2\"\n")]).await;
+        let window = site.put("window.tar.gz", &[("bin/tool", "#!/bin/sh\nexec sh \"./$1\" \"$2\"\n")]).await;
+        let web = site.put("web.tar.gz", &[("prepare", ""), ("run", FINDS)]).await;
+        let helper = site.put(&format!("sign-in-{version}.tar.gz"), &[("run", script)]).await;
+        let environment = json!({ "PATH": "/usr/bin:/bin", "ORIGIN": site.server.uri() });
+        let about = |id: &str, version: &str| json!({ "id": id, "name": id, "purpose": "", "version": version });
+        let with = |mut about: Value, more: Value| {
+            about.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            about
+        };
+        site.list(json!({
+            "trial": { "videoId": "trial" },
+            "tools": [with(about("tool", "1"), json!({ "downloads": { &platform: tool } }))],
+            "resolvers": [with(about("web", "1"), json!({
+                "archive": web, "tool": "tool", "environment": environment, "prepare": ["prepare"], "run": ["run"],
+            }))],
+            "optional_tools": [with(about("window", "1"), json!({ "downloads": { &platform: window } }))],
+            "helpers": [with(about("sign-in", version), json!({ "archive": helper, "tool": "window", "run": ["run", "{temporary}"] }))],
+        }))
+        .await;
+    };
+    // It leaves something behind, and says something that is nobody's business
+    let answers = |answer: &str| format!("echo x > \"$1/left\"; echo 'https://secret' >&2; echo '{answer}'");
+    list("1", &answers(r#"{"cookies":1}"#)).await;
+    let components = site.open();
+    components.update(None).await;
+    let ids = |components: &Components| components.state().borrow().components.iter().map(|it| it.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&components), ["web", "tool"], "nobody asked for more");
+    assert_eq!(components.help("sign-in").await.unwrap(), json!({ "cookies": 1 }));
+    assert_eq!(ids(&components), ["web", "tool", "window", "sign-in"]);
+    assert!(!site.home.path().join("components/sign-in/temporary").exists());
+
+    // Updates come with the next use, and not before
+    list("2", "echo 'https://secret' >&2; echo 'avocado: Google is away' >&2; exit 1").await;
+    components.update(None).await;
+    assert_eq!(component(&components, "sign-in").version.as_deref(), Some("1"));
+    let error = components.help("sign-in").await.unwrap_err();
+    assert!(error.contains("Google is away") && !error.contains("secret"), "{error}");
+    assert_eq!(component(&components, "sign-in").version.as_deref(), Some("2"));
+    // After a restart, and without the site
+    drop(components);
+    let components = Components::open(site.home.path().join("components"), Some("http://127.0.0.1:9/manifest".into()));
+    assert!(components.help("sign-in").await.unwrap_err().contains("Google is away"));
 }

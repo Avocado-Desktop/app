@@ -9,6 +9,12 @@ pub struct Manifest {
     pub tools: Vec<Tool>,
     /// In the order to ask them.
     pub resolvers: Vec<Resolver>,
+    /// Those that only helpers need. They are large, so they are installed when one of those is used first.
+    #[serde(default)]
+    pub optional_tools: Vec<Tool>,
+    /// Programs with a window of their own, for what the listener has to do somewhere else.
+    #[serde(default)]
+    pub helpers: Vec<Helper>,
     /// A request that any resolver can answer, to try an update with.
     pub trial: Value,
 }
@@ -51,6 +57,21 @@ pub struct Resolver {
     #[serde(flatten)]
     pub usage: Usage,
 }
+#[derive(Debug, Deserialize)]
+pub struct Helper {
+    #[serde(flatten)]
+    pub about: About,
+    pub archive: Archive,
+    #[serde(flatten)]
+    pub start: Start,
+}
+/// How to run a helper. `{temporary}` stands for a folder that is gone afterwards.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Start {
+    /// The id of the optional tool that runs it.
+    pub tool: String,
+    pub run: Vec<String>,
+}
 /// How to run a resolver. `{data}` and `{shared}` stand for folders: one of this version, and one of all versions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
@@ -77,10 +98,16 @@ impl Manifest {
             let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+');
             !name.is_empty() && name.len() <= 64 && !name.starts_with('.') && name.chars().all(allowed)
         };
-        let abouts: Vec<_> = self.abouts().collect();
+        let abouts: Vec<_> = self.abouts().chain(self.optional()).collect();
         let unique = |about: &About| abouts.iter().filter(|other| other.id == about.id).count() == 1;
         let runs = |resolver: &Resolver| self.tools.iter().any(|tool| tool.about.id == resolver.usage.tool);
-        abouts.iter().all(|about| safe(&about.id) && safe(&about.version) && unique(about)) && self.resolvers.iter().all(runs)
+        abouts.iter().all(|about| safe(&about.id) && safe(&about.version) && unique(about)) && self.resolvers.iter().all(runs) && {
+            let starts = |helper: &Helper| self.optional_tools.iter().any(|tool| tool.about.id == helper.start.tool);
+            self.helpers.iter().all(starts)
+        }
+    }
+    pub fn optional(&self) -> impl Iterator<Item = &About> {
+        self.helpers.iter().map(|it| &it.about).chain(self.optional_tools.iter().map(|it| &it.about))
     }
     /// As they are listed: what the listener cares about comes first.
     pub fn abouts(&self) -> impl Iterator<Item = &About> {

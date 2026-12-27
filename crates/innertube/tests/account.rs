@@ -153,7 +153,7 @@ async fn a_login_that_is_over_is_said_to_be() {
 async fn channels_history_and_signing_out() {
     let trial = Trial::start(NEVER_OLD, None).await;
     assert_eq!(trial.youtube.channels().await.unwrap()[0].name, "Mira");
-    trial.youtube.played("aaaaaaaaaaa").await.unwrap();
+    assert!(trial.youtube.played("aaaaaaaaaaa").await.unwrap());
     assert_eq!(trial.google.0.history.load(SeqCst), 1);
     let told = trial.asked("/stats").await.remove(0);
     let nonce = told.url.query_pairs().find(|(name, _)| name == "cpn").unwrap().1.len();
@@ -169,5 +169,5 @@ async fn cookies_are_not_sent_to_strangers() {
     let stats = json!({ "playbackTracking": { "videostatsPlaybackUrl": { "baseUrl": "http://youtube.com.example/stats" } } });
     Mock::given(path("/youtubei/v1/player")).respond_with(ResponseTemplate::new(200).set_body_json(stats)).mount(&trial.server).await;
     Mock::given(path("/")).respond_with(trial.google.clone()).mount(&trial.server).await;
-    assert!(trial.youtube.played("aaaaaaaaaaa").await.unwrap_err().contains("strange"));
+    assert!(!trial.youtube.played("aaaaaaaaaaa").await.unwrap());
 }

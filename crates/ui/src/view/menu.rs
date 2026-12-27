@@ -72,7 +72,14 @@ fn entry_of(node: &Renderer, cx: &App) -> Option<Entry> {
                 _ => None,
             };
             let starts_liked = item.default_icon.as_ref().is_some_and(|icon| icon.icon_type == "UNFAVORITE");
-            let toggled = rated.map_or(item.is_toggled, |status| (status == LikeStatus::Like) != starts_liked);
+            let token = |endpoint: &Option<Endpoint>| match endpoint {
+                Some(Endpoint::Feedback(feedback)) => Some(feedback.feedback_token.clone()),
+                _ => None,
+            };
+            let pressed = token(&item.default_service_endpoint)
+                .and_then(|first| stores(cx).library.read(cx).is_pressed(&first, token(&item.toggled_service_endpoint).as_deref()));
+            let rated = rated.map(|status| (status == LikeStatus::Like) != starts_liked);
+            let toggled = rated.or(pressed).unwrap_or(item.is_toggled);
             Some(match &item.toggled_text {
                 Some(text) if toggled => entry(text, &item.toggled_icon, &item.toggled_service_endpoint),
                 _ => entry(&item.default_text, &item.default_icon, &item.default_service_endpoint),

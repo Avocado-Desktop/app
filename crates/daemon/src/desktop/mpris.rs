@@ -528,7 +528,7 @@ impl Follower {
                     Ok(Edit::Rated { video_id, status }) => {
                         self.desk.library.write().unwrap_or_else(|e| e.into_inner()).ratings.insert(video_id, status);
                     }
-                    Ok(Edit::Offline) => {}
+                    Ok(Edit::Offline | Edit::SignedOut) => {}
                     Ok(Edit::Lyrics { page, words }) => {
                         let tabs = self.desk.now().tabs;
                         let is_it = |tab: &Value| {
@@ -816,7 +816,9 @@ mod tests {
             let mut settings = Settings::default();
             settings.muted = true;
             let player = crate::player::Player::start(backend.clone(), settings).unwrap();
-            let profiles = Profiles::start(paths.clone(), Arc::new(Catalog::new()), backend.clone(), player.clone(), None).await.unwrap();
+            let google = crate::profiles::Google::new(backend.components().clone(), None);
+            let started = Profiles::start(paths.clone(), Arc::new(Catalog::new()), backend.clone(), player.clone(), None, google);
+            let profiles = started.await.unwrap();
             let served =
                 start(Builder::address(address.as_str()), player.clone(), backend.clone(), paths.cache.join("covers")).await.unwrap();
             let client = Builder::address(address.as_str()).build().await.unwrap();

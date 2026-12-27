@@ -11,7 +11,7 @@ use gpui_kit::{
     Anchor, AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
     component::{
-        ActiveTheme, IndexPath, WindowExt,
+        ActiveTheme, Disableable, IndexPath, WindowExt,
         input::{Input, InputEvent, InputState},
         menu::DropdownMenu,
         progress::Progress,
@@ -457,7 +457,18 @@ fn scrobbling(cx: &App) -> Vec<Entry> {
         more: vec![],
     };
     let stores = stores(cx);
-    match stores.profiles.read(cx).account() {
+    let profiles = stores.profiles.read(cx);
+    if profiles.current().is_some_and(|profile| profile.kind == ProfileKind::Google) {
+        let on = !profiles.is_signed_out();
+        let control = Switch::new("history").checked(on).disabled(true).accessibility_label("YouTube Music").into_any_element();
+        let about = if on {
+            "Always on while you’re signed in. It shapes your Home page and history."
+        } else {
+            "Off while you’re signed out. What you hear is sent once you sign in again."
+        };
+        return vec![entry("Your account", "YouTube Music".into(), about, Some(control))];
+    }
+    match profiles.account() {
         Some(account) => {
             let on = stores.player.read(cx).preferences().scrobble;
             let control = toggle("Scrobble to your music server", on, |on| Command::Prefer(Preference::Scrobble(on)));
@@ -508,10 +519,11 @@ fn profiles(cx: &App) -> Vec<Entry> {
                 let switch = text_pill(id("switch"), Pill::Outline, "Switch", cx).accessibility_label(name);
                 switch.on_click(move |_, _, cx| request(open.clone(), cx))
             });
-            let is_local = profile.kind == ProfileKind::Local;
             let about = match (current, profile.has_pin) {
-                (true, true) if !is_local => "In use, on your music server, with a PIN",
-                (true, false) if !is_local => "In use, on your music server",
+                (true, true) if profile.kind == ProfileKind::Subsonic => "In use, on your music server, with a PIN",
+                (true, false) if profile.kind == ProfileKind::Subsonic => "In use, on your music server",
+                (true, true) if profile.kind == ProfileKind::Google => "In use, with your Google account and a PIN",
+                (true, false) if profile.kind == ProfileKind::Google => "In use, with your Google account",
                 (true, true) => "In use, with a PIN",
                 (true, false) => "In use",
                 (false, true) => "Needs its PIN",
@@ -536,7 +548,16 @@ fn profiles(cx: &App) -> Vec<Entry> {
     let Some(current) = profiles.current().cloned() else { return entries };
     let has_pin = current.has_pin;
     let is_local = current.kind == ProfileKind::Local;
-    if let Some(account) = profiles.account() {
+    if let Some(account) = profiles.account().filter(|_| current.kind == ProfileKind::Google) {
+        let (about, control) = if profiles.is_signed_out() {
+            let again = button("sign-in", "Sign in again…", |window, cx| profiles::open(Form::SignInAgain, window, cx));
+            ("You’re signed out. Pages you have seen can still be opened, but nothing can be changed.", again)
+        } else {
+            let out = button("sign-out", "Sign out", |_, cx| request(ProfileRequest::SignOut, cx));
+            ("Whose library this profile shows. Signing out keeps the profile.", out)
+        };
+        entries.push(entry("This profile", account.into(), about, control));
+    } else if let Some(account) = profiles.account() {
         let about = "Whose music and library this profile shows.";
         let login = button("login", "Change login…", |window, cx| profiles::open(Form::SignIn, window, cx));
         let account = entry("This profile", account.into(), about, login);

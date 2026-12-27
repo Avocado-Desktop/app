@@ -7,7 +7,7 @@ use std::{
 };
 
 use avocado_daemon::{
-    Options,
+    Options, Site,
     client::Client,
     instance::{Address, Paths},
     protocol::{Component, ComponentState, ProfileRequest, StartPage, TaskState},
@@ -16,6 +16,7 @@ use avocado_daemon::{
 use avocado_innertube::{LikeStatus, PageResponse, Renderer};
 use avocado_testkit::{
     Catalog,
+    google::Google,
     subsonic::{PASSWORD, Subsonic, Traits, USER},
 };
 use gpui_kit::{
@@ -550,4 +551,58 @@ async fn a_profile_on_a_music_server(cx: &mut TestAppContext) {
         tasks.iter().any(|task| task.title.contains("1 star") && task.state == TaskState::Done && task.done == 4)
     });
     assert_eq!(server.deeds().ratings.len(), 4);
+}
+
+#[gpui_kit::test]
+async fn a_profile_with_a_google_account(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().unwrap();
+    let google = runtime.block_on(Google::start());
+    let options = Options {
+        server: Some(Arc::new(Catalog::new())),
+        components: Some(google.components()),
+        google: Some(Site { music: google.address(), renewal: google.renewal() }),
+        ..Options::default()
+    };
+    let mut session = Session::start_with(options, runtime, cx).await;
+    session.until("the home page", |window, _| shows(window, "Play Kettle"));
+    session.click("Profile: Local");
+    session.click("Add profile…");
+    session.click("Google account");
+    // The window is closed without signing in, and nothing has changed
+    session.click("Sign in with Google…");
+    session.until("another try", |window, _| shows(window, "Sign in with Google…"));
+    google.hand_over("1");
+    session.click("Sign in with Google…");
+    session.until("the channels", |window, _| shows(window, "band (@band)"));
+    session.click("band (@band)");
+    for field in ["New PIN", "Repeat new PIN"] {
+        session.click(field);
+        session.write("2580");
+    }
+    // Named like the channel
+    session.click("Add");
+    session.until("the profile", |window, cx| {
+        shows(window, "Profile: band") && stores(cx).profiles.read(cx).account() == Some("band (@band)")
+    });
+
+    session.click("Profile: band");
+    session.click("Manage profiles…");
+    session.click("Sign out");
+    session.until("being signed out", |window, _| shows(window, "Sign in again…"));
+    assert!(google.state().sessions.is_empty());
+    google.hand_over("2");
+    session.click("Sign in again…");
+    session.click("Sign in with Google…");
+    session.until("being back", |_, cx| !stores(cx).profiles.read(cx).is_signed_out());
+
+    // A login that nobody uses doesn't stay
+    google.hand_over("3");
+    session.press("escape");
+    session.click("Profile: band");
+    session.click("Add profile…");
+    session.click("Google account");
+    session.click("Sign in with Google…");
+    session.until("the channels", |window, _| shows(window, "mira (@mira)"));
+    session.click("Cancel");
+    session.until("its end", |_, _| google.state().sessions == ["2"]);
 }

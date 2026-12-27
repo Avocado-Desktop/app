@@ -1,4 +1,5 @@
 //! Who listens. Each profile has a library, a queue and settings of its own; one is open at a time.
+mod google;
 mod key;
 mod keyring;
 mod registry;
@@ -6,24 +7,32 @@ mod registry;
 use std::{fs, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
-use avocado_innertube::server::Server;
+use avocado_innertube::{
+    server::Server,
+    youtube::{self, YouTube},
+};
 use serde_json::{Value, json};
 use tokio::{
-    sync::{Mutex, MutexGuard, watch},
+    sync::{Mutex, MutexGuard, broadcast::error::RecvError, watch},
     task::spawn_blocking,
 };
 
-pub use self::{key::Key, keyring::Keyring};
 use self::{
+    google::Owner,
     key::Wrapped,
     registry::{Entry, Registry},
 };
+pub use self::{
+    google::{Google, Site},
+    key::Key,
+    keyring::Keyring,
+};
 use crate::{
-    backend::Backend,
+    backend::{Backend, Edit},
     instance::Paths,
     player::{Handle, QUEUE},
     protocol::{Color, Cover, NewLogin, Pin, Profile, ProfileKind, ProfileRequest, ProfilesState, SHORTEST_PIN},
-    server::{Client, Login, Subsonic, Tried},
+    server::{Client, Login, Subsonic, Tried, YouTubeMusic},
     session::Session,
     settings::Choices,
     store::{self, Export, Store},
@@ -35,8 +44,12 @@ const VERSION: u64 = 1;
 const LONGEST_NAME: usize = 40;
 /// In the profile, how its server knows the listener.
 const LOGIN: &str = "login";
+/// Whose that is, for a profile of Google's.
+const OWNER: &str = "owner";
 /// Stands for the server in the names of files. Which one it is, is nobody's business.
 const SUBSONIC: &str = "subsonic";
+const NOT_ENDED: &str = "The profile is deleted, but Google may still accept its sign-in. To end it, open your Google Account → Security → \
+    Your devices.";
 const NEEDS_PIN: &str = "This system can’t keep the key of a profile with an account, so it needs a PIN.";
 
 /// Errors are fit to be shown.
@@ -48,6 +61,7 @@ pub struct Profiles {
     backend: Arc<Backend>,
     player: Handle,
     keyring: Option<Keyring>,
+    google: Google,
     /// Held during a change, so that there is one at a time.
     open: Mutex<Open>,
     state: watch::Sender<Arc<ProfilesState>>,
@@ -75,6 +89,7 @@ impl Profiles {
         backend: Arc<Backend>,
         player: Handle,
         keyring: Option<Keyring>,
+        google: Google,
     ) -> Result<Arc<Self>> {
         let registry = match Registry::load(paths.profiles())? {
             Some(registry) => registry,
@@ -92,12 +107,30 @@ impl Profiles {
             None => false,
         };
         let open = Mutex::new(Open { registry, key: None, cover: None, account: None, has_keyring });
-        let this = Arc::new(Self { paths, server, backend, player, keyring, open, state: watch::Sender::default() });
+        let this = Arc::new(Self { paths, server, backend, player, keyring, google, open, state: watch::Sender::default() });
         let mut open = this.open.lock().await;
         this.open_current(&mut open, None).await;
         this.publish(&open);
         drop(open);
+        this.clone().follow();
         Ok(this)
+    }
+    /// Tells when a login ended, whatever found that out.
+    fn follow(self: Arc<Self>) {
+        let mut edits = self.backend.edits();
+        tokio::spawn(async move {
+            loop {
+                match edits.recv().await {
+                    Ok(Edit::SignedOut) | Err(RecvError::Lagged(_)) => self.publish(&*self.open.lock().await),
+                    Ok(_) => {}
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        });
+    }
+    /// Of the open one.
+    fn youtube(&self) -> Option<YouTube> {
+        Some(self.backend.session()?.google()?.youtube().clone())
     }
     pub fn state(&self) -> watch::Receiver<Arc<ProfilesState>> {
         self.state.subscribe()
@@ -115,6 +148,7 @@ impl Profiles {
             current: open.registry.current().id.clone(),
             cover: open.cover.clone(),
             account: open.account.clone().filter(|_| open.cover.is_none()),
+            signed_out: self.youtube().is_some_and(|youtube| youtube.has_ended()),
             has_keyring: open.has_keyring,
         };
         self.state.send_if_modified(|last| {
@@ -128,17 +162,33 @@ impl Profiles {
         // Servers may take their time, in which everything else goes on
         let new = match &request {
             ProfileRequest::Connect { name, login, pin, anyway, .. } => {
-                {
-                    let open = self.open.lock().await;
-                    self.name(&open, name, None)?;
-                    check_pin(pin.as_ref())?;
-                    if pin.is_none() && !open.has_keyring {
-                        return Err(NEEDS_PIN.into());
-                    }
-                }
+                self.may_connect(&*self.open.lock().await, name, pin.as_ref())?;
                 Some(Client::sign_in(login, *anyway).await?)
             }
             ProfileRequest::SignIn { login, anyway } => Some(self.sign_in_again(login, *anyway).await?),
+            ProfileRequest::OpenGoogle => {
+                return Ok(match self.google.sign_in().await? {
+                    Some(channels) => json!({ "channels": channels }),
+                    None => json!({ "cancelled": true }),
+                });
+            }
+            ProfileRequest::CancelGoogle => {
+                self.google.cancel();
+                return Ok(json!({}));
+            }
+            ProfileRequest::OpenGoogleAgain => {
+                let session = self.backend.unlocked().filter(|session| session.google().is_some());
+                let id = session.ok_or("This profile has no account at Google.")?.id.clone();
+                if self.google.sign_in().await?.is_none() {
+                    return Ok(json!({ "cancelled": true }));
+                }
+                // Another one may have been opened meanwhile
+                if self.backend.unlocked().is_none_or(|now| now.id != id) {
+                    self.google.cancel();
+                    return Err("This profile isn’t open any more.".into());
+                }
+                None
+            }
             _ => None,
         };
         let new = match new {
@@ -163,7 +213,18 @@ impl Profiles {
             ProfileRequest::Import(file) => self.import(open, file).await?,
             ProfileRequest::Connect { name, color, pin, .. } => {
                 let entry = Entry::new(self.name(open, &name, None)?, color, ProfileKind::Subsonic);
-                self.connect(open, entry, &new.ok_or("There is no login.")?, pin).await?;
+                let login = new.ok_or("There is no login.")?;
+                self.connect(open, entry, move |store| write_login(store, &login), pin).await?;
+            }
+            ProfileRequest::ConnectGoogle { channel, name, color, pin } => {
+                let entry = Entry::new(self.may_connect(open, &name, pin.as_ref())?, color, ProfileKind::Google);
+                let (login, owner) = self.google.choose(channel)?;
+                let write = move |store: &Store| {
+                    write_google(store, &login);
+                    store.keep(OWNER, serde_json::to_vec(&owner).ok().as_deref());
+                };
+                self.connect(open, entry, write, pin).await?;
+                self.google.chosen();
             }
             // What is left concerns what is in the open one, or needs somebody who may see that
             _ if open.cover.is_some() => return Err("This profile is locked.".into()),
@@ -180,12 +241,43 @@ impl Profiles {
                 let key = open.key.clone();
                 self.open_current(open, key).await;
             }
+            ProfileRequest::OpenGoogleAgain => {
+                let session = self.backend.session().filter(|session| session.google().is_some());
+                let session = session.ok_or("This profile has no account at Google.")?;
+                let owner = session.store().kept(OWNER).and_then(|json| serde_json::from_slice::<Owner>(&json).ok());
+                let login = match owner.ok_or("This profile is damaged.".to_owned()).and_then(|owner| self.google.choose_again(&owner)) {
+                    Ok(login) => login,
+                    Err(reason) => {
+                        self.google.cancel();
+                        return Err(reason);
+                    }
+                };
+                // Nothing of the old one may be written after this
+                let (store, old) = (session.store().clone(), self.youtube());
+                drop(session);
+                self.player.change_session(None).await;
+                write_google(&store, &login);
+                drop(store);
+                self.google.chosen();
+                let key = open.key.clone();
+                self.open_current(open, key).await;
+                if let Some(old) = old.filter(|old| !old.has_ended()).and_then(|old| old.login()) {
+                    google::end(self.google.youtube(old, Arc::new(|_| {})));
+                }
+            }
+            ProfileRequest::SignOut => self.backend.session().ok_or("This profile isn’t open.")?.sign_out().await?,
+            // Dealt with before
+            ProfileRequest::OpenGoogle | ProfileRequest::CancelGoogle => {}
             ProfileRequest::CountDislikes => {
                 let session = self.backend.session().ok_or("This profile isn’t open.")?;
                 return Ok(json!({ "count": session.store().disliked().len() }));
             }
             ProfileRequest::SetPin { old, new } => self.set_pin(open, old, new).await?,
-            ProfileRequest::Delete(id) => self.delete(open, &id).await?,
+            ProfileRequest::Delete(id) => {
+                if let Some(note) = self.delete(open, &id).await? {
+                    return Ok(json!({ "note": note }));
+                }
+            }
             ProfileRequest::Export => return self.export(open).await,
         }
         Ok(json!({}))
@@ -232,6 +324,21 @@ impl Profiles {
                         let account = Arc::new(Subsonic::new(entry.id.clone(), login));
                         Session::with_account(entry.id, account, Arc::new(store), self.backend.editor())
                     }
+                    ProfileKind::Google => {
+                        let Some(login) = google_login(&store) else {
+                            open.cover = Some(Cover::Problem("The login of this profile is damaged.".into()));
+                            return self.player.change_session(None).await;
+                        };
+                        let youtube::Channel { name, handle, .. } = &login.channel;
+                        open.account = Some(if handle.is_empty() { name.clone() } else { format!("{name} ({handle})") });
+                        let store = Arc::new(store);
+                        let keep = Arc::new({
+                            let store = store.clone();
+                            move |login: &youtube::Login| write_google(&store, login)
+                        });
+                        let music = YouTubeMusic::signed_in(self.google.components(), self.google.youtube(login, keep));
+                        Session::with_google(entry.id, Arc::new(music), store, self.backend.editor())
+                    }
                 };
                 open.key = key;
                 self.player.change_session(Some(Arc::new(session))).await;
@@ -247,6 +354,8 @@ impl Profiles {
         match entry.kind {
             ProfileKind::Local => self.paths.server(self.server.id(), encrypted.then_some(entry.id.as_str())),
             ProfileKind::Subsonic => self.paths.server(SUBSONIC, Some(&entry.id)),
+            // Its pages are for this account only
+            ProfileKind::Google => self.paths.server(self.server.id(), Some(&entry.id)),
         }
     }
     async fn go_to(&self, open: &mut Open, id: &str) -> Answer<()> {
@@ -332,8 +441,17 @@ impl Profiles {
         open.registry.save().map_err(unexpected)?;
         Ok(id)
     }
-    /// Adds one for an account that was signed in to, and opens it.
-    async fn connect(&self, open: &mut Open, mut entry: Entry, login: &Login, pin: Option<Pin>) -> Answer<()> {
+    /// Before one with a login is added. Returns its name.
+    fn may_connect(&self, open: &Open, name: &str, pin: Option<&Pin>) -> Answer<String> {
+        let name = self.name(open, name, None)?;
+        check_pin(pin)?;
+        if pin.is_none() && !open.has_keyring {
+            return Err(NEEDS_PIN.into());
+        }
+        Ok(name)
+    }
+    /// Adds one for an account that was signed in to, and opens it. `write` puts the login into it.
+    async fn connect(&self, open: &mut Open, mut entry: Entry, write: impl FnOnce(&Store), pin: Option<Pin>) -> Answer<()> {
         let key = Key::random();
         match (pin, &self.keyring) {
             (Some(pin), _) => entry.key = Some(wrap(&key, pin).await?),
@@ -345,7 +463,7 @@ impl Profiles {
         }
         let (cache, profile, with) = (self.cache(&entry, true), self.paths.profile(&entry.id), key.clone());
         let store = spawn_blocking(move || Store::open(&cache, &profile, Some(&with))).await;
-        let written = store.map_err(Into::into).and_then(|store| store).map(|store| write_login(&store, login)).map_err(unexpected);
+        let written = store.map_err(Into::into).and_then(|store| store).map(|store| write(&store)).map_err(unexpected);
         let id = entry.id.clone();
         let last = std::mem::replace(&mut open.registry.last, id.clone());
         open.registry.profiles.push(entry.clone());
@@ -449,8 +567,29 @@ impl Profiles {
         changed.await.map_err(unexpected)?.map_err(unexpected)
     }
 
-    async fn delete(&self, open: &mut Open, id: &str) -> Answer<()> {
+    /// The login of one, if that can be read now.
+    async fn login_of(&self, open: &Open, entry: &Entry) -> Option<YouTube> {
+        if open.registry.current().id == entry.id {
+            return self.youtube();
+        }
+        let key = self.keyring.as_ref().filter(|_| entry.keyring)?.get(&entry.id).await.ok()?;
+        let (cache, profile) = (self.cache(entry, true), self.paths.profile(&entry.id));
+        let login = spawn_blocking(move || google_login(&Store::open(&cache, &profile, Some(&key)).ok()?)).await.ok()??;
+        Some(self.google.youtube(login, Arc::new(|_| {})))
+    }
+    /// Ends a login first, and returns what the listener should know if that failed.
+    async fn delete(&self, open: &mut Open, id: &str) -> Answer<Option<String>> {
         let entry = open.registry.get(id).ok_or("That profile is gone.")?.clone();
+        if open.registry.profiles.len() == 1 {
+            return Err("The only profile can’t be deleted.".into());
+        }
+        let note = match entry.kind {
+            ProfileKind::Google => match self.login_of(open, &entry).await {
+                Some(youtube) => youtube.sign_out().await.err(),
+                None => Some(NOT_ENDED.into()),
+            },
+            _ => None,
+        };
         if open.registry.current().id == id {
             // One without a PIN, so that there is something to go on with
             let others = || open.registry.profiles.iter().filter(|entry| entry.id != id);
@@ -461,14 +600,14 @@ impl Profiles {
         open.registry.profiles.retain(|entry| entry.id != id);
         open.registry.save().map_err(unexpected)?;
         self.remove(&entry).await;
-        Ok(())
+        Ok(note)
     }
 
     async fn export(&self, open: &Open) -> Answer {
         let session = self.backend.session().ok_or("This profile isn’t open.")?;
         let entry = open.registry.current();
         if entry.kind != ProfileKind::Local {
-            return Err("The library of this profile is on your server, so there is nothing to export.".into());
+            return Err("The library of this profile isn’t on this computer, so there is nothing to export.".into());
         }
         let store = session.store().clone();
         let library = spawn_blocking(move || store.export()).await.map_err(unexpected)?.map_err(unexpected)?;
@@ -525,6 +664,13 @@ async fn wrap(key: &Key, pin: Pin) -> Answer<Wrapped> {
 }
 fn write_login(store: &Store, login: &Login) {
     store.keep(LOGIN, serde_json::to_vec(login).ok().as_deref());
+}
+
+fn write_google(store: &Store, login: &youtube::Login) {
+    store.keep(LOGIN, serde_json::to_vec(login).ok().as_deref());
+}
+fn google_login(store: &Store) -> Option<youtube::Login> {
+    serde_json::from_slice(&store.kept(LOGIN)?).ok()
 }
 
 /// From before there were profiles: the settings and the queue had files of their own.

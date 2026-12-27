@@ -2,7 +2,10 @@
 use std::{fs, path::PathBuf};
 
 use anyhow::{Context as _, Result, anyhow};
-use avocado_daemon::protocol::{Color, Command, NewLogin, Pin, Preference, Profile, ProfileKind, ProfileRequest, SHORTEST_PIN};
+use avocado_daemon::protocol::{
+    Color, Command, ComponentState, NewLogin, Pin, Preference, Profile, ProfileKind, ProfileRequest, SHORTEST_PIN,
+};
+use avocado_innertube::youtube::Channel;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -11,6 +14,7 @@ use gpui_kit::{
         ActiveTheme, WindowExt,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
+        progress::Progress,
         radio::{Radio, RadioGroup},
     },
     div,
@@ -84,6 +88,8 @@ pub enum Form {
     Delete(Profile),
     /// To the server of the current one, once more.
     SignIn,
+    /// To the channel of the current one, once more.
+    SignInAgain,
     /// Before this many disliked songs are rated 1 star.
     RateDislikes(usize),
 }
@@ -103,6 +109,9 @@ struct Content {
     /// The password, or the key.
     secret: Entity<InputState>,
     is_key: bool,
+    /// Of who signed in with Google, to choose from. Empty before that.
+    channels: Vec<Channel>,
+    channel: usize,
     /// Others in the network could read the login, which the listener has to allow.
     readable: bool,
     old: Entity<InputState>,
@@ -138,16 +147,39 @@ impl Content {
             Form::SetPin(profile) if !profile.has_pin => Some(&new),
             Form::SetPin(_) | Form::RemovePin => Some(&old),
             Form::SignIn => Some(&address),
-            Form::Delete(_) | Form::RateDislikes(_) => None,
+            Form::Delete(_) | Form::RateDislikes(_) | Form::SignInAgain => None,
         };
         if let Some(first) = first.cloned() {
             // The dialog takes the focus when it opens
             window.defer(cx, move |window, cx| first.update(cx, |input, cx| input.focus(window, cx)));
         }
-        let (kind, is_key, readable, busy, problem) = Default::default();
-        Self { form, name, color, kind, address, user, secret, is_key, readable, old, new, again, busy, problem }
+        // How far an installation is
+        cx.observe(&stores(cx).components.clone(), |_, _, cx| cx.notify()).detach();
+        // A window that is still open, or a login that nobody uses, goes with the dialog
+        cx.on_release(|this, cx| {
+            if !this.channels.is_empty() || (this.busy && this.is_googles()) {
+                let cancelled = stores(cx).api.profiles(ProfileRequest::CancelGoogle);
+                cx.background_spawn(cancelled).detach();
+            }
+        })
+        .detach();
+        let (kind, is_key, channels, channel, readable, busy, problem) = Default::default();
+        Self { form, name, color, kind, address, user, secret, is_key, channels, channel, readable, old, new, again, busy, problem }
     }
 
+    fn is_googles(&self) -> bool {
+        matches!(self.form, Form::SignInAgain) || (matches!(self.form, Form::Add) && self.kind == ProfileKind::Google)
+    }
+    /// Google's window comes first, and everything else after it.
+    fn needs_window(&self) -> bool {
+        self.is_googles() && self.channels.is_empty()
+    }
+    fn choose_channel(&mut self, channel: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.channel = channel;
+        let name = self.channels.get(channel).map(|channel| channel.name.clone()).unwrap_or_default();
+        self.name.update(cx, |input, cx| input.set_value(name, window, cx));
+        cx.notify();
+    }
     /// Whatever was allowed was about another login.
     fn ask_again(&mut self, cx: &mut Context<Self>) {
         (self.readable, self.problem) = (false, None);
@@ -182,8 +214,14 @@ impl Content {
             new => Ok(Some(Pin(new))),
         };
         Ok(match &self.form {
+            Form::SignInAgain => ProfileRequest::OpenGoogleAgain,
+            Form::Add if self.needs_window() => ProfileRequest::OpenGoogle,
             Form::Add | Form::Edit(_) if name.is_empty() => return Err("Enter a name.".into()),
             Form::Add if self.kind == ProfileKind::Local => ProfileRequest::Create { name, color: self.color },
+            Form::Add if self.kind == ProfileKind::Google => {
+                let pin = if self.needs_pin(cx) { new_pin()? } else { None };
+                ProfileRequest::ConnectGoogle { channel: self.channel, name, color: self.color, pin }
+            }
             Form::Add => {
                 let login = self.login(cx)?;
                 let pin = if self.needs_pin(cx) { new_pin()? } else { None };
@@ -221,7 +259,19 @@ impl Content {
                 this.busy = false;
                 match answer {
                     Ok(answer) if answer["readable"] == true => this.readable = true,
-                    Ok(_) => window.close_dialog(cx),
+                    Ok(answer) if answer["cancelled"] == true => {}
+                    Ok(answer) if answer["channels"].is_array() => {
+                        this.channels = serde_json::from_value(answer["channels"].clone()).unwrap_or_default();
+                        this.choose_channel(0, window, cx);
+                    }
+                    Ok(answer) => {
+                        // It is a profile's now
+                        this.channels.clear();
+                        if let Some(note) = answer["note"].as_str() {
+                            toast(note.to_owned(), cx);
+                        }
+                        window.close_dialog(cx);
+                    }
                     Err(error) => this.problem = Some(error.to_string().into()),
                 }
                 cx.notify();
@@ -235,11 +285,11 @@ impl Content {
         let input = Input::new(input).aria_label(name).text_color(theme.foreground).disabled(self.busy);
         div().flex().flex_col().gap_2().mt_4().text_sm().text_color(theme.muted_foreground).child(name).child(input)
     }
-    fn choice<T: Copy + PartialEq + 'static>(
+    fn choice<T: Copy + PartialEq + 'static, const N: usize>(
         &self,
         id: &'static str,
         chosen: T,
-        choices: [(T, &'static str); 2],
+        choices: [(T, &'static str); N],
         choose: fn(&mut Self, T),
         cx: &mut Context<Self>,
     ) -> RadioGroup {
@@ -255,6 +305,47 @@ impl Content {
                 this.ask_again(cx);
             });
         })
+    }
+    /// The channels of a login, if there is a choice.
+    fn channels(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let this = cx.weak_entity();
+        let radios = self.channels.iter().enumerate().map(|(at, channel)| {
+            let handle = Some(&channel.handle).filter(|handle| !handle.is_empty());
+            Radio::new(at).label(handle.map_or(channel.name.clone(), |handle| format!("{} ({handle})", channel.name)))
+        });
+        let group = RadioGroup::vertical("channel").gap_3().children(radios).selected_index(Some(self.channel)).disabled(self.busy);
+        let group = group.on_change(move |at, window, cx| {
+            // The dialog may be gone
+            let _ = this.update(cx, |this, cx| this.choose_channel(*at, window, cx));
+        });
+        let quiet = cx.theme().muted_foreground;
+        let label = div().text_sm().text_color(quiet).child("Channel");
+        (self.channels.len() > 1).then(|| div().flex().flex_col().gap_3().mt_4().child(label).child(group))
+    }
+    /// What the listener has to know before, or while Google's window is there.
+    fn about_window(&self, cx: &App) -> Div {
+        let theme = cx.theme();
+        let text = |text: String| div().mt_3().text_sm().line_height(relative(1.5)).text_color(theme.muted_foreground).child(text);
+        if !self.busy {
+            return text(
+                "Google’s own page opens in a window, and Avocado never sees your password. Avocado isn’t made or approved by Google, \
+                 which might object to your account being used with it."
+                    .into(),
+            );
+        }
+        let components = &stores(cx).components.read(cx).state().components;
+        let download = components.iter().find_map(|component| match component.state {
+            ComponentState::Downloading(percent) => Some((component.name.clone(), percent)),
+            _ => None,
+        });
+        match download {
+            Some((name, percent)) => {
+                let label = format!("Downloading {name} for the sign-in window, {percent}%. This happens once.");
+                let bar = Progress::new("download").accessibility_label(label.clone()).h(px(4.)).mt_3().value(f32::from(percent));
+                text(label).child(bar)
+            }
+            None => text("Continue in the window that opens.".into()),
+        }
     }
     /// Where the server is, and who the listener is there.
     fn login_fields(&self, cx: &mut Context<Self>) -> Div {
@@ -307,21 +398,32 @@ impl Render for Content {
         let text = |text: &'static str| div().line_height(relative(1.5)).child(text);
         let (body, confirm) = match &self.form {
             Form::Add => {
-                let is_local = self.kind == ProfileKind::Local;
+                let is_server = self.kind == ProfileKind::Subsonic;
                 let quiet = cx.theme().muted_foreground;
-                let kinds = [(ProfileKind::Local, "YouTube Music"), (ProfileKind::Subsonic, "Your music server")];
+                let kinds = [
+                    (ProfileKind::Local, "YouTube Music"),
+                    (ProfileKind::Google, "Google account"),
+                    (ProfileKind::Subsonic, "Your music server"),
+                ];
                 let kind = self.choice("profile-kind", self.kind, kinds, |this, kind| this.kind = kind, cx);
-                let about = if is_local {
-                    "Music from YouTube, with a library that is kept on this computer. It starts empty."
-                } else {
-                    "Music and library from a server that speaks OpenSubsonic, such as Navidrome or Gonic."
+                let about = match self.kind {
+                    ProfileKind::Local => "Music from YouTube, with a library that is kept on this computer. It starts empty.",
+                    ProfileKind::Google => "Music from YouTube, with the library, Home page and history of your account.",
+                    ProfileKind::Subsonic => "Music and library from a server that speaks OpenSubsonic, such as Navidrome or Gonic.",
                 };
+                if self.needs_window() {
+                    let about = text(about).mt_3().text_sm().text_color(quiet);
+                    let body = div().child(heading("Add profile")).child(kind).child(about).child(self.about_window(cx));
+                    return self.finish(body, "Sign in with Google…", cx);
+                }
+                let kind = self.channels.is_empty().then_some(kind);
                 let body = div()
                     .child(heading("Add profile"))
-                    .child(kind)
-                    .child(text(about).mt_3().text_sm().text_color(quiet))
+                    .children(kind)
+                    .when(self.channels.is_empty(), |this| this.child(text(about).mt_3().text_sm().text_color(quiet)))
+                    .children(self.channels(cx))
                     .child(self.field("Name", &self.name, cx))
-                    .when(!is_local, |this| this.child(self.login_fields(cx)))
+                    .when(is_server, |this| this.child(self.login_fields(cx)))
                     .when(self.needs_pin(cx), |this| {
                         let half = |field: Div| field.flex_1().min_w_0();
                         let new = half(self.field("New PIN", &self.new, cx));
@@ -336,6 +438,10 @@ impl Render for Content {
             Form::SignIn => {
                 let about = text("To the same account as before. This replaces the login that is kept.");
                 (div().child(heading("Change login")).child(about).child(self.login_fields(cx)), "Sign in")
+            }
+            Form::SignInAgain => {
+                let about = text("To the same account as before. Your settings and queue stay as they are.");
+                (div().child(heading("Sign in again")).child(about).child(self.about_window(cx)), "Sign in with Google…")
             }
             Form::RateDislikes(count) => {
                 let songs = if *count == 1 { "1 disliked song".into() } else { format!("{count} disliked songs") };
@@ -364,6 +470,9 @@ impl Render for Content {
             Form::Delete(profile) => {
                 let about = text(match profile.kind {
                     ProfileKind::Local => "Its likes, playlists, subscriptions, history and settings are lost for good.",
+                    ProfileKind::Google => {
+                        "This signs you out. Your library and history stay on YouTube Music. The queue and settings are lost for good."
+                    }
                     ProfileKind::Subsonic => {
                         "Your server keeps everything it has. Dislikes, history and settings are only here, and are lost for good."
                     }
@@ -371,6 +480,12 @@ impl Render for Content {
                 (div().child(heading(format!("Delete “{}”?", profile.name))).child(about), "Delete")
             }
         };
+        self.finish(body, confirm, cx)
+    }
+}
+impl Content {
+    /// With what went wrong, and the buttons.
+    fn finish(&self, body: Div, confirm: &'static str, cx: &mut Context<Self>) -> Div {
         let problem = self.problem.clone().map(|problem| {
             div()
                 .id("problem")

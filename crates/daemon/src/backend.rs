@@ -26,6 +26,8 @@ pub enum Edit {
     },
     /// The server can't be reached, so a page came from the past.
     Offline,
+    /// Google ended the listener's login.
+    SignedOut,
     /// Another profile was opened, or this one was locked or unlocked.
     Profile,
 }

@@ -251,6 +251,8 @@ pub struct ProfilesState {
     pub cover: Option<Cover>,
     /// Whose library the current one shows, such as "me on music.example.com". None for one that is kept here, or while covered.
     pub account: Option<String>,
+    /// Google ended the login of the current one. What was seen of its library can still be read.
+    pub signed_out: bool,
     /// The system can keep keys. Without that, a profile with an account needs a PIN.
     pub has_keyring: bool,
 }
@@ -261,6 +263,8 @@ pub enum ProfileKind {
     #[default]
     Local,
     Subsonic,
+    /// YouTube Music, signed in. The library is there.
+    Google,
 }
 /// To sign in to a music server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -340,6 +344,23 @@ pub enum ProfileRequest {
         login: NewLogin,
         anyway: bool,
     },
+    /// Opens a window with Google's page, and answers when that is closed: with the channels there, `{ "channels": [Channel] }`, or
+    /// `{ "cancelled": true }`. Takes as long as the listener does, and longer the first time, since the window is installed then.
+    OpenGoogle,
+    /// Closes that window, or forgets the login that came from it.
+    CancelGoogle,
+    /// A profile for one of these channels, by its place, which is opened.
+    ConnectGoogle {
+        channel: usize,
+        name: String,
+        color: Color,
+        /// Needed if the system can't keep keys.
+        pin: Option<Pin>,
+    },
+    /// The window again, for the same channel of the current one. May answer with `{ "cancelled": true }` too.
+    OpenGoogleAgain,
+    /// Ends the login of the current one at Google too. The profile stays.
+    SignOut,
     /// Answers with how many songs are disliked: `{ "count": 3 }`.
     CountDislikes,
     Change {
@@ -352,7 +373,7 @@ pub enum ProfileRequest {
         old: Option<Pin>,
         new: Option<Pin>,
     },
-    /// With everything in it.
+    /// With everything in it. A login is ended before. If Google couldn't be told, the answer says so: `{ "note": "…" }`.
     Delete(String),
     /// Answers with the library of the current one.
     Export,

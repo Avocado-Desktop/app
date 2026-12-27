@@ -15,6 +15,7 @@ data! {
     PlaylistRef { playlist_id: String }
     CreatePlaylistEndpoint { video_ids: Vec<String> }
     ShareEntityEndpoint { serialized_share_entity: String }
+    FeedbackEndpoint { feedback_token: String }
     ModalEndpoint { modal: Modal }
     Modal { modal_with_title_and_button_renderer: Option<Prompt> }
     /// Usually an invitation to sign in.
@@ -79,6 +80,8 @@ pub enum Endpoint {
     /// Sent back as it came.
     PlaylistEdit(Value),
     Share(ShareEntityEndpoint),
+    /// What only YouTube knows the meaning of, such as saving an album to an account's library.
+    Feedback(FeedbackEndpoint),
     SignIn,
     Unknown(String),
 }
@@ -149,6 +152,9 @@ impl Endpoint {
         }
         if let Some(v) = take("shareEntityEndpoint") {
             return Self::Share(read(v));
+        }
+        if let Some(v) = take("feedbackEndpoint") {
+            return Self::Feedback(read(v));
         }
         if take("signInEndpoint").is_some() {
             return Self::SignIn;

@@ -39,6 +39,10 @@ impl Profiles {
     pub fn account(&self) -> Option<&str> {
         self.0.account.as_deref()
     }
+    /// Google ended its login.
+    pub fn is_signed_out(&self) -> bool {
+        self.0.signed_out
+    }
     pub fn has_keyring(&self) -> bool {
         self.0.has_keyring
     }

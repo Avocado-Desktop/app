@@ -86,6 +86,18 @@ pub struct Session {
     asking: AtomicUsize,
     /// Held while plays are reported, so that none is twice.
     reporting: Mutex<()>,
+    /// Whether a play got into the account's history was looked up, which once is enough for.
+    checked: AtomicBool,
+}
+/// Plays are reported blindly otherwise. Only for the log.
+async fn check_history(google: Arc<YouTubeMusic>, video_id: String) {
+    // It takes a moment to get there
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    match google.youtube().remembers(&video_id).await {
+        Some(true) => tracing::info!("A play is in the history of the account"),
+        Some(false) => tracing::warn!("A play was reported, but isn’t in the history of the account"),
+        None => tracing::info!("The history of the account can’t be read"),
+    }
 }
 impl Session {
     /// With the library on this computer.
@@ -108,8 +120,8 @@ impl Session {
         edits: broadcast::Sender<Edit>,
     ) -> Self {
         let local = Local::new(server.clone(), account.clone(), store.clone());
-        let (offline, signed_out, asking, reporting) = Default::default();
-        Self { id, server, account, google: None, store, local, edits, offline, signed_out, asking, reporting }
+        let (offline, signed_out, asking, reporting, checked) = Default::default();
+        Self { id, server, account, google: None, store, local, edits, offline, signed_out, asking, reporting, checked }
     }
     pub fn account(&self) -> Option<&Arc<Subsonic>> {
         self.account.as_ref()
@@ -188,7 +200,12 @@ impl Session {
         if let Some(google) = &self.google {
             while let Some((number, video_id, _)) = self.store.owed_play() {
                 match google.youtube().played(&video_id).await {
-                    Ok(_) => self.store.settle_play(number),
+                    Ok(sent) => {
+                        self.store.settle_play(number);
+                        if sent && !self.checked.swap(true, SeqCst) {
+                            tokio::spawn(check_history(google.clone(), video_id));
+                        }
+                    }
                     Err(error) => {
                         self.notice();
                         return tracing::debug!("Plays are reported later: {error}");

@@ -18,10 +18,22 @@ data! {
     FeedbackEndpoint { feedback_token: String }
     ModalEndpoint { modal: Modal }
     Modal { modal_with_title_and_button_renderer: Option<Prompt> }
+    ConfirmDialogEndpoint { content: ConfirmDialog }
+    ConfirmDialog { confirm_dialog_renderer: Question }
+    /// Asked before something that can't be undone.
+    Question {
+        title: Option<Text>, dialog_messages: Vec<Text>, confirm_endpoint: Option<Endpoint>, confirm_button: Option<Only<ButtonRenderer>>,
+    }
     /// Usually an invitation to sign in.
     Prompt { title: Option<Text>, content: Option<Text>, button: Option<Only<ButtonRenderer>> }
 }
 
+impl Question {
+    /// What a yes does.
+    pub fn action(&self) -> Option<&Endpoint> {
+        self.confirm_endpoint.as_ref().or_else(|| self.confirm_button.as_deref()?.action())
+    }
+}
 impl QueueAddEndpoint {
     pub fn plays_next(&self) -> bool {
         self.queue_insert_position == "INSERT_AFTER_CURRENT_VIDEO"
@@ -63,6 +75,7 @@ pub enum Endpoint {
     Browse(BrowseEndpoint),
     Search(SearchEndpoint),
     Modal(Box<ModalEndpoint>),
+    Confirm(Box<Question>),
     Watch(WatchEndpoint),
     WatchPlaylist(WatchEndpoint),
     Url(UrlEndpoint),
@@ -104,6 +117,9 @@ impl Endpoint {
         }
         if let Some(v) = take("modalEndpoint") {
             return Self::Modal(read(v));
+        }
+        if let Some(v) = take("confirmDialogEndpoint") {
+            return Self::Confirm(Box::new(read::<ConfirmDialogEndpoint>(v).content.confirm_dialog_renderer));
         }
         if let Some(v) = take("watchEndpoint") {
             return Self::Watch(read(v));

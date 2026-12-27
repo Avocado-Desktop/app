@@ -1,7 +1,7 @@
 //! Questions, forms and lists that lie over the window.
 use avocado_innertube::{
-    AddToPlaylistResponse, ButtonRenderer, CreatePlaylistResponse, PageResponse, PlaylistAddToOptionRenderer, Prompt, Renderer, Text,
-    share_url,
+    AddToPlaylistResponse, ButtonRenderer, CreatePlaylistResponse, PageResponse, PlaylistAddToOptionRenderer, Prompt, Question, Renderer,
+    Text, share_url,
 };
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
@@ -24,7 +24,7 @@ use super::{
     text::rich,
 };
 use crate::{
-    actions::{SHORTCUTS, go, write},
+    actions::{SHORTCUTS, dispatch, go, write},
     assets::icon,
     state::{LIBRARY, Place, stores, toast},
     theme::{Typography, u},
@@ -33,6 +33,8 @@ use crate::{
 pub enum Dialog {
     /// Something the listener has to do elsewhere first, such as signing in.
     Prompt(Box<Prompt>),
+    /// What YouTube Music wants to be asked first.
+    Confirm(Box<Question>),
     Text {
         title: String,
         body: Text,
@@ -108,7 +110,12 @@ impl Content {
                 ("playlist/get_add_to_playlist", body)
             }
             Dialog::Edit { playlist_id } => Place::playlist(playlist_id).request(),
-            Dialog::Prompt(_) | Dialog::Text { .. } | Dialog::Create { .. } | Dialog::Delete { .. } | Dialog::Shortcuts => return,
+            Dialog::Prompt(_)
+            | Dialog::Confirm(_)
+            | Dialog::Text { .. }
+            | Dialog::Create { .. }
+            | Dialog::Delete { .. }
+            | Dialog::Shortcuts => return,
         };
         self.ready = false;
         let answer = stores(cx).api.post::<Value>(request.0, request.1);
@@ -153,6 +160,13 @@ impl Content {
         }
         match &self.dialog {
             Dialog::Prompt(_) | Dialog::Text { .. } | Dialog::Shortcuts => window.close_dialog(cx),
+            Dialog::Confirm(question) => {
+                let action = question.action().cloned();
+                window.close_dialog(cx);
+                if let Some(action) = action {
+                    dispatch(&action, None, window, cx);
+                }
+            }
             Dialog::Add { .. } => {}
             Dialog::Share { .. } => {
                 if !self.link.is_empty() {
@@ -290,6 +304,15 @@ impl Render for Content {
                 // Whatever it does, the question is answered
                 let action = action.map(|action| div().id("answer").on_click(|_, window, cx| window.close_dialog(cx)).child(action));
                 div().children(title).children(content).child(actions().child(close("Not now", cx)).children(action))
+            }
+            Dialog::Confirm(question) => {
+                let title = question.title.as_ref().map(|text| heading(rich("title", [text])));
+                let messages = question.dialog_messages.iter().enumerate();
+                let messages = messages.map(|(i, text)| div().line_height(relative(1.5)).child(rich(("message", i), [text])));
+                let name = question.confirm_button.as_deref().and_then(|button| button.text.as_ref()).map(Text::plain);
+                let yes = text_pill("confirm", Pill::Solid, name.unwrap_or_else(|| "Continue".into()), cx);
+                let yes = yes.on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)));
+                div().children(title).children(messages).child(actions().child(close("Cancel", cx)).child(yes))
             }
             Dialog::Share { .. } => {
                 let link: SharedString = if self.link.is_empty() { "…".into() } else { self.link.clone().into() };

@@ -229,6 +229,12 @@ pub fn dispatch(endpoint: &Endpoint, item: Option<ItemId>, window: &mut Window, 
                 dialogs::open(Dialog::Prompt(Box::new(prompt.clone())), window, cx);
             }
         }
+        Endpoint::Confirm(question) => match question.action() {
+            // These ask by themselves, or can't be done
+            Some(action @ (Endpoint::DeletePlaylist(_) | Endpoint::Unknown(_))) => dispatch(action, item, window, cx),
+            Some(_) => dialogs::open(Dialog::Confirm(question.clone()), window, cx),
+            None => toast("Not implemented: a question without an answer", cx),
+        },
         Endpoint::Watch(watch) | Endpoint::WatchPlaylist(watch) => send(Command::Load(watch.clone()), cx),
         Endpoint::Url(link) => {
             if link.url.starts_with("https://") || link.url.starts_with("http://") {

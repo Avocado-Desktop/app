@@ -161,8 +161,7 @@ impl YouTube {
     /// What the site itself would offer of a song, for finding out what an account gets.
     #[doc(hidden)]
     pub async fn formats(&self, video_id: &str) -> Result<String, String> {
-        let request = Map::from_iter([("videoId".to_owned(), video_id.into())]);
-        let json = self.0.post("player", request).await.map_err(|error| error.to_string())?.json;
+        let json = self.0.post("player", player_request(video_id)).await.map_err(|error| error.to_string())?.json;
         let formats = json.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array);
         let itags: Vec<_> = formats.into_iter().flatten().filter_map(|format| Some(format["itag"].as_u64()?.to_string())).collect();
         let history = json.pointer("/playbackTracking/videostatsPlaybackUrl/baseUrl").is_some();
@@ -172,10 +171,11 @@ impl YouTube {
     /// Puts a song into the account's history, as the site does while playing. `false`: it can't be there. An error may pass.
     pub async fn played(&self, video_id: &str) -> Result<bool, String> {
         const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        let request = Map::from_iter([("videoId".to_owned(), video_id.into())]);
-        let answer = self.0.post("player", request).await.map_err(|error| error.to_string())?;
+        let answer = self.0.post("player", player_request(video_id)).await.map_err(|error| error.to_string())?;
         let url = answer.json.pointer("/playbackTracking/videostatsPlaybackUrl/baseUrl").and_then(Value::as_str);
         let Some(mut url) = url.and_then(|url| Url::parse(url).ok()) else {
+            let status = answer.json.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("no status");
+            tracing::warn!("YouTube Music gave no address for the history: {}, {status}", answer.status.as_u16());
             return if answer.status.is_success() { Ok(false) } else { Err(format!("YouTube Music answered {}", answer.status.as_u16())) };
         };
         // The cookies go along
@@ -189,6 +189,12 @@ impl YouTube {
         url.query_pairs_mut().append_pair("ver", "2").append_pair("c", "WEB_REMIX").append_pair("cpn", &nonce);
         let answer = self.0.send(url, |http, url| http.get(url)).await.map_err(|error| error.to_string())?;
         if answer.status().is_success() { Ok(true) } else { Err(format!("YouTube Music answered {}", answer.status().as_u16())) }
+    }
+    /// Whether the account's history has this song. `None` if it can't be read.
+    pub async fn remembers(&self, video_id: &str) -> Option<bool> {
+        let request = Map::from_iter([("browseId".to_owned(), "FEmusic_history".into())]);
+        let answer = self.0.post("browse", request).await.ok().filter(|answer| answer.status.is_success())?;
+        Some(answer.json.to_string().contains(&format!("\"{video_id}\"")))
     }
     /// Ends the login at Google too, and says whether it did.
     pub async fn sign_out(&self) -> Result<(), String> {
@@ -252,6 +258,13 @@ impl YouTube {
         let model = json!({ "timedLyricsModel": { "lyricsData": data } });
         Some(json!({ "contents": { "elementRenderer": { "newElement": { "type": { "componentType": { "model": model } } } } } }))
     }
+}
+
+/// Without the time, which is that of the site's player in days, every song is said to be unplayable, and the history left out.
+fn player_request(video_id: &str) -> Map<String, Value> {
+    let days = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() / (24 * 60 * 60);
+    let playback = json!({ "contentPlaybackContext": { "signatureTimestamp": days.saturating_sub(1) } });
+    Map::from_iter([("videoId".to_owned(), video_id.into()), ("playbackContext".to_owned(), playback)])
 }
 
 /// The names of what is in an answer, without anything that is about the listener.

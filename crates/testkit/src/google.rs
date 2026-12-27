@@ -85,6 +85,9 @@ impl Respond for Answers {
                 state.likes += 1;
                 ok(json!({ "status": "STATUS_SUCCEEDED" }))
             }
+            "/youtubei/v1/player" if known && body.pointer("/playbackContext/contentPlaybackContext/signatureTimestamp").is_none() => {
+                ok(json!({ "playabilityStatus": { "status": "UNPLAYABLE" } }))
+            }
             "/youtubei/v1/player" if known => {
                 let url = format!("http://{}/stats?docid={}", request.headers["host"].to_str().unwrap(), body["videoId"].as_str().unwrap());
                 ok(json!({ "playbackTracking": { "videostatsPlaybackUrl": { "baseUrl": url } } }))

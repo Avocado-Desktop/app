@@ -606,3 +606,25 @@ async fn a_profile_with_a_google_account(cx: &mut TestAppContext) {
     session.click("Cancel");
     session.until("its end", |_, _| google.state().sessions == ["2"]);
 }
+
+#[gpui_kit::test]
+async fn questions_of_youtube_music_are_asked(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    session.until("the home page", |window, _| shows(window, "Play Kettle"));
+    let question = |endpoint: serde_json::Value| -> avocado_innertube::Endpoint {
+        let question = serde_json::json!({ "confirmDialogEndpoint": { "content": { "confirmDialogRenderer": {
+            "title": { "runs": [{ "text": "Leave?" }] },
+            "dialogMessages": [{ "runs": [{ "text": "This page goes away." }] }],
+            "confirmButton": { "buttonRenderer": { "text": { "runs": [{ "text": "Leave it" }] }, "serviceEndpoint": endpoint } },
+        } } } });
+        serde_json::from_value(question).unwrap()
+    };
+    let leave = question(serde_json::json!({ "browseEndpoint": { "browseId": "FEmusic_explore" } }));
+    session.on_window(|window, cx| crate::actions::dispatch(&leave, None, window, cx));
+    session.click("Leave it");
+    session.until("the other page", |_, cx| stores(cx).router.read(cx).place() == &Place::browse(crate::state::EXPLORE));
+    // The app asks about playlists by itself, and once is enough
+    let delete = question(serde_json::json!({ "deletePlaylistEndpoint": { "playlistId": "PL1" } }));
+    session.on_window(|window, cx| crate::actions::dispatch(&delete, None, window, cx));
+    session.until("the question", |window, _| shows(window, "Delete") && !shows(window, "Leave it"));
+}

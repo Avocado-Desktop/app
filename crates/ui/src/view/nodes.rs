@@ -209,7 +209,7 @@ pub fn chip(id: impl Into<ElementId>, data: &ChipCloudChipRenderer, look: ChipLo
 
 /// Nothing for a button that does nothing.
 pub fn button(id: impl Into<ElementId>, data: &ButtonRenderer, cx: &App) -> Option<AnyElement> {
-    let endpoint = data.navigation_endpoint.clone().or_else(|| data.command.clone()).filter(|_| !data.is_disabled)?;
+    let endpoint = data.action().filter(|_| !data.is_disabled)?.clone();
     let name = data.text.as_ref().map(Text::plain).unwrap_or_default();
     let glyph = data.icon.as_ref().and_then(|icon| find_icon(&icon.icon_type, 22.));
     let button = match data.style.as_deref() {

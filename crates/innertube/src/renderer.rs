@@ -248,7 +248,8 @@ renderers! {
     MusicInlineBadgeRenderer = "musicInlineBadgeRenderer" { icon: Icon, accessibility_data: Option<Accessibility> }
     TextBadgeRenderer = "textBadgeRenderer" { label: Text, background_color: Option<u32>, text_color: Option<u32> }
     ButtonRenderer = "buttonRenderer" {
-        style: Option<String>, text: Option<Text>, icon: Option<Icon>, is_disabled: bool, navigation_endpoint: Option<Endpoint>, command: Option<Endpoint>,
+        style: Option<String>, text: Option<Text>, icon: Option<Icon>, is_disabled: bool, navigation_endpoint: Option<Endpoint>,
+        service_endpoint: Option<Endpoint>, command: Option<Endpoint>,
     }
     ToggleButtonRenderer = "toggleButtonRenderer" {
         is_toggled: bool, default_icon: Option<Icon>, toggled_icon: Option<Icon>, default_text: Option<Text>, toggled_text: Option<Text>,
@@ -343,5 +344,11 @@ impl<'de> Deserialize<'de> for Renderer {
         let map = Map::<String, Value>::deserialize(deserializer)?;
         let node = map.into_iter().next().ok_or_else(|| serde::de::Error::custom("an empty node"))?;
         Ok(Self::read(node.0, node.1))
+    }
+}
+
+impl ButtonRenderer {
+    pub fn action(&self) -> Option<&Endpoint> {
+        self.navigation_endpoint.as_ref().or(self.service_endpoint.as_ref()).or(self.command.as_ref())
     }
 }

@@ -93,3 +93,18 @@ fn lists_continue_in_every_known_way() {
         part(json!({ "continuationContents": { "x": { "continuations": [{ "nextContinuationData": { "continuation": "a" } }] } } }));
     assert_eq!(empty, ListPart::default());
 }
+
+#[test]
+fn a_question_leads_to_what_it_asks_about() {
+    let delete = json!({ "deletePlaylistEndpoint": { "playlistId": "PL1" } });
+    for field in ["serviceEndpoint", "navigationEndpoint", "command"] {
+        let question = json!({ "confirmDialogEndpoint": { "content": { "confirmDialogRenderer": {
+            "title": { "runs": [{ "text": "Delete playlist" }] },
+            "dialogMessages": [{ "runs": [{ "text": "Are you sure?" }] }],
+            "confirmButton": { "buttonRenderer": { "text": { "runs": [{ "text": "Delete" }] }, field: delete } },
+        } } } });
+        let Endpoint::Confirm(question) = serde_json::from_value(question).unwrap() else { panic!("no question") };
+        assert_eq!(question.dialog_messages.len(), 1);
+        assert!(matches!(question.action(), Some(Endpoint::DeletePlaylist(playlist)) if playlist.playlist_id == "PL1"));
+    }
+}

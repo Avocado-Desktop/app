@@ -7,3 +7,5 @@ Exec=avocado
 Icon=avocado
 Categories=AudioVideo;Audio;Player;
 StartupWMClass=avocado
+# Avocado finds its own place and makes its own entry, so AppImageLauncher doesn't need to ask about it
+X-AppImage-Integrate=false

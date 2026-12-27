@@ -15,6 +15,7 @@ use crate::{
     desktop::Desktop,
     http::{self, Server},
     instance::{self, Address, Paths},
+    package::Package,
     player::Player,
     profiles::{Google, Keyring, Profiles, Site},
     protocol::{Command, Event},
@@ -57,11 +58,13 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
         Components::open(paths.components(), needed.then_some(manifest))
     };
     components.start();
+    let package = Package::open(paths.updates());
+    package.start();
     let files = Arc::new(CacheFiles::new(paths.kept()));
     files.set_limit(settings.cache_limit);
     let music = options.server.clone().unwrap_or_else(|| Arc::new(YouTubeMusic::new(components.clone(), files.clone())));
     let google = Google::new(components.clone(), options.google.clone());
-    let backend = Arc::new(Backend::new(components, files));
+    let backend = Arc::new(Backend::new(components, files, package.clone()));
     let player = Player::start(backend.clone(), settings).context("starting the audio thread")?;
     let profiles = Profiles::start(paths.clone(), music, backend.clone(), player.clone(), options.keyring.clone(), google).await?;
     let desktop = if options.headless {
@@ -134,6 +137,7 @@ pub async fn serve(paths: &Paths, options: Options) -> Result<()> {
     // Closes the profile's file
     player.change_session(None).await;
     serving.abort();
+    package.finish();
     Ok(())
 }
 

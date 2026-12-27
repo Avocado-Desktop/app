@@ -10,7 +10,7 @@ use avocado_daemon::{
     Options, Site,
     client::Client,
     instance::{Address, Paths},
-    protocol::{Command, Component, ComponentState, ProfileRequest, StartPage, TaskState},
+    protocol::{Command, Component, ComponentState, PackageState, ProfileRequest, StartPage, TaskState},
     serve,
 };
 use avocado_innertube::{LikeStatus, PageResponse, Renderer, WatchEndpoint};
@@ -366,6 +366,28 @@ async fn manages_components(cx: &mut TestAppContext) {
     session.until("the window", |window, _| !shows(window, "Check for updates"));
     session.press("ctrl-,");
     session.until("the dialog", |window, _| shows(window, "Search settings"));
+}
+
+#[gpui_kit::test]
+async fn offers_updates_of_an_appimage(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    let tell = |session: &mut Session, state: PackageState| {
+        session.on_window(move |_, cx| stores(cx).package.clone().update(cx, |package, cx| package.receive(&state, cx)));
+    };
+    session.click("Settings");
+    session.until("the settings", |window, _| shows(window, "Starting page"));
+    assert!(session.on_window(|window, _| !shows(window, "Check for updates") && !shows(window, "Show in the app menu")));
+
+    let known = PackageState { used: true, version: "1.0.0".into(), automatic: true, checked: Some(0), ..PackageState::default() };
+    tell(&mut session, known.clone());
+    session.until("the switch", |window, _| shows(window, "Show in the app menu"));
+    session.click("About");
+    session.until("the version", |window, _| shows(window, "Check for updates") && shows(window, "Update Avocado automatically"));
+    tell(&mut session, PackageState { checking: true, downloading: Some(40), ..known.clone() });
+    session.until("the download", |window, _| shows(window, "Download of the new version"));
+    tell(&mut session, PackageState { ready: Some("1.1.0".into()), previous: Some("0.9.0".into()), ..known });
+    session.until("the choice", |window, _| shows(window, "Restart to update") && shows(window, "Restart with 0.9.0"));
+    assert!(session.on_window(|window, _| !shows(window, "Check for updates")));
 }
 
 #[gpui_kit::test]

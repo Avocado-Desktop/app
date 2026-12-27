@@ -2,6 +2,7 @@
 mod components;
 mod library;
 mod notices;
+mod package;
 mod player;
 mod position;
 mod prefs;
@@ -14,6 +15,7 @@ use gpui_kit::{App, AppContext, Entity, Global, SharedString};
 pub use components::Components;
 pub use library::{Library, LibraryEvent, like_button_of, press};
 pub use notices::Notices;
+pub use package::Package;
 pub use player::{Item, Player, PlayerEvent};
 pub use position::{PagePosition, Position, Restored};
 pub use prefs::{Prefs, START_PAGES, WindowSize, page_name, place_of};
@@ -30,6 +32,7 @@ pub struct Stores {
     pub player: Entity<Player>,
     pub library: Entity<Library>,
     pub components: Entity<Components>,
+    pub package: Entity<Package>,
     pub tasks: Entity<Tasks>,
     pub notices: Entity<Notices>,
     pub prefs: Entity<Prefs>,
@@ -47,6 +50,7 @@ impl Stores {
             player: cx.new(|cx| Player::new(api.clone(), cx)),
             library: cx.new(|_| Library::new(ratings)),
             components: cx.new(|_| Components::default()),
+            package: cx.new(|_| Package::default()),
             tasks: cx.new(|_| Tasks::default()),
             notices: cx.new(|_| Notices::default()),
             prefs: cx.new(|_| prefs),

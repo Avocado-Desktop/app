@@ -812,8 +812,11 @@ mod tests {
 
             let home = tempfile::tempdir().unwrap();
             let paths = Paths::inside(home.path());
-            let backend =
-                Arc::new(Backend::new(Components::open(paths.components(), None), Arc::new(crate::shelf::CacheFiles::new(paths.kept()))));
+            let backend = Arc::new(Backend::new(
+                Components::open(paths.components(), None),
+                Arc::new(crate::shelf::CacheFiles::new(paths.kept())),
+                crate::package::Package::open(paths.updates()),
+            ));
             let mut settings = Settings::default();
             settings.muted = true;
             let player = crate::player::Player::start(backend.clone(), settings).unwrap();

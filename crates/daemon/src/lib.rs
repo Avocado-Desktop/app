@@ -20,6 +20,8 @@ mod local;
 #[cfg(feature = "server")]
 mod overlay;
 #[cfg(feature = "server")]
+mod package;
+#[cfg(feature = "server")]
 mod player;
 #[cfg(feature = "server")]
 mod profiles;

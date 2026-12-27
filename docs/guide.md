@@ -124,9 +124,21 @@ playerctl -p avocado open "https://music.youtube.com/playlist?list=<id>"
 
 Lyrics are in `xesam:asText` once the Lyrics tab has shown them for the current song. They aren't fetched otherwise.
 
+## Updates
+
+An AppImage looks for a new version when it starts and once a day, and downloads it. You get it with the next start, or right away with
+Settings → About → Restart to update. The version before is kept, so you can go back to it there, and that is also where you turn this off.
+
+The AppImage replaces itself, so keep it in a folder where you can change files, such as `~/Applications`. It has an entry in the app menu that follows it
+when you move it and start it again. Settings → General → Show in the app menu removes that entry.
+
+If it doesn't start and mentions FUSE, install your distribution's `fuse3`.
+
+Other builds, such as your own, leave updates and the app menu to you.
+
 ## Files
 
-On Linux, files are in `~/.local/share/avocado` (`profiles/` has a database for each profile, `profiles.json` lists them, `components/`), `~/.config/avocado` and
+On Linux, files are in `~/.local/share/avocado` (`profiles/` has a database for each profile, `profiles.json` lists them, `components/`, `updates/`), `~/.config/avocado` and
 `~/.cache/avocado` (`servers/` holds what is known of songs and pages, `cache/` the songs and videos you played; both can be deleted). `AVOCADO_HOME` puts everything in one
 folder instead.
 

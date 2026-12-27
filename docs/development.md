@@ -63,6 +63,29 @@ sandbox: they reach the hosts and the folders they need, and nothing else on you
 
 To try out another list, set `AVOCADO_COMPONENTS` to its address.
 
+## AppImage and releases
+
+```sh
+packaging/build.sh
+```
+
+This builds `target/appimage/Avocado-x86_64.AppImage` in a Docker container with Debian 11, so that it runs on systems from about 2020
+on. It holds Avocado and three small libraries, which are only used where the system has none of its own.
+
+To release a version:
+
+1. Set `version` in `Cargo.toml`, commit, and push a tag such as `v1.2.3`.
+2. The workflow [Release](../.github/workflows/release.yml) builds it, signs it, and makes a draft of a release.
+3. Try the AppImage from the draft, then publish it. From then on, every AppImage in use downloads it.
+
+Started by hand, the workflow only builds an AppImage to try.
+
+Avocado reads `latest.json` of the newest release. It only believes it with a signature (Ed25519) that fits `packaging/update-key.pub`, and
+an update has to match the checksum in it and start before it is used. The private key is the secret `UPDATE_KEY` of the repository.
+Whoever has it can send a program to everybody who uses the AppImage. If it is lost, those who have the AppImage no longer get updates.
+
+To try out an update, set `AVOCADO_UPDATES` to the address of another `latest.json`. It has to be signed as well.
+
 ## Tests
 
 ```sh

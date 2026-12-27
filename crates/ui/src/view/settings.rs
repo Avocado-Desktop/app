@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime};
 use avocado_daemon::{
     instance::Paths,
     protocol::{
-        Command, Component, ComponentState, ComponentsCommand, LONGEST_CROSSFADE, Preference, ProfileKind, ProfileRequest, Storage,
-        TaskKind,
+        Command, Component, ComponentState, ComponentsCommand, LONGEST_CROSSFADE, PackageCommand, PackageState, Preference, ProfileKind,
+        ProfileRequest, Storage, TaskKind,
     },
 };
 use gpui_kit::{
@@ -112,7 +112,7 @@ impl Section {
             Self::Components => "Small programs that find songs on YouTube, and follow its changes",
             Self::Storage => "What Avocado keeps on this computer",
             Self::Tasks => "What is going on, and what became of it",
-            Self::About => "Version and details",
+            Self::About => "Version, updates and details",
         }
     }
     fn icon(self) -> &'static str {
@@ -164,6 +164,7 @@ impl Settings {
     fn new(section: Section, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let stores = stores(cx).clone();
         cx.observe(&stores.components, |_, _, cx| cx.notify()).detach();
+        cx.observe(&stores.package, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.player, |this, player, cx| {
             if player.read(cx).preferences().cache_limit != this.limited_to {
                 this.measure(cx);
@@ -332,6 +333,12 @@ impl Settings {
             let at = entries.iter().position(|entry| entry.group == "Queue").unwrap_or(entries.len());
             entries.insert(at, switch(Section::Playback, "Video", "Prefer video playback", about, chosen.video, command));
         }
+        for entry in package(cx) {
+            // At the end of its group, or of the section
+            let last = entries.iter().rposition(|it| it.section == entry.section && it.group == entry.group);
+            let last = last.or_else(|| entries.iter().rposition(|it| it.section == entry.section));
+            entries.insert(last.map_or(0, |last| last + 1), entry);
+        }
         entries.extend(scrobbling(cx));
         entries.extend(profiles(cx));
         entries.extend(components(cx));
@@ -476,7 +483,7 @@ impl Render for Settings {
         let mut entries = self.entries(cx);
         entries.retain(|entry| if searching { entry.matches(&query) } else { entry.section == self.section });
         let content = if !searching && self.section == Section::About {
-            self::about(cx)
+            self::about(cards(entries, false, cx), cx)
         } else if !searching && self.section == Section::Tasks {
             tasks::lists(group, cx)
         } else if entries.is_empty() {
@@ -816,6 +823,75 @@ fn components(cx: &App) -> Vec<Entry> {
     }
     entries
 }
+const UPDATES: &str = "Updates";
+/// Only for an AppImage. Other builds are updated by what installed them.
+fn package(cx: &App) -> Vec<Entry> {
+    let state = stores(cx).package.read(cx).state();
+    if !state.used {
+        return vec![];
+    }
+    let PackageState { version, automatic, in_menu, checking, checked, downloading, ready, previous, problem, .. } = state;
+    let entry = |group, name: SharedString, about: String, control, more| Entry {
+        section: if group == UPDATES { Section::About } else { Section::General },
+        group,
+        picture: None,
+        name,
+        about: about.into(),
+        control: Some(control),
+        more,
+    };
+    let about = match (downloading, ready, checked) {
+        (Some(percent), ..) => format!("Downloading a new version, {percent}%"),
+        _ if *checking => "Looking for a new version".into(),
+        (_, Some(ready), _) => format!("Version {ready} is ready. A restart takes a moment, and pauses the music."),
+        (.., Some(checked)) => format!("Last check for updates: {}", ago(*checked).to_lowercase()),
+        _ => "Not checked for updates yet".into(),
+    };
+    let control = if ready.is_some() && !checking {
+        text_pill("update", Pill::Solid, "Restart to update", cx)
+            .on_click(|_, _, cx| send(Command::Package(PackageCommand::Restart), cx))
+            .into_any_element()
+    } else {
+        let check = text_pill("check app", Pill::Outline, "Check for updates", cx)
+            .on_click(|_, _, cx| send(Command::Package(PackageCommand::Check), cx));
+        disabled(check, *checking).into_any_element()
+    };
+    let bar = downloading.map(|percent| {
+        let bar = Progress::new("download").accessibility_label("Download of the new version");
+        bar.h(px(4.)).mt_1().value(f32::from(percent)).into_any_element()
+    });
+    let problem = problem.clone().filter(|_| !checking).map(|problem| failure(problem, cx).into_any_element());
+    let mut entries = vec![
+        entry(
+            "Startup",
+            "Show in the app menu".into(),
+            "Adds Avocado to the apps of your desktop, with its icon.".into(),
+            toggle("Show in the app menu", *in_menu, |on| Command::Package(PackageCommand::SetInMenu(on))),
+            vec![],
+        ),
+        entry(UPDATES, format!("Avocado {version}").into(), about, control, bar.into_iter().chain(problem).collect()),
+        entry(
+            UPDATES,
+            "Update Avocado automatically".into(),
+            "Looks once a day, and downloads what is new. You get it with the next start.".into(),
+            toggle("Update Avocado automatically", *automatic, |on| Command::Package(PackageCommand::SetAutomatic(on))),
+            vec![],
+        ),
+    ];
+    // After going back, both can be the same
+    if let Some(previous) = previous.as_ref().filter(|_| previous != ready) {
+        let back = text_pill("go back", Pill::Outline, format!("Restart with {previous}"), cx)
+            .on_click(|_, _, cx| send(Command::Package(PackageCommand::GoBack), cx));
+        entries.push(entry(
+            UPDATES,
+            "Previous version".into(),
+            "If this version gives you trouble. A newer one that you leave isn’t installed again by itself.".into(),
+            disabled(back, *checking).into_any_element(),
+            vec![],
+        ));
+    }
+    entries
+}
 fn failure(reason: String, cx: &App) -> Div {
     div().text_xs().text_color(cx.theme().danger).child(reason)
 }
@@ -849,7 +925,8 @@ fn details(cx: &App) -> Vec<(SharedString, SharedString)> {
     }
     details
 }
-fn about(cx: &App) -> Vec<AnyElement> {
+/// `updates`: what can be set there.
+fn about(updates: Vec<AnyElement>, cx: &App) -> Vec<AnyElement> {
     let theme = cx.theme();
     let details = details(cx);
     let copied = details.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("\n");
@@ -867,18 +944,17 @@ fn about(cx: &App) -> Vec<AnyElement> {
     });
     let shortcuts = text_pill("shortcuts", Pill::Outline, "Keyboard shortcuts…", cx)
         .on_click(|_, window, cx| dialogs::open(Dialog::Shortcuts, window, cx));
-    vec![
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_4()
-            .child(img("avocado/icon.svg").size_12())
-            .child(div().flex().flex_col().gap_1().child(div().display(20.).child("Avocado")).child(
-                div().text_sm().text_color(theme.muted_foreground).child("A desktop player for YouTube Music and your own music server"),
-            ))
-            .into_any_element(),
-        group("Details".into(), rows.collect(), cx),
-        div().flex().flex_none().flex_wrap().gap_2().child(copy).child(folder).child(shortcuts).into_any_element(),
-    ]
+    let logo = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_4()
+        .child(img("avocado/icon.svg").size_12())
+        .child(div().flex().flex_col().gap_1().child(div().display(20.).child("Avocado")).child(
+            div().text_sm().text_color(theme.muted_foreground).child("A desktop player for YouTube Music and your own music server"),
+        ))
+        .into_any_element();
+    let details = group("Details".into(), rows.collect(), cx);
+    let actions = div().flex().flex_none().flex_wrap().gap_2().child(copy).child(folder).child(shortcuts).into_any_element();
+    [logo].into_iter().chain(updates).chain([details, actions]).collect()
 }

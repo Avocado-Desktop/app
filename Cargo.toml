@@ -19,6 +19,8 @@ avocado-ui = { path = "crates/ui" }
 
 anyhow = "1"
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+# As rustls has it
+aws-lc-rs = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 bytes = "1"

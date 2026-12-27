@@ -135,3 +135,9 @@ DEALINGS IN THE SOFTWARE.
 ```
 
 H.264, the format of the videos, is covered by patents in some countries. Whoever hands out finished builds of Avocado has to look into that.
+
+The AppImage also holds files that aren't part of the program:
+
+- [type2-runtime](https://github.com/AppImage/type2-runtime), which mounts it and starts Avocado, is under the MIT License. It includes
+  libfuse (GNU LGPL 2.1), squashfuse, zlib, zstd (BSD), and musl (MIT).
+- libxkbcommon and libxcb come from Debian. Their licenses are in `usr/share/doc` of the AppImage.

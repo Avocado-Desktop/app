@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Avocado
+GenericName=Music Player
+Comment=Plays music from YouTube Music and your own music server
+Exec=avocado
+Icon=avocado
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=avocado

@@ -1,0 +1,42 @@
+# By hand: builds an AppImage to try. For a tag like v1.2.3: also makes a draft of a release, which nobody gets until it is published.
+name: Release
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: packaging/build.sh
+      - name: It starts
+        run: APPIMAGE_EXTRACT_AND_RUN=1 docker run --rm --env APPIMAGE_EXTRACT_AND_RUN --volume "$PWD/target/appimage:/built:ro" avocado-build /built/Avocado-x86_64.AppImage --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AppImage
+          path: target/appimage/Avocado-x86_64.AppImage
+          if-no-files-found: error
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: AppImage
+          path: dist
+      - run: packaging/sign.sh "${GITHUB_REF_NAME#v}" dist
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Avocado ${GITHUB_REF_NAME#v}" --generate-notes dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,7 @@
+#!/bin/sh
+here=$(dirname "$(readlink -f "$0")")
+# Nearly every desktop has these libraries, and its own ones know its keyboards best. Ours are for the others
+case $(ldd "$here/usr/bin/avocado" 2>/dev/null) in
+    *"not found"*) export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+esac
+exec "$here/usr/bin/avocado" "$@"

@@ -121,7 +121,7 @@ impl Window {
                     Event::Preferences(preferences) => self.preferences = preferences,
                     Event::Profiles(profiles) => self.profiles = profiles,
                     Event::Tasks(tasks) => self.tasks = tasks,
-                    Event::Tabs(_) | Event::Components(_) | Event::Library | Event::Show { .. } | Event::Quit => {}
+                    Event::Tabs(_) | Event::Components(_) | Event::Package(_) | Event::Library | Event::Show { .. } | Event::Quit => {}
                 }
             }
         };

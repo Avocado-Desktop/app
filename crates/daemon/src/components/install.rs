@@ -22,7 +22,7 @@ pub async fn fetch(http: &Client, archive: &Archive, folder: &Path, mut progress
     result
 }
 
-async fn download(http: &Client, archive: &Archive, to: &Path, progress: &mut impl FnMut(u8)) -> Result<()> {
+pub async fn download(http: &Client, archive: &Archive, to: &Path, mut progress: impl FnMut(u8)) -> Result<()> {
     let mut response = http.get(&archive.url).send().await?.error_for_status()?;
     let mut file = tokio::fs::File::create(to).await?;
     let (mut digest, mut size, mut told) = (Sha256::new(), 0, None);

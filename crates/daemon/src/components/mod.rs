@@ -24,7 +24,9 @@ use crate::{
     instance::write_atomically,
     protocol::{Component, ComponentState, ComponentsCommand, ComponentsState},
 };
-use manifest::{About, Archive, Manifest, Start, Usage};
+pub use install::download;
+pub use manifest::Archive;
+use manifest::{About, Manifest, Start, Usage};
 use run::Program;
 pub use run::{Answer, Found};
 

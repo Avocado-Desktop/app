@@ -67,6 +67,7 @@ pub enum Command {
     /// The end of the queue is in view.
     LoadMore,
     Components(ComponentsCommand),
+    Package(PackageCommand),
     Task(TaskCommand),
     Prefer(Preference),
     /// Lyrics, Related and so on are wanted for the current song.
@@ -87,6 +88,7 @@ pub enum Event {
     Status(Status),
     Tabs(Arc<Tabs>),
     Components(Arc<ComponentsState>),
+    Package(Arc<PackageState>),
     /// All that are going on, and the finished ones, newest first.
     Tasks(Arc<Vec<Task>>),
     Preferences(Preferences),
@@ -531,6 +533,38 @@ pub enum ComponentState {
     Preparing,
     Ready,
     Failed(String),
+}
+
+/// About the program itself, if it is an AppImage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PackageCommand {
+    /// Looks for a new version, and downloads it.
+    Check,
+    /// With the version that is ready.
+    Restart,
+    /// To the version before, and restarts with it.
+    GoBack,
+    SetAutomatic(bool),
+    SetInMenu(bool),
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageState {
+    /// It is an AppImage. Others are updated by what installed them.
+    pub used: bool,
+    pub version: String,
+    pub automatic: bool,
+    /// The menu of apps has an entry for it.
+    pub in_menu: bool,
+    pub checking: bool,
+    /// When that last worked, in seconds since 1970.
+    pub checked: Option<u64>,
+    /// In percent.
+    pub downloading: Option<u8>,
+    /// A version that the next start will bring.
+    pub ready: Option<String>,
+    /// Can be gone back to.
+    pub previous: Option<String>,
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

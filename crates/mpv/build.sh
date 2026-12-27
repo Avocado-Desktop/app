@@ -26,6 +26,9 @@ while read -r name sum address; do
     tar -xf "$file" -C "$work/src/$name" --strip-components=1 --no-same-owner
 done <"$here/sources.txt"
 cp -r "$work/src/fast_float/." "$work/src/libplacebo/3rdparty/fast_float/"
+# Needed even without Vulkan
+mkdir -p "$work/src/libplacebo/3rdparty/Vulkan-Headers"
+cp -r "$work/src/vulkan-headers/." "$work/src/libplacebo/3rdparty/Vulkan-Headers/"
 
 # Nothing of the system but its C library
 export PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig PKG_CONFIG_PATH=

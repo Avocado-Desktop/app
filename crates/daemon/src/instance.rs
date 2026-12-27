@@ -68,6 +68,10 @@ impl Paths {
     pub fn kept(&self) -> PathBuf {
         self.cache.join("cache")
     }
+    /// Of the program itself.
+    pub fn updates(&self) -> PathBuf {
+        self.data.join("updates")
+    }
     pub fn components(&self) -> PathBuf {
         self.data.join("components")
     }
@@ -100,6 +104,11 @@ pub fn build_id() -> String {
 /// Another list of components than the published one, for trying it out.
 pub fn components() -> Option<String> {
     env::var("AVOCADO_COMPONENTS").ok().filter(|url| !url.trim().is_empty())
+}
+
+/// Another place to look for updates, for trying them out. They have to be signed all the same.
+pub fn updates() -> Option<String> {
+    env::var("AVOCADO_UPDATES").ok().filter(|url| !url.trim().is_empty())
 }
 
 /// How to reach the process. Any web page can send requests to a local port, hence the token.
@@ -177,10 +186,26 @@ pub async fn connect(paths: &Paths) -> Result<(Client, Health)> {
     }
 }
 
+/// Where AppImageLauncher is installed, it would ask the listener about every AppImage that is started from here.
+pub const NO_LAUNCHER: (&str, &str) = ("APPIMAGELAUNCHER_DISABLE", "1");
+
+/// The AppImage that this runs from, if it does. The variables alone could come from another one that started this.
+pub fn appimage() -> Option<PathBuf> {
+    let (folder, file) = (env::var_os("APPDIR")?, PathBuf::from(env::var_os("APPIMAGE")?));
+    let inside = env::current_exe().ok()?.starts_with(fs::canonicalize(folder).ok()?);
+    (inside && file.is_file()).then_some(file)
+}
+/// What to start for another process of Avocado. What is inside an AppImage is only there for as long as the process that was started from it.
+fn program() -> std::io::Result<process::Command> {
+    let mut command = process::Command::new(appimage().map_or_else(env::current_exe, Ok)?);
+    command.env(NO_LAUNCHER.0, NO_LAUNCHER.1);
+    Ok(command)
+}
+
 fn start(paths: &Paths) -> Result<process::Child> {
     fs::create_dir_all(&paths.cache)?;
     let log = fs::File::create(paths.log())?;
-    let mut command = process::Command::new(env::current_exe()?);
+    let mut command = program()?;
     command.arg("serve").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     // Its own group: Ctrl+C in the terminal of the window must not reach it
     #[cfg(unix)]
@@ -190,7 +215,7 @@ fn start(paths: &Paths) -> Result<process::Child> {
 
 /// Opens a window. `token`: lets it take the focus on Wayland.
 pub fn open_window(token: Option<String>) -> Result<()> {
-    let mut command = process::Command::new(env::current_exe()?);
+    let mut command = program()?;
     command.stdin(Stdio::null());
     if let Some(token) = token {
         command.env("XDG_ACTIVATION_TOKEN", token);

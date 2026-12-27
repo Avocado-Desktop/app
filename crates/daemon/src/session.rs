@@ -135,9 +135,6 @@ impl Session {
     pub fn with_shelf(self, shelf: SongShelf) -> Self {
         Self { shelf: Some(Arc::new(shelf)), ..self }
     }
-    pub fn shelf(&self) -> Option<&SongShelf> {
-        self.shelf.as_deref()
-    }
     pub fn account(&self) -> Option<&Arc<Subsonic>> {
         self.account.as_ref()
     }

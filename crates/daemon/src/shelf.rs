@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
+        atomic::{AtomicU64, Ordering::SeqCst},
     },
     time::{Duration, SystemTime},
 };
@@ -75,25 +75,16 @@ pub struct SongFiles {
 /// What an open profile has of them.
 pub struct SongShelf {
     files: Arc<SongFiles>,
-    /// Not while the profile has a PIN: the files would tell what was listened to.
-    open: AtomicBool,
     /// Those that are being put there.
     coming: Mutex<HashSet<String>>,
 }
 impl SongShelf {
-    pub fn new(files: Arc<SongFiles>, open: bool) -> Self {
-        Self { files, open: open.into(), coming: Mutex::default() }
+    pub fn new(files: Arc<SongFiles>) -> Self {
+        Self { files, coming: Mutex::default() }
     }
-    pub fn set_open(&self, open: bool) {
-        self.open.store(open, SeqCst);
-    }
-    pub fn is_open(&self) -> bool {
-        self.open.load(SeqCst)
-    }
-
     /// Looks on the disk.
     pub fn get(&self, store: &Store, id: &str, lasts: Duration) -> Option<Kept> {
-        let entry = if self.is_open() { store.kept_song(id, lasts)? } else { return None };
+        let entry = store.kept_song(id, lasts)?;
         let opened = fs::File::open(path(&self.files.folder, &entry.hash)).ok();
         let Some(file) = opened.filter(|file| file.metadata().is_ok_and(|it| it.len() == entry.len)) else {
             store.forget_song(id);
@@ -105,7 +96,7 @@ impl SongShelf {
     }
     /// Once all of it is there. `player_response` and `video` are what was said about it.
     pub fn keep(self: &Arc<Self>, store: Weak<Store>, id: String, file: Arc<dyn File>, player_response: Value, video: Option<Video>) {
-        if !self.is_open() || file.is_whole() == Some(false) || !self.coming().insert(id.clone()) {
+        if file.is_whole() == Some(false) || !self.coming().insert(id.clone()) {
             return;
         }
         let this = self.clone();
@@ -115,7 +106,7 @@ impl SongShelf {
             }
             let (shelf, key) = (this.clone(), id.clone());
             let kept = spawn_blocking(move || {
-                let Some(store) = store.upgrade().filter(|_| shelf.is_open() && file.is_whole() == Some(true)) else { return Ok(()) };
+                let Some(store) = store.upgrade().filter(|_| file.is_whole() == Some(true)) else { return Ok(()) };
                 let hash = shelf.files.put(&*file)?;
                 let video = video.map(|video| (video.len, video.width, video.height));
                 let entry = Entry { hash, len: file.len(), mime_type: file.mime_type().into(), player_response, video };
@@ -256,7 +247,7 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let store = Arc::new(Store::open(&home.path().join("cache.db"), &home.path().join("me.db"), None).unwrap());
             let files = SongFiles { folder: home.path().join("songs"), max: max.into() };
-            let shelf = Arc::new(SongShelf::new(Arc::new(files), true));
+            let shelf = Arc::new(SongShelf::new(Arc::new(files)));
             Self { home, store, shelf }
         }
         async fn keep(&self, id: &str, content: &'static [u8]) {
@@ -308,16 +299,5 @@ mod tests {
         assert_eq!(trial.shelf.files.count().unwrap(), (3, 9));
         trial.shelf.files.clear(Some(&trial.get("c").unwrap().entry)).unwrap();
         assert_eq!(["a", "b", "c"].map(|id| trial.get(id).is_some()), [false, false, true]);
-    }
-
-    #[tokio::test]
-    async fn with_a_pin_nothing_is_kept() {
-        let trial = Trial::new(1000);
-        trial.keep("a", b"aaa").await;
-        trial.shelf.set_open(false);
-        trial.keep("b", b"bbb").await;
-        assert!(trial.get("a").is_none());
-        trial.shelf.set_open(true);
-        assert_eq!(["a", "b"].map(|id| trial.get(id).is_some()), [true, false]);
     }
 }

@@ -355,9 +355,7 @@ impl Settings {
             div().text_sm().text_color(theme.muted_foreground).child(text).into_any_element()
         };
         let parts = stores(cx).components.read(cx).state().components.iter().filter_map(|component| component.size).sum();
-        let has_pin = stores(cx).profiles.read(cx).current().is_some_and(|profile| profile.has_pin);
         let songs = match known.map(|storage| storage.songs) {
-            _ if has_pin => "None are kept from this profile, because it has a PIN.".into(),
             None | Some(0) => "Those you play are kept here, so that they start at once the next time.".into(),
             Some(1) => "1 song that you played. It starts at once the next time.".into(),
             Some(songs) => format!("{songs} songs that you played. They start at once the next time."),

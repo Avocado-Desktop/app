@@ -370,7 +370,7 @@ impl Profiles {
                     }
                 };
                 open.key = key;
-                let session = session.with_shelf(SongShelf::new(self.backend.files().clone(), entry.key.is_none()));
+                let session = session.with_shelf(SongShelf::new(self.backend.files().clone()));
                 self.player.change_session(Some(Arc::new(session))).await;
             }
             Err(error) => {
@@ -542,7 +542,6 @@ impl Profiles {
             (None, _) => open.key.clone(),
         };
         // A login is never left unencrypted
-        let has_pin = new.is_some();
         let into_keyring = new.is_none() && entry.kind != ProfileKind::Local;
         // The same key goes on, wrapped in another PIN. So no file has to be written anew
         let to = (new.is_some() || into_keyring).then(|| from.clone().unwrap_or_else(Key::random));
@@ -576,9 +575,6 @@ impl Profiles {
             write_down(open, None)?;
         }
         open.key = to;
-        if let Some(shelf) = self.backend.session().as_ref().and_then(|session| session.shelf()) {
-            shelf.set_open(!has_pin);
-        }
         if let Some(keyring) = self.keyring.as_ref().filter(|_| entry.keyring && !into_keyring) {
             keyring.forget(&entry.id).await;
         }

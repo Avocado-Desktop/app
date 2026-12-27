@@ -49,7 +49,7 @@ a profile is locked, and can be paused and skipped. Wrong PINs make you wait lon
 - **A forgotten PIN can't be reset.** Settings → Profiles can export a library to a file, which isn't encrypted, and import it as a new profile.
 - It is meant to keep out the people around you. Someone who copies the files and has time can try out all short PINs.
 - What was looked at before the PIN was set can still be in the cache that profiles without one share.
-- Songs aren't kept on the disk while a profile has a PIN. Those from before stay until you clear them in Settings → Storage.
+- Kept songs aren't encrypted. Their files have no titles in their names, and which song is which is only written in the encrypted part.
 
 ## Your own music server
 

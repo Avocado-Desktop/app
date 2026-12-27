@@ -210,10 +210,12 @@ pub fn chip(id: impl Into<ElementId>, data: &ChipCloudChipRenderer, look: ChipLo
 /// Nothing for a button that does nothing.
 pub fn button(id: impl Into<ElementId>, data: &ButtonRenderer, cx: &App) -> Option<AnyElement> {
     let endpoint = data.action().filter(|_| !data.is_disabled)?.clone();
-    let name = data.text.as_ref().map(Text::plain).unwrap_or_default();
+    let text = data.text.as_ref().map(Text::plain).filter(|text| !text.is_empty());
     let glyph = data.icon.as_ref().and_then(|icon| find_icon(&icon.icon_type, 22.));
+    let only_glyph = glyph.is_some() && text.is_none();
+    let name = text.or_else(|| Some(data.accessibility_data.as_ref()?.accessibility_data.label.clone())).unwrap_or_default();
     let button = match data.style.as_deref() {
-        Some("STYLE_MONO_ICON") => {
+        style if only_glyph || style == Some("STYLE_MONO_ICON") => {
             let theme = cx.theme();
             let look = Round::of(40., 22.).fill(theme.secondary).hover(theme.secondary_hover);
             round_with(id, glyph.unwrap_or_default(), name, look, cx)
@@ -444,14 +446,24 @@ fn card_shelf(id: Id, data: &MusicCardShelfRenderer, env: Env, window: &mut Wind
 fn responsive_header(id: Id, data: &MusicResponsiveHeaderRenderer, env: Env, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     let art = (env.width - 16.).min(245.);
-    let owner = data.facepile.as_ref().and_then(|pile| pile.avatar_stack_view_model.text.as_ref()).map(|text| text.content.clone());
+    let owner = data.facepile.as_ref().map(|pile| &pile.avatar_stack_view_model);
+    let owner = owner.and_then(|owner| Some((owner.text.as_ref()?.content.clone(), owner.avatars.first())));
     let muted = || div().text_color(theme.muted_foreground);
     let by = data.strapline_text_one.as_ref().map(|text| rich("by", [text]));
     let title = rich("title", [&data.title]);
     let subtitle = data.subtitle.as_ref().map(|text| rich("subtitle", [text]));
     let second = data.second_subtitle.as_ref().map(|text| rich("second", [text]));
     let about = data.description.as_ref().map(|about| description(("about", 0), about));
-    let buttons = nodes("button", &data.buttons, env, window, cx);
+    // Next to many others, the play button is one of them, or the row would be too wide
+    let many = data.buttons.len() > 3;
+    let buttons = data.buttons.iter().enumerate().filter_map(|(i, data)| match data {
+        Renderer::MusicPlayButtonRenderer(play) if many => {
+            let look = PlayLook { size: 40., fill: theme.secondary, color: theme.foreground, overlay: false };
+            Some(play_button(("button", i), play, look, cx))
+        }
+        data => node(("button", i), data, env, window, cx),
+    });
+    let buttons: Vec<_> = buttons.collect();
     div()
         .id(id)
         .flex()
@@ -461,11 +473,15 @@ fn responsive_header(id: Id, data: &MusicResponsiveHeaderRenderer, env: Env, win
         .children(by.map(|by| div().mb_4().child(by)))
         .children(data.thumbnail.as_deref().map(|data| div().size(u(art)).child(thumbnail(data, 12., cx))))
         .child(div().display(28.).mt_4().mb_2().child(title))
-        .children(owner.map(|owner| div().mt_1().mb_3().text_xs().child(owner)))
+        .children(owner.map(|(name, photo)| {
+            let photo = photo.and_then(|photo| photo.avatar_view_model.image.sources.last());
+            let photo = photo.map(|photo| div().size(u(24.)).child(picture(Some(&photo.url), Corners::Circle, false, cx)));
+            div().flex().items_center().gap_2().mt_1().mb_3().text_xs().children(photo).child(name)
+        }))
         .children(subtitle.map(|text| muted().child(text)))
         .children(second.map(|text| muted().child(text)))
         .children(about.map(|about| div().w_full().mt_2().child(about)))
-        .child(div().flex().items_center().gap_8().mt_4().children(buttons))
+        .child(div().flex().items_center().map(|row| if many { row.gap_4() } else { row.gap_8() }).mt_4().children(buttons))
         .into_any_element()
 }
 

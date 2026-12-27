@@ -250,6 +250,8 @@ renderers! {
     ButtonRenderer = "buttonRenderer" {
         style: Option<String>, text: Option<Text>, icon: Option<Icon>, is_disabled: bool, navigation_endpoint: Option<Endpoint>,
         service_endpoint: Option<Endpoint>, command: Option<Endpoint>,
+        /// What it is called if it has no text.
+        accessibility_data: Option<Accessibility>,
     }
     ToggleButtonRenderer = "toggleButtonRenderer" {
         is_toggled: bool, default_icon: Option<Icon>, toggled_icon: Option<Icon>, default_text: Option<Text>, toggled_text: Option<Text>,
@@ -324,7 +326,11 @@ data! {
     Solid { left_stripe_color: u32 }
     IconStyle { icon: Icon }
     Facepile { avatar_stack_view_model: AvatarStack }
-    AvatarStack { text: Option<AvatarText> }
+    AvatarStack { text: Option<AvatarText>, avatars: Vec<Avatar> }
+    Avatar { avatar_view_model: AvatarViewModel }
+    AvatarViewModel { image: AvatarImage }
+    AvatarImage { sources: Vec<AvatarSource> }
+    AvatarSource { url: String }
     AvatarText { content: String }
     TabbedRenderer { watch_next_tabbed_results_renderer: WatchNextTabs }
     WatchNextTabs { tabs: Vec<Only<TabRenderer>> }

@@ -100,7 +100,7 @@ impl Section {
     fn about(self) -> &'static str {
         match self {
             Self::General => "Startup and the background",
-            Self::Playback => "Sound and the queue",
+            Self::Playback => "Sound, video and the queue",
             Self::Scrobbling => "Who hears what you play",
             Self::Profiles => "Each has its own library, queue and settings",
             Self::Components => "Small programs that find songs on YouTube, and follow its changes",
@@ -262,6 +262,13 @@ impl Settings {
                 Command::SetAutoplay,
             ),
         ];
+        // A music server has none
+        if stores(cx).profiles.read(cx).current().is_none_or(|profile| profile.kind != ProfileKind::Subsonic) {
+            let about = "Shows the video instead of the cover when a song has one. Uses more data.";
+            let command = |on| Command::Prefer(Preference::Video(on));
+            let at = entries.iter().position(|entry| entry.group == "Queue").unwrap_or(entries.len());
+            entries.insert(at, switch(Section::Playback, "Video", "Prefer video playback", about, chosen.video, command));
+        }
         entries.extend(scrobbling(cx));
         entries.extend(profiles(cx));
         entries.extend(components(cx));

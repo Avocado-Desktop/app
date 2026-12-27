@@ -367,6 +367,8 @@ async fn changes_settings(cx: &mut TestAppContext) {
     session.until("the other section", |window, _| !shows(window, "Resume the last queue") && shows(window, "Autoplay"));
     session.click("Even out loudness");
     session.until("the switch", |_, cx| !stores(cx).player.read(cx).preferences().even_loudness);
+    session.click("Prefer video playback");
+    session.until("the switch", |_, cx| stores(cx).player.read(cx).preferences().video);
 
     // Finds what is in any section
     session.click("Search settings");

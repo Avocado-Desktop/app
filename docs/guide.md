@@ -93,7 +93,7 @@ Settings → Background tasks. A task belongs to its profile: it waits while ano
 ## Videos
 
 Above the art on the player page is a switch: **Song** shows the cover, **Video** the moving picture. The sound stays the same, so you
-can switch at any moment. It is remembered for each profile, and off at first.
+can switch at any moment. It is remembered for each profile, and off at first. Settings → Playback → **Prefer video playback** is the same switch.
 
 It works for music videos, live recordings, uploads and video podcasts. For plain songs it is greyed out, as their video on YouTube is
 a still picture of the cover. Music servers have no videos here.

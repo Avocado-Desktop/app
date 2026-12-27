@@ -27,6 +27,8 @@ use crate::{
 /// Also the name of the desktop entry, which gives the window its icon.
 const APP_ID: &str = "avocado";
 
+pub use avocado_mpv::share_memory;
+
 /// Returns once the window is closed. `runtime` keeps doing the network's work meanwhile.
 pub fn run(client: Client, runtime: Runtime) -> Result<()> {
     let api = Api::new(client, runtime.handle().clone())?;

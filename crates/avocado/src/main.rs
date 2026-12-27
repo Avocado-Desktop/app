@@ -38,6 +38,10 @@ enum Task {
 fn main() -> Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,avocado=info"));
     let cli = Cli::parse();
+    if cli.command.is_none() {
+        // The window plays videos
+        avocado_ui::share_memory();
+    }
     let paths = Paths::find()?;
     let everything = tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter);
     let sign_in = cli.command.is_some().then(|| sign_in_log(&paths)).flatten();

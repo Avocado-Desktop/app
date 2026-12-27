@@ -86,3 +86,30 @@ unsafe extern "C" {
     pub fn mpv_render_context_render(context: *mut RenderContext, params: *mut RenderParam) -> c_int;
     pub fn mpv_render_context_free(context: *mut RenderContext);
 }
+
+unsafe extern "C" {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn malloc_trim(keep: usize) -> c_int;
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn mallopt(option: c_int, value: c_int) -> c_int;
+}
+/// For the start of the program, before it has other threads.
+///
+/// glibc gives threads pools of memory of their own, and hardly takes back what is free in them. Each video comes with new threads and
+/// some 70 MB, so the program would grow with each one.
+pub fn share_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        const M_ARENA_MAX: c_int = -8;
+        // SAFETY: only changes how memory is handed out from now on
+        unsafe { mallopt(M_ARENA_MAX, 1) };
+    }
+}
+/// For the end of a video. What is free would be kept for later.
+pub fn give_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: may be called at any time, on any thread
+    unsafe {
+        malloc_trim(0)
+    };
+}

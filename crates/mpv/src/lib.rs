@@ -18,6 +18,7 @@ use std::{
 };
 
 pub use stream::Source;
+pub use sys::share_memory;
 use sys::{Handle, RenderContext, RenderParam};
 
 #[derive(Debug, thiserror::Error)]
@@ -103,8 +104,10 @@ const OPTIONS: &[(&str, &str)] = &[
     ("cache", "yes"),
     ("cache-secs", "10"),
     ("cache-pause", "no"),
+    // Or what was played already may take that, too
+    ("demuxer-donate-buffer", "no"),
     ("demuxer-max-bytes", "32MiB"),
-    ("demuxer-max-back-bytes", "8MiB"),
+    ("demuxer-max-back-bytes", "1MiB"),
 ];
 
 struct Shared {
@@ -132,7 +135,9 @@ impl Player {
         });
         let theirs = shared.clone();
         thread::Builder::new().name("video".into()).spawn(move || {
-            if let Err(error) = play(&theirs, size)
+            let played = play(&theirs, size);
+            sys::give_memory_back();
+            if let Err(error) = played
                 && !theirs.has_ended()
             {
                 (theirs.tell)(Event::Failed(error));

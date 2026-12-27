@@ -158,9 +158,48 @@ pub fn like_button_of(menu: Option<&MenuRenderer>, video_id: Option<&str>) -> Op
 /// Presses a thumb. Pressing the active one takes the rating back.
 pub fn press(button: &LikeButtonRenderer, wanted: LikeStatus, window: &mut Window, cx: &mut App) {
     let status = if stores(cx).library.read(cx).status(button) == wanted { LikeStatus::Indifferent } else { wanted };
+    if let Some(endpoint) = rating_endpoint(button, wanted, status) {
+        dispatch(&endpoint, None, window, cx);
+    }
+}
+/// What gives a song this status, or the prompt that is there instead for who isn't signed in.
+fn rating_endpoint(button: &LikeButtonRenderer, wanted: LikeStatus, status: LikeStatus) -> Option<Endpoint> {
     let service = button.service_endpoints.iter().find(|e| matches!(e, Endpoint::Like(like) if like.status == status));
     let prompt = if wanted == LikeStatus::Like { &button.like_command } else { &button.dislike_navigation_endpoint };
-    if let Some(endpoint) = service.or(prompt.as_ref()) {
-        dispatch(endpoint, None, window, cx);
+    match service.or(prompt.as_ref())? {
+        // One that rates is there for one status only, which may be another
+        Endpoint::Like(like) => Some(Endpoint::Like(LikeEndpoint { status, target: like.target.clone() })),
+        prompt => Some(prompt.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The button for a song whose menu has no thumbs, only “Add to liked songs”.
+    fn button(entry: Value) -> LikeButtonRenderer {
+        let item = json!({ "defaultIcon": { "iconType": "FAVORITE" }, "defaultServiceEndpoint": entry });
+        let menu = serde_json::from_value(json!({ "items": [{ "toggleMenuServiceItemRenderer": item }] })).unwrap();
+        like_button_of(Some(&menu), Some("a")).unwrap()
+    }
+
+    #[test]
+    fn a_dislike_is_not_sent_as_a_like() {
+        let button = button(json!({ "likeEndpoint": { "status": "LIKE", "target": { "videoId": "a" } } }));
+        for (wanted, status) in [
+            (LikeStatus::Dislike, LikeStatus::Dislike),
+            (LikeStatus::Like, LikeStatus::Like),
+            (LikeStatus::Like, LikeStatus::Indifferent),
+            (LikeStatus::Dislike, LikeStatus::Indifferent),
+        ] {
+            let Some(Endpoint::Like(like)) = rating_endpoint(&button, wanted, status) else { panic!("nothing is sent") };
+            assert_eq!((like.status, like.target.video_id.as_deref()), (status, Some("a")));
+        }
+    }
+    #[test]
+    fn who_is_not_signed_in_is_asked_to() {
+        let button = button(json!({ "signInEndpoint": {} }));
+        assert_eq!(rating_endpoint(&button, LikeStatus::Dislike, LikeStatus::Dislike), Some(Endpoint::SignIn));
     }
 }

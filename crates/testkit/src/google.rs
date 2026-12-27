@@ -42,9 +42,8 @@ impl Respond for Answers {
         // Each account has a user of its own: that of login 9 is somebody else
         let user = if number == "9" { "somebody" } else { "mira" };
         match request.url.path() {
-            "/" => ResponseTemplate::new(200).set_body_string(format!(
-                r#"ytcfg.set({{"INNERTUBE_CLIENT_VERSION":"1.2","VISITOR_DATA":"v","LOGGED_IN":{known},"DATASYNC_ID":"{user}||"}});"#
-            )),
+            "/" => ResponseTemplate::new(200)
+                .set_body_string(format!(r#"ytcfg.set({{"VISITOR_DATA":"v","LOGGED_IN":{known},"DATASYNC_ID":"{user}||"}});"#)),
             "/renew" => ResponseTemplate::new(if known { 200 } else { 401 }),
             "/logout" => {
                 if !state.stubborn {

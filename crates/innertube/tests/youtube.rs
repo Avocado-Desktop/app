@@ -85,7 +85,7 @@ async fn reads_are_forwarded_as_the_web_client_without_cookies() {
             "browseId": "VLX",
             "context": {
                 "client": {
-                    "clientName": "WEB_REMIX", "clientVersion": "1.20260102.03.00", "visitorData": "visitor",
+                    "clientName": "WEB_REMIX", "clientVersion": "1.20261213.16.00", "visitorData": "visitor",
                     "hl": "en", "platform": "DESKTOP",
                 },
                 "user": { "lockedSafetyMode": false },
@@ -96,7 +96,7 @@ async fn reads_are_forwarded_as_the_web_client_without_cookies() {
     let header = |name: &str| sent[1].headers.get(name).and_then(|it| it.to_str().ok());
     assert_eq!(header("origin"), Some(server.uri().as_str()));
     assert_eq!(header("x-youtube-client-name"), Some("67"));
-    assert_eq!(header("x-youtube-client-version"), Some("1.20260102.03.00"));
+    assert_eq!(header("x-youtube-client-version"), Some("1.20261213.16.00"));
     assert_eq!(header("x-goog-visitor-id"), Some("visitor"));
     assert!(header("user-agent").is_some_and(|it| it.starts_with("Mozilla/5.0")));
     assert_eq!(header("cookie"), None);

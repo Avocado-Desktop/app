@@ -8,7 +8,7 @@ use tokio::sync::Mutex;
 
 use super::{
     account::Account,
-    session::{CLIENT_ID, CLIENT_NAME, Identity, Session},
+    session::{CLIENT_ID, CLIENT_NAME, CLIENT_VERSION, Identity, Session},
 };
 
 /// YouTube Music for iOS, by its number.
@@ -114,7 +114,7 @@ impl Api {
 
     async fn ask(&self, endpoint: &str, mut request: Map<String, Value>) -> Result<Answer, ApiError> {
         let session = self.session().await?;
-        let Session { version, visitor_data, identity } = &*session;
+        let Session { visitor_data, identity } = &*session;
         let channel = self.account.as_ref().and_then(Account::channel);
         let mut user = json!({ "lockedSafetyMode": false });
         if let Some(channel) = &channel {
@@ -124,7 +124,7 @@ impl Api {
             "context".into(),
             json!({
                 "client": {
-                    "clientName": CLIENT_NAME, "clientVersion": version, "visitorData": visitor_data,
+                    "clientName": CLIENT_NAME, "clientVersion": CLIENT_VERSION, "visitorData": visitor_data,
                     "hl": "en", "platform": "DESKTOP",
                 },
                 "user": user,
@@ -139,7 +139,7 @@ impl Api {
                 .header(header::ORIGIN, origin)
                 .header(header::REFERER, format!("{origin}/"))
                 .header("x-youtube-client-name", CLIENT_ID)
-                .header("x-youtube-client-version", version)
+                .header("x-youtube-client-version", CLIENT_VERSION)
                 .header("x-goog-visitor-id", visitor_data)
                 .json(&request);
             match proof {
@@ -192,7 +192,7 @@ impl Api {
         if self.account.is_some() && session.identity.is_none() {
             return Err(ApiError::SignedOut);
         }
-        tracing::info!("{CLIENT_NAME} ({CLIENT_ID}) {}", session.version);
+        tracing::info!("{CLIENT_NAME} ({CLIENT_ID}) {CLIENT_VERSION}");
         let session = Arc::new(session);
         *current = Some((session.clone(), Instant::now()));
         Ok(session)

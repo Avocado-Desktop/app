@@ -1,12 +1,14 @@
-//! What identifies the client comes from the site itself, so it follows YouTube's releases.
+//! Who the site takes us for. That comes from the site itself, unlike the version we claim to be.
 use serde_json::Value;
 
 pub const CLIENT_NAME: &str = "WEB_REMIX";
 pub const CLIENT_ID: u64 = 67;
+/// Answers depend on it, so it is one that this app was tested with, and stays until somebody changes it here. Before that, run
+/// `cargo test -p avocado-innertube -- --ignored` with the new one, which `INNERTUBE_CLIENT_VERSION` in the site's page tells.
+pub const CLIENT_VERSION: &str = "1.20261213.16.00";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Session {
-    pub version: String,
     pub visitor_data: String,
     /// Of who is signed in.
     pub identity: Option<Identity>,
@@ -42,7 +44,7 @@ impl Session {
         // Which of the two there is depends on who asks
         let context = || Some(config.get("INNERTUBE_CONTEXT")?.pointer("/client/visitorData")?.as_str()?.to_owned());
         let visitor_data = text("VISITOR_DATA").or_else(context)?;
-        Some(Self { version: text("INNERTUBE_CLIENT_VERSION")?, visitor_data, identity })
+        Some(Self { visitor_data, identity })
     }
 
     /// `sw.js_data` is what the site's service worker boots from: positional arrays behind an anti-JSON prefix.
@@ -53,14 +55,8 @@ impl Session {
         let device = data.pointer("/0/2/0/0")?;
         let id = device.get(15)?;
         let known = id.as_u64() == Some(CLIENT_ID) || id.as_str() == Some("67");
-        let version = device.get(16)?.as_str()?;
-        let mut parts = version.split('.');
-        let numeric = parts.all(|it| !it.is_empty() && it.bytes().all(|b| b.is_ascii_digit()));
-        (known && numeric && version.contains('.')).then_some(Self {
-            version: version.to_owned(),
-            visitor_data: device.get(13)?.as_str()?.to_owned(),
-            identity: None,
-        })
+        let visitor_data = device.get(13)?.as_str()?.to_owned();
+        known.then_some(Self { visitor_data, identity: None })
     }
 }
 
@@ -69,16 +65,16 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn boot(id: Value, version: &str) -> String {
+    fn boot(id: Value) -> String {
         let mut device = vec![Value::Null; 13];
-        device.extend([json!("visitor"), json!("agent"), id, json!(version)]);
+        device.extend([json!("visitor"), json!("agent"), id]);
         format!(")]}}'\n\n{}", json!([["yt.sw.adr", null, [[device]]]]))
     }
 
     #[test]
     fn the_client_is_found_in_the_sites_own_data() {
-        let expected = Session { version: "1.20260102.03.00".into(), visitor_data: "visitor".into(), identity: None };
-        let found = Session::parse(&boot(json!(67), "1.20260102.03.00"));
+        let expected = Session { visitor_data: "visitor".into(), identity: None };
+        let found = Session::parse(&boot(json!(67)));
         assert_eq!(found, Some(expected));
     }
 
@@ -86,7 +82,7 @@ mod tests {
     fn the_page_says_who_is_signed_in() {
         let page = |more: &str| {
             format!(
-                r#"<script>ytcfg.set({{"INNERTUBE_CLIENT_VERSION":"1.2","VISITOR_DATA":"v","LOGGED_IN":false}});</script>
+                r#"<script>ytcfg.set({{"VISITOR_DATA":"v","LOGGED_IN":false}});</script>
                 <script>ytcfg.set('x', 1); ytcfg.set({{"a":"}});"}}); ytcfg.set({more});</script>"#
             )
         };
@@ -96,21 +92,14 @@ mod tests {
         assert_eq!(identity(r#"{"LOGGED_IN":true,"SESSION_INDEX":"1","DATASYNC_ID":"42||"}"#), user("1"));
         assert_eq!(identity(r#"{"LOGGED_IN":true,"SESSION_INDEX":0,"DATASYNC_ID":"7||42"}"#), user("0"));
         assert_eq!(identity(r#"{"LOGGED_IN":true,"USER_SESSION_ID":"42"}"#), user("0"));
-        let other =
-            r#"ytcfg.set({"INNERTUBE_CLIENT_VERSION":"1.2","LOGGED_IN":false,"INNERTUBE_CONTEXT":{"client":{"visitorData":"w"}}});"#;
+        let other = r#"ytcfg.set({"LOGGED_IN":false,"INNERTUBE_CONTEXT":{"client":{"visitorData":"w"}}});"#;
         assert_eq!(Session::of_page(other).unwrap().visitor_data, "w");
         assert_eq!(Session::of_page("<html>"), None);
     }
 
     #[test]
     fn a_changed_shape_is_noticed() {
-        for source in [
-            ")]}'\n[[\"yt.sw.adr\",null,[[[]]]]]".to_owned(),
-            boot(json!(1), "1.2"),
-            boot(json!(67), "1"),
-            boot(json!(67), "1..2"),
-            "<html>".to_owned(),
-        ] {
+        for source in [")]}'\n[[\"yt.sw.adr\",null,[[[]]]]]".to_owned(), boot(json!(1)), "<html>".to_owned()] {
             assert_eq!(Session::parse(&source), None, "{source}");
         }
     }

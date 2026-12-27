@@ -113,6 +113,7 @@ impl Profiles {
         this.publish(&open);
         drop(open);
         this.clone().follow();
+        tokio::spawn(this.clone().keep_photos());
         Ok(this)
     }
     /// Tells when a login ended, whatever found that out.
@@ -128,6 +129,37 @@ impl Profiles {
             }
         });
     }
+    /// Looks up the picture of an account whenever its profile is opened, since it can change at any time.
+    async fn keep_photos(self: Arc<Self>) {
+        let (mut state, mut last) = (self.state(), None);
+        loop {
+            let seen = {
+                let state = state.borrow_and_update();
+                state.cover.is_none().then(|| state.current.clone())
+            };
+            if seen != last {
+                last.clone_from(&seen);
+                let session = self.backend.session().filter(|session| Some(&session.id) == seen.as_ref());
+                let youtube = session.and_then(|session| Some(session.google()?.youtube().clone()));
+                if let (Some(id), Some(youtube)) = (seen, youtube)
+                    && let Some(photo) = youtube.photo().await
+                {
+                    let mut open = self.open.lock().await;
+                    let entry = open.registry.get_mut(&id).filter(|entry| entry.photo.as_ref() != Some(&photo));
+                    if let Some(entry) = entry {
+                        entry.photo = Some(photo);
+                        if let Err(error) = open.registry.save() {
+                            unexpected(error);
+                        }
+                        self.publish(&open);
+                    }
+                }
+            }
+            if state.changed().await.is_err() {
+                return;
+            }
+        }
+    }
     /// Of the open one.
     fn youtube(&self) -> Option<YouTube> {
         Some(self.backend.session()?.google()?.youtube().clone())
@@ -140,6 +172,7 @@ impl Profiles {
             id: entry.id.clone(),
             name: entry.name.clone(),
             color: entry.color,
+            photo: entry.photo.clone(),
             has_pin: entry.key.is_some(),
             kind: entry.kind,
         };

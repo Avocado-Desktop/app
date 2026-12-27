@@ -57,7 +57,10 @@ impl Respond for Answers {
             }
             "/youtubei/v1/account/accounts_list" if known && state.listless => ok(json!({ "actions": [] })),
             "/youtubei/v1/account/account_menu" if known => ok(json!({ "actions": [{ "openPopupAction": { "popup": {
-                "activeAccountHeaderRenderer": { "accountName": { "runs": [{ "text": "Mira O." }] } },
+                "activeAccountHeaderRenderer": {
+                    "accountName": { "runs": [{ "text": "Mira O." }] },
+                    "accountPhoto": { "thumbnails": [{ "url": "https://photos.example/mira=s88-c" }] },
+                },
             } } }] })),
             "/youtubei/v1/account/accounts_list" if known => {
                 let item = |name: &str, tokens: Value| {

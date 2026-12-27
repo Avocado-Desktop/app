@@ -272,6 +272,8 @@ async fn an_account_needs_no_list_of_channels() {
     site.ask(ProfileRequest::OpenGoogle).await.unwrap();
     site.connect(0, "Mira", None).await.unwrap();
     site.window.until("the account", |window| window.profiles.account.as_deref() == Some("Mira O.")).await;
+    let photo = |window: &Window| window.profiles.profiles.iter().find_map(|profile| profile.photo.clone());
+    site.window.until("the photo", move |window| photo(window).as_deref() == Some("https://photos.example/mira=s256-c")).await;
     assert_eq!(site.page("FEmusic_home").await.unwrap(), "FEmusic_home of mira");
 }
 

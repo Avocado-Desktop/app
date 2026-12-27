@@ -280,6 +280,8 @@ pub struct Profile {
     pub id: String,
     pub name: String,
     pub color: Color,
+    /// The address of the account's picture, if it has one.
+    pub photo: Option<String>,
     pub has_pin: bool,
     pub kind: ProfileKind,
 }

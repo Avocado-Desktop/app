@@ -117,12 +117,19 @@ impl YouTube {
     }
     /// When there is no list. Requests go to the account's first channel by themselves, so it needs little more than a name.
     async fn only_channel(&self) -> Channel {
-        let menu = self.0.post("account/account_menu", Map::new()).await.ok().filter(|answer| answer.status.is_success());
+        let menu = self.menu().await;
         let found = menu.as_ref().and_then(|menu| Channel::of_menu(&menu.json));
         if let (Some(menu), None) = (&menu, &found) {
             tracing::warn!("So has the menu: {}", shape(&menu.json));
         }
         found.unwrap_or_else(|| Channel { name: "YouTube Music".into(), ..Channel::default() })
+    }
+    async fn menu(&self) -> Option<api::Answer> {
+        self.0.post("account/account_menu", Map::new()).await.ok().filter(|answer| answer.status.is_success())
+    }
+    /// The address of the picture that the channel has now, large enough for all places.
+    pub async fn photo(&self) -> Option<String> {
+        Some(account::enlarged(&Channel::of_menu(&self.menu().await?.json)?.photo?))
     }
     /// For a component. `None` without an account, or when it can't be used now.
     pub async fn access(&self) -> Option<Access> {

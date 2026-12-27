@@ -110,6 +110,7 @@ A profile can be for a channel of your Google account. Its library, Home page an
 - **Songs are found without your account** where that is possible. It is used for those that need one, such as with an age limit, and
   always if you have Premium.
 - **What you play is in your history**, as on the website.
+- **Your account's picture** stands for the profile. Like its name, it can be seen without the profile's PIN.
 - Uploaded songs aren't supported.
 
 How long such a login lasts is still being tested. `sign-in.log` in the cache folder says when it was renewed and why, without any

@@ -30,6 +30,8 @@ pub struct Entry {
     pub id: String,
     pub name: String,
     pub color: Color,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
     #[serde(default)]
     pub kind: ProfileKind,
     /// With a PIN: the key that its files are encrypted with.
@@ -66,7 +68,7 @@ impl Entry {
     /// Of a new one.
     pub fn new(name: String, color: Color, kind: ProfileKind) -> Self {
         let id = format!("{:016x}", rand::random::<u64>());
-        Self { id, name, color, kind, key: None, keyring: false, guesses: Guesses::default() }
+        Self { id, name, color, photo: None, kind, key: None, keyring: false, guesses: Guesses::default() }
     }
 }
 

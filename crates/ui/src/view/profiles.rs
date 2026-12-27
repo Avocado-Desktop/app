@@ -7,8 +7,8 @@ use avocado_daemon::protocol::{
 };
 use avocado_innertube::youtube::Channel;
 use gpui_kit::{
-    Anchor, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    Anchor, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, WindowExt,
@@ -17,7 +17,7 @@ use gpui_kit::{
         progress::Progress,
         radio::{Radio, RadioGroup},
     },
-    div,
+    div, img,
     prelude::FluentBuilder,
     px, relative,
 };
@@ -36,7 +36,7 @@ use crate::{
     theme::{Typography, color_of, u},
 };
 
-/// A disc with the first letter of the name.
+/// The picture of the account, over a disc with the first letter of the name. That stays if there is no picture.
 pub fn avatar(profile: &Profile, size: f32, cx: &App) -> Div {
     let letter = profile.name.chars().next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
     div()
@@ -50,7 +50,11 @@ pub fn avatar(profile: &Profile, size: f32, cx: &App) -> Div {
         .text_color(cx.theme().foreground)
         .font_weight(FontWeight::MEDIUM)
         .text_size(u(size * 0.45))
+        .relative()
         .child(letter)
+        .children(
+            profile.photo.clone().map(|photo| img(photo).absolute().inset_0().size_full().rounded_full().object_fit(ObjectFit::Cover)),
+        )
 }
 
 /// Shows whose library this is, and leads to the others.

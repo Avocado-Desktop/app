@@ -149,6 +149,13 @@ impl Channel {
     }
 }
 
+/// The address of a photo says how large it is: `…=s88-c-k`.
+pub(super) fn enlarged(photo: &str) -> String {
+    let Some((start, rest)) = photo.rsplit_once("=s") else { return photo.into() };
+    let end = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    if end.len() == rest.len() { photo.into() } else { format!("{start}=s256{end}") }
+}
+
 /// Whoever has this is the listener, as far as Google knows.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Login {
@@ -404,5 +411,13 @@ mod tests {
             photo: Some("large".into()),
         };
         assert_eq!(Channel::all(&answer), [channel(None, "Me"), channel(Some("123"), "Band")]);
+    }
+
+    #[test]
+    fn photos_come_in_any_size() {
+        assert_eq!(enlarged("https://a.example/x=s88-c-k"), "https://a.example/x=s256-c-k");
+        assert_eq!(enlarged("https://a.example/x=s88"), "https://a.example/x=s256");
+        assert_eq!(enlarged("https://a.example/x=small"), "https://a.example/x=small");
+        assert_eq!(enlarged("https://a.example/x"), "https://a.example/x");
     }
 }

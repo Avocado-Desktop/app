@@ -33,6 +33,7 @@ use super::{
     menu::menu_item,
     parts::{Round, disabled, round},
     profiles::profile_button,
+    tasks::tasks_button,
     text::rich,
 };
 use crate::{
@@ -93,6 +94,7 @@ impl TopBar {
         cx.observe(&stores.player, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.prefs, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.profiles, |_, _, cx| cx.notify()).detach();
+        cx.observe(&stores.tasks, |_, _, cx| cx.notify()).detach();
         Self { input, suggestions: vec![], open: false, asking: None, solid: false, loading: false }
     }
     pub fn set(&mut self, solid: bool, loading: bool, cx: &mut Context<Self>) {
@@ -296,7 +298,7 @@ impl Render for TopBar {
 
         let left = if mini { LOGO_END } else { guide };
         // As far left as it can go beside the arrows; over the results on a search page; else where pages start
-        let controls = 220.;
+        let controls = if stores(cx).tasks.read(cx).notable().next().is_some() { 260. } else { 220. };
         let start = if search {
             guide + metrics.search_gutter()
         } else if mini && width < 1150. {
@@ -371,6 +373,7 @@ impl Render for TopBar {
                                 div().absolute().left(u(start - INSET - HISTORY + 4.)).flex().gap_1().child(step_back).child(step_forward),
                             )
                             .child(div().absolute().left(u(start - INSET)).w(u(field_width)).child(self.field(field_width, window, cx)))
+                            .children(tasks_button(cx))
                             .child(self.more(cx))
                             .children(profile_button(cx)),
                     )

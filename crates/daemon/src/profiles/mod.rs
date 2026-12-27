@@ -348,7 +348,10 @@ impl Profiles {
         }
         let name = self.name(open, &name, None)?;
         open.registry.profiles.push(Entry { id: id.clone(), name, color, key: None, guesses: Default::default() });
-        self.go_to(open, &id).await
+        self.go_to(open, &id).await?;
+        // The file may say little more than ids
+        self.backend.tasks().find_details();
+        Ok(())
     }
 }
 

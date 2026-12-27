@@ -39,6 +39,7 @@ mod songs;
 mod store;
 #[cfg(feature = "server")]
 mod stream;
+mod tasks;
 #[cfg(feature = "server")]
 mod views;
 

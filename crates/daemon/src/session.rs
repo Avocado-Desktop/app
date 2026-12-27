@@ -4,7 +4,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     },
     time::Duration,
 };
@@ -26,6 +26,7 @@ use crate::{
     local::Local,
     overlay,
     store::{Shelf, Store},
+    tasks::Item,
 };
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -69,11 +70,13 @@ pub struct Session {
     local: Local,
     edits: broadcast::Sender<Edit>,
     offline: AtomicBool,
+    /// Requests of the listener that are under way.
+    asking: AtomicUsize,
 }
 impl Session {
     pub fn new(id: String, server: Arc<dyn Server>, store: Arc<Store>, edits: broadcast::Sender<Edit>) -> Self {
         let local = Local::new(server.clone(), store.clone());
-        Self { id, server, store, local, edits, offline: AtomicBool::default() }
+        Self { id, server, store, local, edits, offline: AtomicBool::default(), asking: AtomicUsize::default() }
     }
     pub fn store(&self) -> &Arc<Store> {
         &self.store
@@ -91,7 +94,21 @@ impl Session {
         self.local.playlists().await
     }
 
+    /// Somebody waits for an answer.
+    pub fn is_busy(&self) -> bool {
+        self.asking.load(SeqCst) > 0
+    }
+    /// What the library knows only by id.
+    pub fn unknown(&self) -> Vec<Item> {
+        self.local.unknown()
+    }
+    /// Which of these are known after asking the server. Errors are about the server, and fit to be shown.
+    pub async fn find_out(&self, items: &[Item]) -> Result<Vec<bool>, String> {
+        self.local.find_out(items).await
+    }
+
     pub async fn post(&self, endpoint: &str, body: Body) -> Reply {
+        let _asking = Asking::new(&self.asking);
         if !ENDPOINTS.contains(&endpoint) {
             return Reply::failure(404, "There is no such endpoint.", "NOT_FOUND");
         }
@@ -180,6 +197,20 @@ impl Session {
         let again = Box::new(FileReader { file, at: 0 });
         let seconds = |field: Option<String>| field?.parse::<f64>().ok().map(|ms| ms / 1000.);
         Ok(Audio { media, again, seconds: seconds(format.approx_duration_ms), loudness_db: format.loudness_db.unwrap_or_default() })
+    }
+}
+
+/// Counts for as long as it lives, since a request may be given up.
+struct Asking<'a>(&'a AtomicUsize);
+impl<'a> Asking<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, SeqCst);
+        Self(count)
+    }
+}
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
     }
 }
 

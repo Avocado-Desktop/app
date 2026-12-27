@@ -127,7 +127,7 @@ impl Window {
                     Event::Fullscreen(on) => self.fullscreen = on,
                     Event::Preferences(preferences) => self.preferences = preferences,
                     Event::Profiles(profiles) => self.profiles = profiles,
-                    Event::Tabs(_) | Event::Components(_) | Event::Show { .. } | Event::Quit => {}
+                    Event::Tabs(_) | Event::Components(_) | Event::Tasks(_) | Event::Show { .. } | Event::Quit => {}
                 }
             }
         };

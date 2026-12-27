@@ -7,7 +7,7 @@ use avocado_innertube::{
 };
 use tokio::sync::broadcast;
 
-use crate::{components::Components, session::Session};
+use crate::{components::Components, session::Session, tasks::Tasks};
 
 /// Something passed through here that others may show too.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,15 +38,20 @@ struct Open {
 
 pub struct Backend {
     components: Components,
+    tasks: Tasks,
     open: RwLock<Open>,
     edits: broadcast::Sender<Edit>,
 }
 impl Backend {
     pub fn new(components: Components) -> Self {
-        Self { components, open: RwLock::default(), edits: broadcast::channel(64).0 }
+        let tasks = Tasks::new(components.clone());
+        Self { components, tasks, open: RwLock::default(), edits: broadcast::channel(64).0 }
     }
     pub fn components(&self) -> &Components {
         &self.components
+    }
+    pub fn tasks(&self) -> &Tasks {
+        &self.tasks
     }
     pub fn edits(&self) -> broadcast::Receiver<Edit> {
         self.edits.subscribe()
@@ -73,6 +78,7 @@ impl Backend {
         open.session.filter(|_| !open.locked)
     }
     pub fn set_session(&self, session: Option<Arc<Session>>) {
+        self.tasks.follow(session.clone());
         self.change(|open| *open = Open { session, locked: false });
     }
     pub fn set_locked(&self, locked: bool) {

@@ -266,6 +266,16 @@ impl Player {
                 }
             }
         });
+        player.backend.tasks().start();
+        tokio::spawn({
+            let (events, mut tasks) = (player.events.clone(), player.backend.tasks().state());
+            async move {
+                while tasks.changed().await.is_ok() {
+                    let state = tasks.borrow_and_update().clone();
+                    let _ = events.send(Event::Tasks(state));
+                }
+            }
+        });
         tokio::spawn({
             let (events, mut edits) = (player.events.clone(), player.backend.edits());
             async move {
@@ -424,6 +434,7 @@ impl Player {
             Command::LoadMore => self.extend(true),
             Command::RefreshTabs => self.refresh_tabs(),
             Command::Components(command) => self.backend.components().obey(command),
+            Command::Task(command) => self.backend.tasks().obey(command),
             Command::Prefer(preference) => self.prefer(preference),
             // For the rest of the process
             Command::Show { token } => self.emit(Event::Show { token }),

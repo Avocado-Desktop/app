@@ -80,6 +80,12 @@ a profile is locked, and can be paused and skipped. Wrong PINs make you wait lon
 - It is meant to keep out the people around you. Someone who copies the files and has time can try out all short PINs.
 - What was looked at before the PIN was set can still be in the cache that profiles without one share.
 
+### Background tasks
+
+What takes longer happens in the background, such as finding out what the songs of an imported library are. A ring at the
+top right shows how far it is, and opens a list to pause, stop or continue tasks, and to see what failed. They are also in
+Settings → Background tasks. A task belongs to its profile: it waits while another one is open, and goes on after a restart where it was.
+
 ### Components
 
 Where a song can be downloaded changes whenever YouTube does, so finding that out isn't part of the app. Small programs
@@ -134,7 +140,6 @@ The window's tests run the real background process, muted, and need a sound devi
 
 Next:
 
-- Background tasks that can be watched, paused and stopped
 - Music servers that speak OpenSubsonic
 - Signing in with Google. Resolvers can already be given more than the song's id, but only those that say they accept it
 - Downloads

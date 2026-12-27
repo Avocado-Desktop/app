@@ -67,6 +67,7 @@ pub enum Command {
     /// The end of the queue is in view.
     LoadMore,
     Components(ComponentsCommand),
+    Task(TaskCommand),
     Prefer(Preference),
     /// Lyrics, Related and so on are wanted for the current song.
     RefreshTabs,
@@ -86,6 +87,8 @@ pub enum Event {
     Status(Status),
     Tabs(Arc<Tabs>),
     Components(Arc<ComponentsState>),
+    /// All that are going on, and the finished ones, newest first.
+    Tasks(Arc<Vec<Task>>),
     Preferences(Preferences),
     Profiles(Arc<ProfilesState>),
     /// A new queue was loaded on request.
@@ -299,6 +302,63 @@ pub enum ProfileRequest {
     Export,
     /// Into a new one, which is opened.
     Import(Value),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TaskId {
+    /// Written down in the profile.
+    Own(i64),
+    /// All that has to do with components is one.
+    Components,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TaskCommand {
+    Pause(TaskId),
+    Resume(TaskId),
+    /// What is done stays done.
+    Stop(TaskId),
+    /// What failed, and what was left when it was stopped.
+    Retry(TaskId),
+    /// Forgets what is finished.
+    Clear,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TaskState {
+    /// For its turn.
+    Waiting,
+    Running,
+    Paused,
+    /// Goes on by itself, once this is over.
+    Held(String),
+    Stopped,
+    Done,
+}
+/// Work in the background that takes longer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: TaskId,
+    pub title: String,
+    pub state: TaskState,
+    pub done: usize,
+    pub failed: usize,
+    /// None: nobody knows.
+    pub total: Option<usize>,
+    /// The first of them.
+    pub problems: Vec<Problem>,
+    /// It can be paused and stopped.
+    pub controls: bool,
+    /// Happens all the time, and is of little interest.
+    pub routine: bool,
+}
+impl Task {
+    pub fn is_finished(&self) -> bool {
+        matches!(self.state, TaskState::Stopped | TaskState::Done)
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Problem {
+    pub what: String,
+    pub why: String,
 }
 
 /// About the programs that find songs, which are installed apart from this one. They are told apart by their ids.

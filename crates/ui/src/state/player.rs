@@ -183,6 +183,7 @@ impl Player {
                 cx.notify();
             }
             Event::Components(state) => stores(cx).components.clone().update(cx, |components, cx| components.receive(&state, cx)),
+            Event::Tasks(all) => stores(cx).tasks.clone().update(cx, |tasks, cx| tasks.receive(all, cx)),
             Event::Preferences(preferences) => {
                 self.preferences = preferences;
                 cx.notify();

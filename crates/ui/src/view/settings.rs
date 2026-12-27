@@ -27,6 +27,7 @@ use super::{
     menu::menu_item,
     parts::{Pill, Round, disabled, nothing_here, round, text_pill},
     profiles::{self, Form, avatar},
+    tasks,
 };
 use crate::{
     actions::send,
@@ -76,10 +77,11 @@ enum Section {
     Playback,
     Profiles,
     Components,
+    Tasks,
     About,
 }
 impl Section {
-    const ALL: [Self; 5] = [Self::General, Self::Playback, Self::Profiles, Self::Components, Self::About];
+    const ALL: [Self; 6] = [Self::General, Self::Playback, Self::Profiles, Self::Components, Self::Tasks, Self::About];
 
     fn name(self) -> &'static str {
         match self {
@@ -87,6 +89,7 @@ impl Section {
             Self::Playback => "Playback",
             Self::Profiles => "Profiles",
             Self::Components => "Components",
+            Self::Tasks => "Background tasks",
             Self::About => "About",
         }
     }
@@ -96,6 +99,7 @@ impl Section {
             Self::Playback => "Sound and the queue",
             Self::Profiles => "Each has its own library, queue and settings",
             Self::Components => "Small programs that find songs on YouTube, and follow its changes",
+            Self::Tasks => "What is going on, and what became of it",
             Self::About => "Version and details",
         }
     }
@@ -105,6 +109,7 @@ impl Section {
             Self::Playback => "VOLUME_UP",
             Self::Profiles => "ARTIST",
             Self::Components => "COMPONENT",
+            Self::Tasks => "SORT",
             Self::About => "INFO_OUTLINE",
         }
     }
@@ -140,6 +145,7 @@ impl Settings {
         cx.observe(&stores.components, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.player, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.profiles, |_, _, cx| cx.notify()).detach();
+        cx.observe(&stores.tasks, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         cx.subscribe(&search, |_, _, event, cx| {
             if let InputEvent::Change = event {
@@ -332,6 +338,8 @@ impl Render for Settings {
         entries.retain(|entry| if searching { entry.matches(&query) } else { entry.section == self.section });
         let content = if !searching && self.section == Section::About {
             self::about(cx)
+        } else if !searching && self.section == Section::Tasks {
+            tasks::lists(group, cx)
         } else if entries.is_empty() {
             vec![nothing_here("No settings match your search.", cx).into_any_element()]
         } else {
@@ -483,7 +491,13 @@ fn profiles(cx: &App) -> Vec<Entry> {
     let add = button("add", "Add…", |window, cx| profiles::open(Form::Add, window, cx));
     entries.push(entry("Profiles", "Add a profile".into(), "For another person, or another taste.", add));
     let import = button("import", "Import…", |_, cx| profiles::import(cx));
-    entries.push(entry("Profiles", "Import a library".into(), "Opens an exported file as a new profile.", import));
+    let import = entry("Profiles", "Import a library".into(), "Opens an exported file as a new profile.", import);
+    // Of the last import
+    let more = stores(cx).tasks.read(cx).own().map(|task| {
+        let status = div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{}: {}", task.title, tasks::status(task)));
+        div().flex().flex_col().gap_2().mt_1().child(status).child(tasks::bar(task)).into_any_element()
+    });
+    entries.push(Entry { more: more.into_iter().collect(), ..import });
 
     let Some(current) = profiles.current().cloned() else { return entries };
     let has_pin = current.has_pin;

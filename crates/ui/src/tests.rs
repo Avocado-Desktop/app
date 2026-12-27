@@ -10,7 +10,7 @@ use avocado_daemon::{
     Options,
     client::Client,
     instance::{Address, Paths},
-    protocol::{Component, ComponentState, StartPage},
+    protocol::{Component, ComponentState, ProfileRequest, StartPage},
     serve,
 };
 use avocado_innertube::{LikeStatus, PageResponse, Renderer};
@@ -482,4 +482,18 @@ async fn profiles_come_and_go(cx: &mut TestAppContext) {
     session.click("Delete…");
     session.click("Delete");
     session.until("only one", |_, cx| stores(cx).profiles.read(cx).all().len() == 1);
+}
+
+#[gpui_kit::test]
+async fn shows_what_goes_on_in_the_background(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    let library = serde_json::json!({ "likes": [{ "id": "gone" }] });
+    let file = serde_json::json!({ "avocado": 1, "server": "catalog", "name": "Old", "library": library });
+    let answer = session.on_window(|_, cx| stores(cx).api.profiles(ProfileRequest::Import(file)));
+    session.runtime.block_on(answer).unwrap();
+    session.click("Background tasks: some failed");
+    session.click("Details");
+    session.until("a way out", |window, _| shows(window, "Try again Getting song details") && shows(window, "Hide details"));
+    session.click("Clear finished");
+    session.until("nothing", |window, cx| stores(cx).tasks.read(cx).all().is_empty() && !shows(window, "Background tasks: some failed"));
 }

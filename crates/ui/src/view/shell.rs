@@ -26,7 +26,8 @@ use super::{
 use crate::{
     actions::{self, CONTEXT, CloseWindow, Search},
     state::{
-        LibraryEvent, PagePosition, Place, PlayerEvent, Position, ProfilesEvent, Restored, Visit, WindowSize, place_of, stores, toast,
+        LibraryEvent, PagePosition, Place, PlayerEvent, Position, ProfilesEvent, Restored, TaskFinished, Visit, WindowSize, place_of,
+        stores, toast,
     },
     theme::{Metrics, TOP_BAR, Typography, u},
 };
@@ -99,6 +100,8 @@ impl Shell {
         })
         .detach();
         cx.subscribe_in(&stores.player, window, |this, _, event, window, cx| this.on_player(event, window, cx)).detach();
+        // Songs may have got their names
+        cx.subscribe(&stores.tasks, |this, _, _: &TaskFinished, cx| this.refresh(cx)).detach();
         cx.observe(&stores.profiles, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&stores.profiles, window, |this, _, event, window, cx| this.on_profiles(event, window, cx)).detach();
         let Restored { position, page, .. } = restored;
@@ -314,6 +317,9 @@ impl Shell {
     }
     /// Something in the library changed: refetch in place, without losing the place in the page.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if is_covered(cx) {
+            return;
+        }
         let router = stores(cx).router.read(cx);
         let visit = router.visit();
         let home = router.place().is_home();

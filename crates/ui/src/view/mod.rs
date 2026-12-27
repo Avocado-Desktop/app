@@ -15,6 +15,7 @@ mod queue;
 pub mod settings;
 mod shell;
 mod slider;
+mod tasks;
 mod text;
 mod top_bar;
 

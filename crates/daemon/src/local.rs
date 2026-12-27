@@ -1,5 +1,5 @@
 //! The library of a listener who has no account on the server: it is kept here, and its pages are made here.
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use avocado_innertube::server::{Body, Reply, Server};
 use avocado_library::{
@@ -13,17 +13,21 @@ use avocado_library::{
 };
 use rand::seq::{IndexedRandom, SliceRandom};
 use serde_json::{Value, json};
+use tokio::time::sleep;
 
 use crate::{
     harvest::harvest,
     overlay,
     store::{Facts, Store},
+    tasks::Item,
 };
 
 const TABS: &str = "/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs";
 const HOME: &str = "FEmusic_home";
 /// The most that the server is asked about at once.
 const BATCH: usize = 50;
+/// Of many requests in a row.
+const BETWEEN: Duration = Duration::from_millis(100);
 /// On the home page.
 const LISTEN_AGAIN: usize = 20;
 
@@ -34,6 +38,16 @@ pub struct Local {
 
 fn done(ok: bool) -> Reply {
     if ok { Reply::ok(json!({ "status": "STATUS_SUCCEEDED" })) } else { Reply::not_found() }
+}
+
+/// Whether the server had an answer. An error if it can't give any right now. 500 isn't one: YouTube says that, or 404, for songs
+/// that are gone.
+fn serious(reply: Reply) -> Result<bool, String> {
+    if reply.status == 429 || reply.status > 500 {
+        let message = reply.json.pointer("/error/message").and_then(Value::as_str);
+        return Err(message.unwrap_or("The server doesn’t answer.").into());
+    }
+    Ok(reply.is_ok())
 }
 
 impl Local {
@@ -90,22 +104,68 @@ impl Local {
 
     /// In their order. The server is asked about those that aren't known well enough.
     pub async fn songs(&self, ids: &[String]) -> Vec<Song> {
-        let missing: Vec<_> = ids.iter().filter(|id| self.store.song(id, false).is_none()).collect();
-        for batch in missing.chunks(BATCH) {
-            self.look_up("music/get_queue", json!({ "videoIds": batch }), None).await;
-        }
+        // Without an answer, what is known has to do
+        let _ = self.look_up_songs(ids.iter()).await;
         let unknown = |id: &String| Song { video_id: id.clone(), title: "Unknown song".into(), cover: drawn(id), ..Song::default() };
         ids.iter().map(|id| self.store.song(id, true).unwrap_or_else(|| unknown(id))).collect()
     }
-    async fn look_up(&self, endpoint: &str, body: Value, browse_id: Option<&str>) {
-        let Value::Object(body) = body else { return };
-        let reply = self.server.post(endpoint, body).await;
+    /// Whose songs, lists and artists aren't known well enough to be shown.
+    pub fn unknown(&self) -> Vec<Item> {
+        let own = self.store.own_playlists().into_iter().flat_map(|list| self.store.own_playlist_songs(&list.id));
+        let mut seen = HashSet::new();
+        let songs = self.store.liked().into_iter().chain(own).filter(|id| seen.insert(id.clone()));
+        let songs = songs.filter(|id| self.store.song(id, false).is_none()).map(Item::Song);
+        let is_known = |id: &String| self.store.album(id).is_some() || self.store.playlist(id).is_some();
+        let lists = self.store.saved().into_iter().filter(|id| !is_known(id)).map(Item::List);
+        let artists = self.store.subscribed().into_iter().filter(|id| self.store.artist(id).is_none()).map(Item::Artist);
+        songs.chain(lists).chain(artists).collect()
+    }
+    /// See [`Session::find_out`](crate::session::Session::find_out).
+    pub async fn find_out(&self, items: &[Item]) -> Result<Vec<bool>, String> {
+        self.look_up_songs(items.iter().filter_map(|item| if let Item::Song(id) = item { Some(id) } else { None })).await?;
+        let mut known = vec![];
+        for item in items {
+            known.push(match item {
+                Item::Song(id) => self.store.song(id, true).is_some(),
+                Item::List(id) => {
+                    serious(self.look_up_page(&format!("VL{id}")).await)?;
+                    self.store.album(id).is_some() || self.store.playlist(id).is_some()
+                }
+                Item::Artist(id) => {
+                    serious(self.look_up_page(id).await)?;
+                    self.store.artist(id).is_some()
+                }
+            });
+        }
+        Ok(known)
+    }
+    /// What the server said, without its answer.
+    async fn look_up(&self, endpoint: &str, body: Value, browse_id: Option<&str>) -> Reply {
+        let Value::Object(body) = body else { return Reply::not_found() };
+        let mut reply = self.server.post(endpoint, body).await;
         if reply.is_ok() {
             self.store.learn(&harvest(&reply.json, browse_id));
+            reply.json = Value::Null;
         }
+        reply
     }
-    async fn look_up_page(&self, id: &str) {
-        self.look_up("browse", json!({ "browseId": id }), Some(id)).await;
+    /// Those that aren't known well enough.
+    async fn look_up_songs(&self, ids: impl Iterator<Item = &String>) -> Result<(), String> {
+        let missing: Vec<_> = ids.filter(|id| self.store.song(id, false).is_none()).collect();
+        let mut batches: Vec<_> = missing.chunks(BATCH).rev().collect();
+        while let Some(batch) = batches.pop() {
+            let known = serious(self.look_up("music/get_queue", json!({ "videoIds": batch }), None).await)?;
+            // A single song that is gone has all of them refused, so it is looked for by halves
+            if !known && batch.len() > 1 {
+                let (first, second) = batch.split_at(batch.len() / 2);
+                batches.extend([second, first]);
+                sleep(BETWEEN).await;
+            }
+        }
+        Ok(())
+    }
+    async fn look_up_page(&self, id: &str) -> Reply {
+        self.look_up("browse", json!({ "browseId": id }), Some(id)).await
     }
 
     fn liked(&self, count: usize) -> Playlist {

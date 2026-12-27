@@ -3,6 +3,7 @@ mod export;
 mod facts;
 mod library;
 mod pages;
+mod tasks;
 
 use std::{
     fs,
@@ -19,6 +20,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub use export::Export;
 pub use facts::Facts;
 pub use pages::Shelf;
+pub use tasks::{Saved, Stage, Step};
 
 use crate::profiles::Key;
 
@@ -27,7 +29,8 @@ const PLAIN: &[u8; 16] = b"SQLite format 3\0";
 
 /// Each brings the database one version further. Only ever add to these.
 const CACHE: &[&str] = &[concat!(include_str!("facts.sql"), include_str!("pages.sql"))];
-const PROFILE: &[&str] = &[concat!(include_str!("facts.sql"), include_str!("pages.sql"), include_str!("profile.sql"))];
+const PROFILE: &[&str] =
+    &[concat!(include_str!("facts.sql"), include_str!("pages.sql"), include_str!("profile.sql")), include_str!("tasks.sql")];
 
 pub struct Store {
     /// Of the server. Facts and pages that are the same for everyone.

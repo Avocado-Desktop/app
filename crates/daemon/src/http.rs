@@ -235,11 +235,13 @@ async fn snapshot(server: &Server, socket: &mut WebSocket) -> Result<(), axum::E
     let now = server.player.now().borrow().clone();
     let profiles = server.profiles.state().borrow().clone();
     let components = server.backend.components().state().borrow().clone();
+    let tasks = server.backend.tasks().state().borrow().clone();
     for event in [
         Event::Queue(now.queue),
         Event::Tabs(now.tabs),
         Event::Status(now.status),
         Event::Components(components),
+        Event::Tasks(tasks),
         Event::Preferences(now.preferences),
         // Last: it says whether the window may show anything
         Event::Profiles(profiles),

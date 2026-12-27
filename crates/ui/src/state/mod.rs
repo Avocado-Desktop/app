@@ -7,6 +7,7 @@ mod position;
 mod prefs;
 mod profiles;
 mod router;
+mod tasks;
 
 use gpui_kit::{App, AppContext, Entity, Global, SharedString};
 
@@ -18,6 +19,7 @@ pub use position::{PagePosition, Position, Restored};
 pub use prefs::{Prefs, START_PAGES, WindowSize, page_name, place_of};
 pub use profiles::{Profiles, ProfilesEvent, request};
 pub use router::{EXPLORE, LIBRARY, Place, Router, Visit};
+pub use tasks::{TaskFinished, Tasks};
 
 use crate::net::Api;
 
@@ -28,6 +30,7 @@ pub struct Stores {
     pub player: Entity<Player>,
     pub library: Entity<Library>,
     pub components: Entity<Components>,
+    pub tasks: Entity<Tasks>,
     pub notices: Entity<Notices>,
     pub prefs: Entity<Prefs>,
     pub profiles: Entity<Profiles>,
@@ -44,6 +47,7 @@ impl Stores {
             player: cx.new(|cx| Player::new(api.clone(), cx)),
             library: cx.new(|_| Library::new(ratings)),
             components: cx.new(|_| Components::default()),
+            tasks: cx.new(|_| Tasks::default()),
             notices: cx.new(|_| Notices::default()),
             prefs: cx.new(|_| prefs),
             profiles: cx.new(|_| Profiles::new(restored.profiles.clone())),

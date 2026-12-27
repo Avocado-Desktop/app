@@ -18,11 +18,19 @@ fn column<T: rusqlite::types::FromSql, C: FromIterator<T>>(connection: &Connecti
 
 impl Store {
     /// Reads from the profile. Failing would mean that the file is broken.
-    fn read<T: Default>(&self, act: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> T {
+    pub(super) fn read<T: Default>(&self, act: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> T {
         act(&self.profile()).inspect_err(|error| tracing::error!("Reading the library: {error}")).unwrap_or_default()
     }
     /// All of it happens, or none.
     fn change(&self, act: impl FnOnce(&Transaction) -> rusqlite::Result<bool>) -> bool {
+        let changed = self.transact(act);
+        if let Err(error) = self.read_marks() {
+            tracing::error!("Reading the library: {error}");
+        }
+        changed
+    }
+    /// The same for what leaves the marks alone.
+    pub(super) fn transact(&self, act: impl FnOnce(&Transaction) -> rusqlite::Result<bool>) -> bool {
         let changed = (|| {
             let mut profile = self.profile();
             let change = profile.transaction()?;
@@ -30,9 +38,6 @@ impl Store {
             change.commit()?;
             Ok::<_, rusqlite::Error>(changed)
         })();
-        if let Err(error) = self.read_marks() {
-            tracing::error!("Reading the library: {error}");
-        }
         changed.inspect_err(|error| tracing::error!("Changing the library: {error}")).unwrap_or_default()
     }
     pub(super) fn read_marks(&self) -> rusqlite::Result<()> {

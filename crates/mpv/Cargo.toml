@@ -1,0 +1,18 @@
+[package]
+name = "avocado-mpv"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+libloading.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+avocado-testkit.workspace = true

@@ -1,7 +1,7 @@
 //! What is playing, large, beside the queue, lyrics and related songs.
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
-use avocado_daemon::protocol::{Command, ProfileKind};
+use avocado_daemon::protocol::{Command, ProfileKind, Shape};
 use avocado_innertube::{Endpoint, LyricsData, Renderer, TabRenderer};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
@@ -113,10 +113,10 @@ impl PlayerPage {
             self.switched = None;
         }
         let player = stores(cx).player.read(cx);
-        let wanted = self.open && self.wants_video(cx) && player.status().video.is_some();
+        let size = player.status().video.filter(|_| self.open && self.wants_video(cx)).map(|Shape { width, height }| (width, height));
         self.video = match (&self.song, self.video.take()) {
-            (Some(song), None) if wanted => Some(cx.new(|cx| Video::new(song, cx))),
-            (_, video) => video.filter(|_| wanted),
+            (Some(song), None) => size.map(|size| cx.new(|cx| Video::new(song, size, cx))),
+            (_, video) => video.filter(|_| size.is_some()),
         };
         if self.open && self.song.is_some() {
             if stores(cx).player.read(cx).tabs().is_empty() {
@@ -216,7 +216,7 @@ impl PlayerPage {
         let player = stores.player.read(cx);
         let there = player.status().video.is_some();
         let on = there && self.wants_video(cx);
-        let failed = self.video.as_ref().is_some_and(|video| video.read(cx).has_failed());
+        let problem = self.video.as_ref().and_then(|video| video.read(cx).problem());
         let theme = cx.theme();
         // Slides over, but only when somebody moves it
         let chosen = div().absolute().top_0().bottom_0().w(u(SIDE)).rounded_full().bg(theme.secondary_active);
@@ -264,12 +264,11 @@ impl PlayerPage {
                         this.follow(cx);
                     }))
             });
-        let problem = failed.then(|| {
-            let text = "The video couldn’t be loaded.";
+        let height = VIDEO_ROW + if problem.is_some() { 28. } else { 0. };
+        let problem = problem.map(|text| {
             let told = div().id("video-problem").test_support().role(Role::Status).aria_label(text);
             told.text_color(theme.muted_foreground).child(text)
         });
-        let height = VIDEO_ROW + if failed { 28. } else { 0. };
         let row = div().flex().flex_col().flex_none().items_center().gap_2().h(u(height)).text_sm().child(switch).children(problem);
         Some((row.into_any_element(), height))
     }

@@ -1,11 +1,11 @@
 //! The window's side of the connection.
-use std::{ops::Range, time::Duration};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures::{SinkExt, StreamExt};
 use reqwest::{
     StatusCode,
-    header::{AUTHORIZATION, HeaderMap, HeaderValue, RANGE},
+    header::{AUTHORIZATION, CONTENT_RANGE, HeaderMap, HeaderValue, RANGE},
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -121,28 +121,15 @@ impl Client {
         }
         Ok(Some(response.error_for_status()?.json().await?))
     }
-    /// A part of the video of a song.
-    pub async fn video(&self, video_id: &str, part: Range<u64>) -> Result<Vec<u8>> {
+    /// The part of a song's video that starts at `at`, with as much as is sent at once but no more than `len`. And how long all of it is.
+    pub async fn video(&self, video_id: &str, at: u64, len: u64) -> Result<(Vec<u8>, u64)> {
         let mut url = self.url("/video")?;
         url.query_pairs_mut().append_pair("id", video_id);
-        let mut bytes = Vec::new();
-        // It may be sent in smaller ones
-        loop {
-            let at = part.start + bytes.len() as u64;
-            if at >= part.end {
-                return Ok(bytes);
-            }
-            let request = self.http.get(url.clone()).header(RANGE, format!("bytes={at}-{}", part.end - 1));
-            let response = request.send().await?;
-            if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-                return Ok(bytes);
-            }
-            let more = response.error_for_status()?.bytes().await?;
-            if more.is_empty() {
-                bail!("nothing of the video came");
-            }
-            bytes.extend(more);
-        }
+        let request = self.http.get(url).header(RANGE, format!("bytes={at}-{}", at + len.max(1) - 1));
+        let response = request.send().await?.error_for_status()?;
+        let total = response.headers().get(CONTENT_RANGE).and_then(|range| range.to_str().ok()?.rsplit_once('/')?.1.parse().ok());
+        let total = total.context("nobody knows how long the video is")?;
+        Ok((response.bytes().await?.into(), total))
     }
     /// A file, such as a cover, by its path.
     pub async fn file(&self, path: &str) -> Result<(u16, Vec<u8>)> {

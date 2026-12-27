@@ -6,8 +6,8 @@
 cargo run -p avocado --release
 ```
 
-Building needs a recent Rust, a C++ compiler and, on Linux, the development files of ALSA, fontconfig, Wayland, X11 and xkbcommon.
-With `nasm` installed, videos take half the work to decode.
+Building needs a recent Rust and, on Linux, the development files of ALSA, fontconfig, Wayland, X11 and xkbcommon.
+Playing and testing videos needs libmpv 2 (part of the package `mpv`, or `libmpv2` on Debian and Ubuntu).
 
 ## How it works
 
@@ -22,6 +22,7 @@ Avocado works the same way, so anything that speaks that format (InnerTube) can 
 | `crates/daemon` | The background process: library, database, components, queue, playback, tray, media controls |
 | `crates/innertube` | The format's types, and a client for YouTube Music's pages, ported from [YouTube.js](https://ytjs.dev) (MIT) |
 | `crates/library` | Draws the pages of a library that is kept here, in YouTube Music's format |
+| `crates/mpv` | Plays videos with libmpv, in step with the sound |
 | `crates/testkit` | For tests only: a music service with invented songs, also as an OpenSubsonic server. It isn't part of the program |
 
 A renderer the app doesn't know shows up as a dashed box with its name; to support it, add its type in
@@ -29,9 +30,12 @@ A renderer the app doesn't know shows up as a dashed box with its name; to suppo
 
 ## Videos
 
-The component also says where a song's video is: H.264 in fragmented MP4, without sound. The background process passes on the parts that the
-window asks for (`/video`). The window finds them with the index at the start of the file, decodes them with OpenH264 on a thread of its own, and draws
-each frame as a picture once the sound gets there. All of that is in `crates/ui/src/video`.
+The component also says where a song's video is, without its sound. The background process passes on the parts that the window asks for
+(`/video`), and libmpv plays them in the window's process. The sound sets the pace: `crates/mpv` compares the picture with it 20 times a
+second, plays a little faster or slower to stay with it, and jumps when they are far apart. libmpv decodes on the graphics card if it can.
+
+libmpv isn't linked but loaded when the first video starts. It brings some 200 libraries along, which would slow down every start. That crate is
+also the only one with `unsafe` code.
 
 ## Components
 

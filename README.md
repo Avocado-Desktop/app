@@ -50,7 +50,7 @@ cd avocado
 cargo run -p avocado --release
 ```
 
-If the build complains about a missing library, [Development](docs/development.md) lists what it needs.
+Install [mpv](https://mpv.io) too if you want to watch videos. If the build complains about a missing library, [Development](docs/development.md) lists what it needs.
 
 ## Coming up
 

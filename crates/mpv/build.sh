@@ -30,6 +30,11 @@ cp -r "$work/src/fast_float/." "$work/src/libplacebo/3rdparty/fast_float/"
 mkdir -p "$work/src/libplacebo/3rdparty/Vulkan-Headers"
 cp -r "$work/src/vulkan-headers/." "$work/src/libplacebo/3rdparty/Vulkan-Headers/"
 
+# Scripts expect it there, but Nix builds where it isn't
+if ! [[ -e /usr/bin/env ]]; then
+    grep -rlIZ '^#! */usr/bin/env ' "$work/src" | xargs -0 -r sed -i "1s|^#! */usr/bin/env |#!$(command -v env) |"
+fi
+
 # Nothing of the system but its C library
 export PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig PKG_CONFIG_PATH=
 export CFLAGS="-O2 -fPIC -ffunction-sections -fdata-sections -fvisibility=hidden"

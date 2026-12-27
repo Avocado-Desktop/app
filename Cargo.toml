@@ -30,7 +30,6 @@ futures = "0.3"
 gpui-kit = "1.1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ksni = "0.4"
-libloading = "0.8"
 md-5 = "0.11"
 sha1 = "0.11"
 cookie = "0.18"

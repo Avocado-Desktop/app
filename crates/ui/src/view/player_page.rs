@@ -216,7 +216,7 @@ impl PlayerPage {
         let player = stores.player.read(cx);
         let there = player.status().video.is_some();
         let on = there && self.wants_video(cx);
-        let problem = self.video.as_ref().and_then(|video| video.read(cx).problem());
+        let failed = self.video.as_ref().is_some_and(|video| video.read(cx).has_failed());
         let theme = cx.theme();
         // Slides over, but only when somebody moves it
         let chosen = div().absolute().top_0().bottom_0().w(u(SIDE)).rounded_full().bg(theme.secondary_active);
@@ -264,8 +264,9 @@ impl PlayerPage {
                         this.follow(cx);
                     }))
             });
-        let height = VIDEO_ROW + if problem.is_some() { 28. } else { 0. };
-        let problem = problem.map(|text| {
+        let height = VIDEO_ROW + if failed { 28. } else { 0. };
+        let problem = failed.then(|| {
+            let text = "The video couldn’t be loaded.";
             let told = div().id("video-problem").test_support().role(Role::Status).aria_label(text);
             told.text_color(theme.muted_foreground).child(text)
         });

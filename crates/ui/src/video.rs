@@ -36,7 +36,7 @@ pub struct Screen {
 struct State {
     /// Has yet to be shown. One that comes too late for that is replaced by the next.
     frame: Option<Arc<RenderImage>>,
-    problem: Option<&'static str>,
+    failed: bool,
 }
 impl Screen {
     fn state(&self) -> MutexGuard<'_, State> {
@@ -44,11 +44,7 @@ impl Screen {
     }
     fn fail(&self, error: &Error) {
         tracing::warn!("A video can't be shown: {error}");
-        self.state().problem.get_or_insert(match error {
-            Error::Missing => "Install mpv to watch videos.",
-            Error::Version => "Videos need a newer version of mpv.",
-            _ => "The video couldn’t be loaded.",
-        });
+        self.state().failed = true;
         self.changed.notify_one();
     }
 }
@@ -80,8 +76,8 @@ impl Reel {
     pub fn frame(&self) -> Option<Arc<RenderImage>> {
         mem::take(&mut self.screen.state().frame)
     }
-    pub fn problem(&self) -> Option<&'static str> {
-        self.screen.state().problem
+    pub fn has_failed(&self) -> bool {
+        self.screen.state().failed
     }
 }
 

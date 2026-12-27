@@ -14,7 +14,7 @@ pub struct Video {
     shown: Option<Arc<RenderImage>>,
     /// To be removed from the graphics card.
     old: Vec<Arc<RenderImage>>,
-    problem: Option<&'static str>,
+    failed: bool,
     _frames: Task<()>,
 }
 fn pace(cx: &App) -> Pace {
@@ -32,7 +32,7 @@ impl Video {
         cx.on_release(|this, cx| this.old.drain(..).chain(this.shown.take()).for_each(|image| cx.drop_image(image, None))).detach();
         let reel = Reel::start(stores(cx).api.clone(), video_id, size, pace(cx));
         let reel = reel.inspect_err(|error| tracing::warn!("A video can't be shown: {error}")).ok();
-        let problem = reel.is_none().then_some("The video couldn’t be loaded.");
+        let failed = reel.is_none();
         let screen = reel.as_ref().map(|reel| reel.screen().clone());
         let frames = cx.spawn(async move |this, cx| {
             let Some(screen) = screen else { return };
@@ -43,20 +43,19 @@ impl Video {
                 }
             }
         });
-        Self { reel, shown: None, old: vec![], problem, _frames: frames }
+        Self { reel, shown: None, old: vec![], failed, _frames: frames }
     }
     /// There is a frame to look at.
     pub fn is_shown(&self) -> bool {
         self.shown.is_some()
     }
-    /// Why there is none.
-    pub fn problem(&self) -> Option<&'static str> {
-        self.problem
+    pub fn has_failed(&self) -> bool {
+        self.failed
     }
     fn look(&mut self, cx: &mut Context<Self>) {
         let Some(reel) = &self.reel else { return };
-        self.problem = reel.problem();
-        if self.problem.is_some() {
+        self.failed = reel.has_failed();
+        if self.failed {
             self.reel = None;
             self.old.extend(self.shown.take());
         } else if let Some(frame) = reel.frame() {

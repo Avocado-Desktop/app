@@ -7,7 +7,16 @@ cargo run -p avocado --release
 ```
 
 Building needs a recent Rust and, on Linux, the development files of ALSA, fontconfig, Wayland, X11 and xkbcommon.
-Playing and testing videos needs libmpv 2 (part of the package `mpv`, or `libmpv2` on Debian and Ubuntu).
+
+Videos are played by libmpv, which the first build downloads, builds and puts into the program. That takes a minute or two and needs Bash, curl,
+a C and C++ compiler, make, Meson, Ninja, NASM, pkg-config, and Python with Jinja2:
+
+```sh
+# Arch
+sudo pacman -S --needed base-devel curl meson nasm python-jinja
+# Debian and Ubuntu
+sudo apt install build-essential curl meson nasm pkg-config python3-jinja2 xz-utils
+```
 
 ## How it works
 
@@ -32,10 +41,11 @@ A renderer the app doesn't know shows up as a dashed box with its name; to suppo
 
 The component also says where a song's video is, without its sound. The background process passes on the parts that the window asks for
 (`/video`), and libmpv plays them in the window's process. The sound sets the pace: `crates/mpv` compares the picture with it 20 times a
-second, plays a little faster or slower to stay with it, and jumps when they are far apart. libmpv decodes on the graphics card if it can.
+second, plays a little faster or slower to stay with it, and jumps when they are far apart.
 
-libmpv isn't linked but loaded when the first video starts. It brings some 200 libraries along, which would slow down every start. That crate is
-also the only one with `unsafe` code.
+`crates/mpv/build.sh` builds libmpv with nothing but MP4, H.264 and drawing into memory, which is a small part of what a distribution's
+has. The result is in `target/libmpv`, for all kinds of builds. To play more, enable it in that script. To update something, change its
+line in `sources.txt`. That crate is also the only one with `unsafe` code.
 
 ## Components
 

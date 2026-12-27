@@ -18,14 +18,10 @@ use std::{
 };
 
 pub use stream::Source;
-use sys::{Api, Handle, RenderContext, RenderParam};
+use sys::{Handle, RenderContext, RenderParam};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("libmpv is not installed")]
-    Missing,
-    #[error("this version of libmpv is not supported")]
-    Version,
     #[error("libmpv: {0} failed ({1})")]
     Refused(&'static str, i32),
     #[error("the video can't be read")]
@@ -98,13 +94,9 @@ const OPTIONS: &[(&str, &str)] = &[
     ("audio", "no"),
     ("sid", "no"),
     ("vo", "libmpv"),
-    // On the graphics card if it can. The pictures come back from there, since they are drawn by others
-    ("hwdec", "auto-copy"),
-    // Into other colours, not another size. Spreading that over all processors only costs more, and the other converter is too dark
-    ("sws-allow-zimg", "yes"),
-    ("zimg-threads", "1"),
-    ("zimg-fast", "yes"),
-    ("zimg-dither", "no"),
+    // Into other colours, not another size. The fast way makes everything darker
+    ("sws-scaler", "bilinear"),
+    ("sws-fast", "no"),
     ("hr-seek", "yes"),
     ("keep-open", "yes"),
     ("keep-open-pause", "no"),
@@ -180,7 +172,7 @@ fn text(text: &str) -> CString {
 
 /// Until the end of the player.
 fn play(shared: &Shared, size: (u32, u32)) -> Result<(), Error> {
-    let core = Core::new(sys::api()?)?;
+    let core = Core::new()?;
     for (name, value) in OPTIONS {
         // Some builds leave parts out, and options with them
         if let Err(error) = core.set_option(name, value) {
@@ -192,11 +184,11 @@ fn play(shared: &Shared, size: (u32, u32)) -> Result<(), Error> {
     core.set_option("pause", if shared.pace().moving { "no" } else { "yes" })?;
     // SAFETY: the handle is alive
     unsafe {
-        (core.api.request_log_messages)(core.handle, c"warn".as_ptr());
-        check("start", (core.api.initialize)(core.handle))?;
+        sys::mpv_request_log_messages(core.handle, c"warn".as_ptr());
+        check("start", sys::mpv_initialize(core.handle))?;
         // SAFETY: `shared` outlives the core, which is the last to use it
         let user = ptr::from_ref(&shared.source).cast_mut().cast();
-        check("reading", (core.api.stream_cb_add_ro)(core.handle, c"avocado".as_ptr(), user, stream::open))?;
+        check("reading", sys::mpv_stream_cb_add_ro(core.handle, c"avocado".as_ptr(), user, stream::open))?;
     }
     let screen = Screen::new(&core)?;
     thread::scope(|scope| {
@@ -284,57 +276,56 @@ enum Happened {
 
 /// A player of libmpv.
 struct Core {
-    api: &'static Api,
     handle: *mut Handle,
 }
 impl Core {
-    fn new(api: &'static Api) -> Result<Self, Error> {
+    fn new() -> Result<Self, Error> {
         // SAFETY: takes nothing
-        let handle = unsafe { (api.create)() };
+        let handle = unsafe { sys::mpv_create() };
         if handle.is_null() {
             return Err(Error::Refused("creation", 0));
         }
-        Ok(Self { api, handle })
+        Ok(Self { handle })
     }
     fn set_option(&self, name: &str, value: &str) -> Result<(), Error> {
         let (name, value) = (text(name), text(value));
         // SAFETY: both live until it returns, and it copies them
-        check("an option", unsafe { (self.api.set_option_string)(self.handle, name.as_ptr(), value.as_ptr()) })
+        check("an option", unsafe { sys::mpv_set_option_string(self.handle, name.as_ptr(), value.as_ptr()) })
     }
     fn command(&self, words: &[&str]) -> Result<(), Error> {
         let words: Vec<_> = words.iter().map(|word| text(word)).collect();
         let mut words: Vec<_> = words.iter().map(|word| word.as_ptr()).chain([ptr::null()]).collect();
         // SAFETY: a list that ends with null, as it has to
-        check("a command", unsafe { (self.api.command)(self.handle, words.as_mut_ptr()) })
+        check("a command", unsafe { sys::mpv_command(self.handle, words.as_mut_ptr()) })
     }
     fn set_flag(&self, name: &str, on: bool) -> Result<(), Error> {
         let (name, mut value) = (text(name), c_int::from(on));
         // SAFETY: this format is an int
-        check("a flag", unsafe { (self.api.set_property)(self.handle, name.as_ptr(), sys::FORMAT_FLAG, ptr::from_mut(&mut value).cast()) })
+        check("a flag", unsafe { sys::mpv_set_property(self.handle, name.as_ptr(), sys::FORMAT_FLAG, ptr::from_mut(&mut value).cast()) })
     }
     fn set_number(&self, name: &str, mut value: f64) -> Result<(), Error> {
         let name = text(name);
         // SAFETY: this format is a double
         check("a number", unsafe {
-            (self.api.set_property)(self.handle, name.as_ptr(), sys::FORMAT_DOUBLE, ptr::from_mut(&mut value).cast())
+            sys::mpv_set_property(self.handle, name.as_ptr(), sys::FORMAT_DOUBLE, ptr::from_mut(&mut value).cast())
         })
     }
     fn number(&self, name: &str) -> Option<f64> {
         let (name, mut value) = (text(name), 0f64);
         // SAFETY: this format is a double
-        let code = unsafe { (self.api.get_property)(self.handle, name.as_ptr(), sys::FORMAT_DOUBLE, ptr::from_mut(&mut value).cast()) };
+        let code = unsafe { sys::mpv_get_property(self.handle, name.as_ptr(), sys::FORMAT_DOUBLE, ptr::from_mut(&mut value).cast()) };
         (code >= 0 && value.is_finite()).then_some(value)
     }
     fn flag(&self, name: &str) -> bool {
         let (name, mut value) = (text(name), 0 as c_int);
         // SAFETY: this format is an int
-        let code = unsafe { (self.api.get_property)(self.handle, name.as_ptr(), sys::FORMAT_FLAG, ptr::from_mut(&mut value).cast()) };
+        let code = unsafe { sys::mpv_get_property(self.handle, name.as_ptr(), sys::FORMAT_FLAG, ptr::from_mut(&mut value).cast()) };
         code >= 0 && value != 0
     }
     fn next_event(&self, wait: Duration) -> Result<Happened, Error> {
         // SAFETY: only this thread waits for events. Each is there until the next call, and its data has the type that goes with its id
         unsafe {
-            let event = &*(self.api.wait_event)(self.handle, wait.as_secs_f64());
+            let event = &*sys::mpv_wait_event(self.handle, wait.as_secs_f64());
             match event.id {
                 sys::EVENT_SHUTDOWN => return Err(Error::Unreadable),
                 sys::EVENT_PLAYBACK_RESTART => return Ok(Happened::Arrived),
@@ -357,7 +348,7 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         // SAFETY: nothing uses it any more. `Screen` borrows this, so it is gone
-        unsafe { (self.api.terminate_destroy)(self.handle) };
+        unsafe { sys::mpv_terminate_destroy(self.handle) };
     }
 }
 
@@ -387,7 +378,8 @@ impl Signal {
 
 /// Where libmpv draws.
 struct Screen<'a> {
-    core: &'a Core,
+    /// Has to stay for as long as this does.
+    _core: &'a Core,
     context: *mut RenderContext,
     signal: Box<Signal>,
 }
@@ -403,11 +395,11 @@ impl<'a> Screen<'a> {
         let mut context = ptr::null_mut();
         let mut params = [param(sys::RENDER_API_TYPE, c"sw".as_ptr().cast_mut()), END];
         // SAFETY: a list that ends as it has to, with the type of data that goes with each entry
-        check("drawing", unsafe { (core.api.render_context_create)(&mut context, core.handle, params.as_mut_ptr()) })?;
-        let screen = Self { core, context, signal: Box::default() };
+        check("drawing", unsafe { sys::mpv_render_context_create(&mut context, core.handle, params.as_mut_ptr()) })?;
+        let screen = Self { _core: core, context, signal: Box::default() };
         let signal = ptr::from_ref(&*screen.signal).cast_mut().cast();
         // SAFETY: see `raise`
-        unsafe { (core.api.render_context_set_update_callback)(context, Some(raise), signal) };
+        unsafe { sys::mpv_render_context_set_update_callback(context, Some(raise), signal) };
         Ok(screen)
     }
     fn draw(&self, (width, height): (u32, u32), shared: &Shared) -> Result<(), Error> {
@@ -415,7 +407,7 @@ impl<'a> Screen<'a> {
         let mut stride = width as usize * 4;
         while self.signal.wait() {
             // SAFETY: the only thread that draws
-            if unsafe { (self.core.api.render_context_update)(self.context) } & sys::RENDER_UPDATE_FRAME == 0 {
+            if unsafe { sys::mpv_render_context_update(self.context) } & sys::RENDER_UPDATE_FRAME == 0 {
                 continue;
             }
             let mut pixels = vec![0u8; stride * height as usize];
@@ -427,7 +419,7 @@ impl<'a> Screen<'a> {
                 END,
             ];
             // SAFETY: the same, and the pixels take as much room as size, format and stride say. Waits until the picture is due
-            check("drawing", unsafe { (self.core.api.render_context_render)(self.context, params.as_mut_ptr()) })?;
+            check("drawing", unsafe { sys::mpv_render_context_render(self.context, params.as_mut_ptr()) })?;
             pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[3] = 255);
             shared.drawn.store(true, Ordering::Relaxed);
             if !shared.has_ended() {
@@ -440,7 +432,7 @@ impl<'a> Screen<'a> {
 impl Drop for Screen<'_> {
     fn drop(&mut self) {
         // SAFETY: nobody draws any more, and the core is still there
-        unsafe { (self.core.api.render_context_free)(self.context) };
+        unsafe { sys::mpv_render_context_free(self.context) };
     }
 }
 const END: RenderParam = RenderParam { kind: 0, data: ptr::null_mut() };

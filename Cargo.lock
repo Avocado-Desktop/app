@@ -840,7 +840,6 @@ name = "avocado-mpv"
 version = "0.1.0"
 dependencies = [
  "avocado-testkit",
- "libloading",
  "thiserror 2.0.24",
  "tracing",
 ]

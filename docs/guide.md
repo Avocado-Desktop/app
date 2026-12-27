@@ -99,7 +99,7 @@ can switch at any moment. That counts for the current song only. Songs start wit
 It works for music videos, live recordings, uploads and video podcasts. For plain songs it is greyed out, as their video on YouTube is
 a still picture of the cover. Music servers have no videos here.
 
-Videos come in up to 720p, which is some 5 to 15 MB a minute. They are downloaded only while the player page is open, a few seconds ahead, and aren't kept.
+Videos come in up to 720p, which is some 5 to 15 MB a minute. They are downloaded while the player page is open, a little ahead of what you see. See [Kept songs and videos](#kept-songs-and-videos).
 
 ## Lyrics
 

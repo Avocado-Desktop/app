@@ -1,9 +1,10 @@
 //! An open profile. Answers requests in the InnerTube format: from the server, from what is remembered of it, or from the
 //! listener's library.
 use std::{
+    collections::HashSet,
     io::{self, Read, Seek, SeekFrom},
     sync::{
-        Arc,
+        Arc, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     },
     time::Duration,
@@ -88,6 +89,8 @@ pub struct Session {
     reporting: Mutex<()>,
     /// Whether a play got into the account's history was looked up, which once is enough for.
     checked: AtomicBool,
+    /// Playlists of the account that were deleted since the profile was opened.
+    deleted: std::sync::Mutex<HashSet<String>>,
 }
 /// Plays are reported blindly otherwise. Only for the log.
 async fn check_history(google: Arc<YouTubeMusic>, video_id: String) {
@@ -120,8 +123,8 @@ impl Session {
         edits: broadcast::Sender<Edit>,
     ) -> Self {
         let local = Local::new(server.clone(), account.clone(), store.clone());
-        let (offline, signed_out, asking, reporting, checked) = Default::default();
-        Self { id, server, account, google: None, store, local, edits, offline, signed_out, asking, reporting, checked }
+        let (offline, signed_out, asking, reporting, checked, deleted) = Default::default();
+        Self { id, server, account, google: None, store, local, edits, offline, signed_out, asking, reporting, checked, deleted }
     }
     pub fn account(&self) -> Option<&Arc<Subsonic>> {
         self.account.as_ref()
@@ -231,6 +234,7 @@ impl Session {
             return Reply::failure(404, "There is no such endpoint.", "NOT_FOUND");
         }
         let edit = edit_of(endpoint, &body);
+        let deleted = body.get("playlistId").and_then(Value::as_str).filter(|_| endpoint == "playlist/delete").map(str::to_owned);
         let page = body.get("browseId").and_then(Value::as_str).filter(|_| endpoint == "browse").map(str::to_owned);
         let made = match &self.google {
             Some(_) => None,
@@ -252,6 +256,16 @@ impl Session {
         };
         if self.account.is_some() && reply.is_ok() {
             overlay::leave_out(&mut reply.json);
+        }
+        if self.google.is_some() && reply.is_ok() {
+            if edit == Some(Edit::Playlists) {
+                self.store.expire_pages();
+            }
+            let mut gone = self.deleted.lock().unwrap_or_else(PoisonError::into_inner);
+            gone.extend(deleted.map(|id| id.strip_prefix("VL").unwrap_or(&id).to_owned()));
+            if !gone.is_empty() {
+                overlay::without_playlists(&mut reply.json, &gone);
+            }
         }
         if let Some(edit) = edit.filter(|_| reply.is_ok()) {
             self.tell(edit);

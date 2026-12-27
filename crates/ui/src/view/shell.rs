@@ -96,12 +96,13 @@ impl Shell {
         cx.observe(&stores.notices, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.library, |this, _, cx| this.remember(cx)).detach();
         cx.subscribe(&stores.library, |this, _, event, cx| match event {
-            LibraryEvent::Edited => this.refresh(cx),
+            LibraryEvent::Edited => this.refresh(false, cx),
+            LibraryEvent::PlaylistDeleted => this.refresh(true, cx),
         })
         .detach();
         cx.subscribe_in(&stores.player, window, |this, _, event, window, cx| this.on_player(event, window, cx)).detach();
         // Songs may have got their names
-        cx.subscribe(&stores.tasks, |this, _, _: &TaskFinished, cx| this.refresh(cx)).detach();
+        cx.subscribe(&stores.tasks, |this, _, _: &TaskFinished, cx| this.refresh(false, cx)).detach();
         cx.observe(&stores.profiles, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&stores.profiles, window, |this, _, event, window, cx| this.on_profiles(event, window, cx)).detach();
         let Restored { position, page, .. } = restored;
@@ -316,19 +317,19 @@ impl Shell {
         self.remember(cx);
     }
     /// Something in the library changed: refetch in place, without losing the place in the page.
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn refresh(&mut self, with_home: bool, cx: &mut Context<Self>) {
         if is_covered(cx) {
             return;
         }
         let router = stores(cx).router.read(cx);
         let visit = router.visit();
         let home = router.place().is_home();
-        // Home is long and doesn't depend on ratings; refetching would throw away its loaded shelves
-        let keeps = |other| other == visit || Some(other) == self.shown || router.was_home(other);
+        // Home is long and doesn't depend on most edits; refetching would throw away its loaded shelves
+        let keeps = |other| other == visit || Some(other) == self.shown || !with_home && router.was_home(other);
         self.pages.retain(|kept| keeps(kept.visit));
         self.earlier.retain(|page| keeps(page.visit));
         self.remember(cx);
-        if !home {
+        if with_home || !home {
             self.load(self.page(visit).is_some(), cx);
         }
     }

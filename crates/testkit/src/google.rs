@@ -78,8 +78,21 @@ impl Respond for Answers {
             }
             "/youtubei/v1/browse" if known => {
                 let whose = body["context"]["user"]["onBehalfOfUser"].as_str().unwrap_or("mira").to_owned();
-                ok(json!({ "page": format!("{} of {whose}", body["browseId"].as_str().unwrap_or_default()) }))
+                let playlist = json!({ "musicTwoRowItemRenderer": {
+                    "title": { "runs": [{ "text": "Rain on Home" }] },
+                    "navigationEndpoint": { "browseEndpoint": { "browseId": "VLPL1" } },
+                } });
+                let shelf = json!({ "musicCarouselShelfRenderer": {
+                    "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Yours" }] } } },
+                    "contents": [playlist],
+                } });
+                ok(json!({
+                    "page": format!("{} of {whose}", body["browseId"].as_str().unwrap_or_default()),
+                    "contents": { "sectionListRenderer": { "contents": [shelf] } },
+                }))
             }
+            // It goes on being listed, as it can at YouTube
+            "/youtubei/v1/playlist/delete" if known => ok(json!({})),
             "/youtubei/v1/like/like" if known => {
                 state.likes += 1;
                 ok(json!({ "status": "STATUS_SUCCEEDED" }))

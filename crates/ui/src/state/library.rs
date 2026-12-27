@@ -10,6 +10,8 @@ use crate::actions::dispatch;
 pub enum LibraryEvent {
     /// Pages show something else now.
     Edited,
+    /// All of them, since a playlist can be on any.
+    PlaylistDeleted,
 }
 
 /// By video id.
@@ -107,7 +109,8 @@ impl Library {
             let _ = this.update(cx, |this, cx| {
                 match &answer {
                     Ok(_) => {
-                        cx.emit(LibraryEvent::Edited);
+                        let deleted = endpoint == "playlist/delete";
+                        cx.emit(if deleted { LibraryEvent::PlaylistDeleted } else { LibraryEvent::Edited });
                         if !success.is_empty() {
                             toast(success, cx);
                         }

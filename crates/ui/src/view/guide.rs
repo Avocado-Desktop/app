@@ -69,7 +69,7 @@ impl Guide {
         cx.observe(&stores.player, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.prefs, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&stores.library, |this, _, event, cx| match event {
-            LibraryEvent::Edited => this.load(cx),
+            LibraryEvent::Edited | LibraryEvent::PlaylistDeleted => this.load(cx),
         })
         .detach();
         cx.subscribe(&stores.profiles, |this, _, event, cx| match event {

@@ -53,6 +53,11 @@ impl Store {
         });
     }
 
+    /// Has what the listener's pages show asked for again. They stay for when that fails.
+    pub fn expire_pages(&self) {
+        self.on(Shelf::Personal, |connection| connection.execute("UPDATE page SET stored = 0", []));
+    }
+
     #[cfg(test)]
     pub fn age_pages(&self, by: Duration) {
         for shelf in [Shelf::Shared, Shelf::Personal] {

@@ -274,3 +274,15 @@ async fn an_account_needs_no_list_of_channels() {
     site.window.until("the account", |window| window.profiles.account.as_deref() == Some("Mira O.")).await;
     assert_eq!(site.page("FEmusic_home").await.unwrap(), "FEmusic_home of mira");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_playlist_is_gone_at_once() {
+    let site = Trial::new(Some(Keyring::in_memory())).await;
+    site.google.hand_over("1");
+    site.ask(ProfileRequest::OpenGoogle).await.unwrap();
+    site.connect(0, "Mira", None).await.unwrap();
+    let guide = async || site.post("guide", json!({})).await.unwrap().to_string();
+    assert!(guide().await.contains("Rainy days"));
+    site.post("playlist/delete", json!({ "playlistId": "PL1" })).await.unwrap();
+    assert!(!guide().await.contains("Rainy days"));
+}

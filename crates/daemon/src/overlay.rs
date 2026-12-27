@@ -1,5 +1,7 @@
 //! A server that nobody is signed in to answers as if nothing were liked, and with prompts to sign in. For a library that is kept
 //! here, its answers get the listener's own marks, and buttons that work.
+use std::collections::HashSet;
+
 use avocado_library::{
     LikeStatus, Marks,
     build::menus::{like_button, like_item, save_item, save_toggle, subscribe_endpoints, subscribe_item},
@@ -38,6 +40,28 @@ fn cannot_be_done(item: &Value) -> bool {
     let toggle = item.get("toggleButtonRenderer").or_else(|| item.get("toggleMenuServiceItemRenderer"));
     let list = toggle.and_then(|toggle| text(toggle, "/defaultServiceEndpoint/likeEndpoint/target/playlistId"));
     list.is_some_and(|id| id.starts_with("PL"))
+}
+
+/// Takes out playlists that were deleted. YouTube may go on listing them for a while.
+pub fn without_playlists(answer: &mut Value, deleted: &HashSet<String>) {
+    match answer {
+        Value::Array(items) => {
+            items.retain(|item| !playlist_of(item).is_some_and(|id| deleted.contains(id)));
+            items.iter_mut().for_each(|item| without_playlists(item, deleted));
+        }
+        Value::Object(fields) => fields.values_mut().for_each(|value| without_playlists(value, deleted)),
+        _ => {}
+    }
+}
+/// The playlist that an entry of a list stands for.
+fn playlist_of(item: &Value) -> Option<&str> {
+    if let Some(option) = item.get("playlistAddToOptionRenderer") {
+        return option.get("playlistId")?.as_str();
+    }
+    let places = ["/navigationEndpoint/browseEndpoint/browseId", "/title/runs/0/navigationEndpoint/browseEndpoint/browseId"];
+    let kinds = ["guideEntryRenderer", "musicTwoRowItemRenderer", "musicResponsiveListItemRenderer"];
+    let entry = kinds.iter().find_map(|kind| item.get(kind))?;
+    places.iter().find_map(|place| entry.pointer(place)?.as_str()?.strip_prefix("VL"))
 }
 
 struct Page<'a> {

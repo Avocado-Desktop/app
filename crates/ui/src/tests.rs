@@ -10,10 +10,10 @@ use avocado_daemon::{
     Options, Site,
     client::Client,
     instance::{Address, Paths},
-    protocol::{Component, ComponentState, ProfileRequest, StartPage, TaskState},
+    protocol::{Command, Component, ComponentState, ProfileRequest, StartPage, TaskState},
     serve,
 };
-use avocado_innertube::{LikeStatus, PageResponse, Renderer};
+use avocado_innertube::{LikeStatus, PageResponse, Renderer, WatchEndpoint};
 use avocado_testkit::{
     Catalog,
     google::Google,
@@ -215,6 +215,39 @@ async fn lyrics_follow_the_song(cx: &mut TestAppContext) {
     assert!(session.on_window(|window, _| is_current(window, 1)));
     session.until("the next line", |window, _| is_current(window, 2));
     assert!(session.on_window(|_, cx| stores(cx).player.read(cx).position()) >= next);
+}
+
+#[gpui_kit::test]
+async fn shows_the_video_of_a_song(cx: &mut TestAppContext) {
+    let mut session = Session::start(cx).await;
+    session.click("Play Kettle");
+    let video = |cx: &App| stores(cx).player.read(cx).status().video;
+    let is_on = |cx: &App| stores(cx).player.read(cx).preferences().video;
+    session.until("that it has one", |window, cx| video(cx).is_some() && shows(window, "Video"));
+    assert!(!session.on_window(|window, cx| is_on(cx) || shows(window, "Moving picture")));
+    session.click("Video");
+    session.until("the video", |window, _| shows(window, "Moving picture"));
+    let position = |cx: &App| stores(cx).player.read(cx).position();
+    session.on_window(|_, cx| stores(cx).player.clone().update(cx, |player, cx| player.seek(12., cx)));
+    session.until("a place further on", |window, cx| position(cx) > 12.2 && shows(window, "Moving picture"));
+
+    // Remembered for others, which may have none
+    session.on_window(|_, cx| crate::actions::send(Command::Next, cx));
+    session.until("the next song", |window, cx| {
+        let player = stores(cx).player.read(cx);
+        !player.is_waiting() && player.status().video.is_none() && !shows(window, "Moving picture")
+    });
+    session.click("Video");
+    assert!(session.on_window(|_, cx| is_on(cx)));
+    session.on_window(|_, cx| crate::actions::send(Command::Previous, cx));
+    session.until("the video again", |window, _| shows(window, "Moving picture"));
+    let broken = WatchEndpoint { video_id: Some("celmu9a2zqz".into()), ..Default::default() };
+    session.on_window(|_, cx| crate::actions::send(Command::Load(broken), cx));
+    session.until("an explanation, and the sound", |window, cx| {
+        shows(window, "The video couldn’t be loaded.") && !shows(window, "Moving picture") && stores(cx).player.read(cx).is_playing()
+    });
+    session.click("Video");
+    session.until("only the cover", |window, cx| !is_on(cx) && !shows(window, "Moving picture"));
 }
 
 #[gpui_kit::test]

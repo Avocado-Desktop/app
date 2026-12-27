@@ -6,7 +6,8 @@
 cargo run -p avocado --release
 ```
 
-Building needs a recent Rust and, on Linux, the development files of ALSA, fontconfig, Wayland, X11 and xkbcommon.
+Building needs a recent Rust, a C++ compiler and, on Linux, the development files of ALSA, fontconfig, Wayland, X11 and xkbcommon.
+With `nasm` installed, videos take half the work to decode.
 
 ## How it works
 
@@ -25,6 +26,12 @@ Avocado works the same way, so anything that speaks that format (InnerTube) can 
 
 A renderer the app doesn't know shows up as a dashed box with its name; to support it, add its type in
 `crates/innertube/src/renderer.rs` and draw it in `crates/ui/src/view/nodes.rs`.
+
+## Videos
+
+The component also says where a song's video is: H.264 in fragmented MP4, without sound. The background process passes on the parts that the
+window asks for (`/video`). The window finds them with the index at the start of the file, decodes them with OpenH264 on a thread of its own, and draws
+each frame as a picture once the sound gets there. All of that is in `crates/ui/src/video`.
 
 ## Components
 

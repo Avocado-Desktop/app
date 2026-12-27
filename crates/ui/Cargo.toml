@@ -20,6 +20,7 @@ futures.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
 moka.workspace = true
+openh264.workspace = true
 reqwest.workspace = true
 rust-embed.workspace = true
 serde.workspace = true

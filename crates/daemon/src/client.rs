@@ -1,11 +1,11 @@
 //! The window's side of the connection.
-use std::time::Duration;
+use std::{ops::Range, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures::{SinkExt, StreamExt};
 use reqwest::{
     StatusCode,
-    header::{AUTHORIZATION, HeaderMap, HeaderValue},
+    header::{AUTHORIZATION, HeaderMap, HeaderValue, RANGE},
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -120,6 +120,29 @@ impl Client {
             return Ok(None);
         }
         Ok(Some(response.error_for_status()?.json().await?))
+    }
+    /// A part of the video of a song.
+    pub async fn video(&self, video_id: &str, part: Range<u64>) -> Result<Vec<u8>> {
+        let mut url = self.url("/video")?;
+        url.query_pairs_mut().append_pair("id", video_id);
+        let mut bytes = Vec::new();
+        // It may be sent in smaller ones
+        loop {
+            let at = part.start + bytes.len() as u64;
+            if at >= part.end {
+                return Ok(bytes);
+            }
+            let request = self.http.get(url.clone()).header(RANGE, format!("bytes={at}-{}", part.end - 1));
+            let response = request.send().await?;
+            if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+                return Ok(bytes);
+            }
+            let more = response.error_for_status()?.bytes().await?;
+            if more.is_empty() {
+                bail!("nothing of the video came");
+            }
+            bytes.extend(more);
+        }
     }
     /// A file, such as a cover, by its path.
     pub async fn file(&self, path: &str) -> Result<(u16, Vec<u8>)> {

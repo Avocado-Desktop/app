@@ -1,12 +1,15 @@
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use avocado_innertube::server::{Answer, File, Reply, Server};
+use avocado_innertube::server::{Answer, File, Reply, Server, Video};
 use avocado_library::pages::{Collection, add_to_playlist_options, collection, guide, share_panel};
 use avocado_library::{LikeStatus, Request};
+use bytes::Bytes;
 use serde_json::{Map, Value, json};
 
+use crate::VIDEO;
 use crate::pages::{browse, next, player, search};
 use crate::seed::{Track, album_by_playlist_id, track_by_id};
 use crate::song::{BarCache, Song};
@@ -32,6 +35,10 @@ pub const ENDPOINTS: &[&str] = &[
     "browse/edit_playlist",
     "share/get_share_panel",
 ];
+
+/// The songs with a video: Kettle and Condensation. That of the second can't be had.
+const SEEN: &str = "11rw0k3i5h9";
+const SEEN_IN_VAIN: &str = "celmu9a2zqz";
 
 /// An invented music service, and what its only account did there. All in memory.
 pub struct Catalog {
@@ -165,6 +172,15 @@ impl Server for Catalog {
             }
             Reply::ok(json)
         })
+    }
+    fn video<'a>(&'a self, video_id: &'a str) -> Answer<'a, Option<Video>> {
+        Box::pin(
+            async move { [SEEN, SEEN_IN_VAIN].contains(&video_id).then_some(Video { len: VIDEO.len() as u64, width: 320, height: 180 }) },
+        )
+    }
+    fn read_video<'a>(&'a self, video_id: &'a str, part: Range<u64>) -> Answer<'a, Option<Bytes>> {
+        let part = VIDEO.get(part.start as usize..part.end as usize).filter(|_| video_id == SEEN);
+        Box::pin(async move { part.map(Bytes::from_static) })
     }
     fn file<'a>(&'a self, video_id: &'a str) -> Answer<'a, Option<Arc<dyn File>>> {
         Box::pin(async move { Some(self.song(video_id)? as Arc<dyn File>) })

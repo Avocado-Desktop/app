@@ -21,6 +21,7 @@
 - No account needed: likes, playlists and subscriptions are saved on your computer
 - Google sign-in, if you want the library and recommendations you already have
 - Your own music from Navidrome, Gonic and other OpenSubsonic servers
+- Music videos, live recordings and video podcasts, with a switch between cover and video
 - Lyrics that follow the song. Click a line to jump to it
 - Crossfade, even loudness and playback speed
 - Autoplay that keeps going with similar songs

@@ -4,7 +4,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use avocado_innertube::{LikeTarget, WatchEndpoint, server::Body};
+use avocado_innertube::{
+    LikeTarget, WatchEndpoint,
+    server::{Body, Video},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{
@@ -16,7 +19,7 @@ use tokio::sync::{
 use crate::{
     audio::{self, Load, LoadId, Output},
     backend::{Backend, Edit},
-    protocol::{Command, Event, ItemId, LONGEST_CROSSFADE, Preference, Preferences, Repeat, SPEEDS, Status, Tabs},
+    protocol::{Command, Event, ItemId, LONGEST_CROSSFADE, Preference, Preferences, Repeat, SPEEDS, Shape, Status, Tabs},
     queue::{More, Page, Queue, Song},
     session::{Audio, Session},
     settings::{Choices, Settings},
@@ -190,6 +193,7 @@ pub struct Player {
     fading: bool,
     seconds: Option<f64>,
     loudness_db: f64,
+    video: Option<Shape>,
     /// Where to start once loaded.
     start_at: f64,
     tabs: Arc<Tabs>,
@@ -244,6 +248,7 @@ impl Player {
             fading: false,
             seconds: None,
             loudness_db: 0.,
+            video: None,
             start_at: 0.,
             tabs: Arc::default(),
             failures: 0,
@@ -471,6 +476,7 @@ impl Player {
             Preference::Notify(on) => chosen.notify = on,
             Preference::EvenLoudness(on) => chosen.even_loudness = on,
             Preference::Crossfade(seconds) => chosen.crossfade = seconds.min(LONGEST_CROSSFADE),
+            Preference::Video(on) => chosen.video = on,
             Preference::Start(page) => chosen.start = page,
             Preference::Scrobble(on) => chosen.scrobble = on,
             Preference::DislikesAsStar(on) => chosen.dislikes_as_star = on,
@@ -614,6 +620,7 @@ impl Player {
             volume: self.settings.volume,
             muted: self.settings.muted,
             has_next: self.queue.has_next(),
+            video: self.video,
         }
     }
     fn position(&self) -> f64 {
@@ -716,6 +723,7 @@ impl Player {
         self.opening += 1;
         self.loaded = false;
         (self.seconds, self.loudness_db, self.start_at, self.heard) = (None, 0., 0., Some(0.));
+        self.video = None;
     }
     fn stop(&mut self) {
         self.unload();
@@ -791,6 +799,8 @@ impl Player {
     }
     fn play_audio(&mut self, audio: Audio) {
         (self.seconds, self.loudness_db) = (audio.seconds, audio.loudness_db);
+        let video = audio.video.filter(|video| self.queue.current().is_some_and(|song| song.is_seen_in(video)));
+        self.video = video.map(|Video { width, height, .. }| Shape { width, height });
         self.loaded = true;
         self.tell_playing();
         self.output.load(Load {

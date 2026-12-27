@@ -107,7 +107,7 @@ impl Subsonic {
                 "videoId": id, "title": song.title, "author": song.artist, "lengthSeconds": (milliseconds / 1000.).round().to_string(),
             },
         });
-        Ok(Song { audio, mime_type, player_response })
+        Ok(Song::new(audio, mime_type, player_response))
     }
     /// None: the server has no such file.
     async fn open(&self, id: &str, format: &str) -> Result<Option<(Stream, String)>, SongError> {

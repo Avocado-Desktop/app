@@ -18,5 +18,6 @@ mod slider;
 mod tasks;
 mod text;
 mod top_bar;
+mod video;
 
 pub use shell::Shell;

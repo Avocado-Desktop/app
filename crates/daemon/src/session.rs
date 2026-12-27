@@ -3,6 +3,7 @@
 use std::{
     collections::HashSet,
     io::{self, Read, Seek, SeekFrom},
+    ops::Range,
     sync::{
         Arc, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
@@ -12,10 +13,11 @@ use std::{
 
 use avocado_innertube::{
     LikeStatus, PageResponse, PlayerResponse,
-    server::{Body, File, Reply, Server},
+    server::{Body, File, Reply, Server, Video},
     youtube::LYRICS,
 };
 use avocado_library::{LIKED_ID, Playlist, PlaylistKind};
+use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
@@ -68,6 +70,7 @@ pub struct Audio {
     pub again: Box<dyn MediaSource>,
     pub seconds: Option<f64>,
     pub loudness_db: f64,
+    pub video: Option<Video>,
 }
 pub struct Session {
     /// Of the profile.
@@ -345,6 +348,12 @@ impl Session {
     pub async fn file(&self, video_id: &str) -> Option<Arc<dyn File>> {
         self.server.file(video_id).await
     }
+    pub async fn video(&self, video_id: &str) -> Option<Video> {
+        self.server.video(video_id).await
+    }
+    pub async fn read_video(&self, video_id: &str, part: Range<u64>) -> Option<Bytes> {
+        self.server.read_video(video_id, part).await
+    }
     /// Has a song at hand that is about to be needed.
     pub async fn prepare(&self, video_id: &str) {
         self.server.prepare(video_id).await;
@@ -361,10 +370,12 @@ impl Session {
         let unavailable = || response.playability_status.reason.clone().unwrap_or_else(|| "This song is not available.".into());
         let format = format.ok_or_else(unavailable)?;
         let file = self.file(video_id).await.ok_or_else(unavailable)?;
+        let video = self.video(video_id).await;
         let media = Box::new(FileReader { file: file.clone(), at: 0 });
         let again = Box::new(FileReader { file, at: 0 });
         let seconds = |field: Option<String>| field?.parse::<f64>().ok().map(|ms| ms / 1000.);
-        Ok(Audio { media, again, seconds: seconds(format.approx_duration_ms), loudness_db: format.loudness_db.unwrap_or_default() })
+        let loudness_db = format.loudness_db.unwrap_or_default();
+        Ok(Audio { media, again, seconds: seconds(format.approx_duration_ms), loudness_db, video })
     }
 }
 

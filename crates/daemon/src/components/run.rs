@@ -37,12 +37,22 @@ pub struct Found {
     pub loudness_db: Option<f64>,
     pub title: Option<String>,
     pub author: Option<String>,
-    /// To send along when downloading it.
+    pub video: Option<Box<FoundVideo>>,
+    /// To send along when downloading either.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     /// What YouTube set meanwhile, as in `Set-Cookie`. Only for a request with a session.
     #[serde(default)]
     pub cookies: Vec<String>,
+}
+/// Where the picture is that goes with a song. Older components don't say.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundVideo {
+    pub url: String,
+    pub content_length: u64,
+    pub width: u32,
+    pub height: u32,
 }
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]

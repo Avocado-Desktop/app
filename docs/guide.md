@@ -90,6 +90,16 @@ What takes longer happens in the background, such as finding out what the songs 
 top right shows how far it is, and opens a list to pause, stop or continue tasks, and to see what failed. They are also in
 Settings → Background tasks. A task belongs to its profile: it waits while another one is open, and goes on after a restart where it was.
 
+## Videos
+
+Above the art on the player page is a switch: **Song** shows the cover, **Video** the moving picture. The sound stays the same, so you
+can switch at any moment. It is remembered for each profile, and off at first.
+
+It works for music videos, live recordings, uploads and video podcasts. For plain songs it is greyed out, as their video on YouTube is
+a still picture of the cover. Music servers have no videos here.
+
+Videos come in up to 720p, which is some 5 to 15 MB a minute. They are downloaded only while the player page is open, a few seconds ahead, and aren't kept.
+
 ## Lyrics
 
 Lyrics follow the song, and a click on a line jumps to it. YouTube Music only sends the times to its phone apps, so lyrics

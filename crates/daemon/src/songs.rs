@@ -1,15 +1,15 @@
 //! Real songs: where they are is found by a component, and they are downloaded from there.
-use std::{io, ops::Range, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io, ops::Range, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use avocado_innertube::{
-    server::File,
+    server::{File, Video},
     youtube::{Access, USER_AGENT, YouTube},
 };
 use bytes::Bytes;
 use moka::{future::Cache, policy::EvictionPolicy};
 use reqwest::{
-    Client, Url,
+    Client, RequestBuilder, StatusCode, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
 use serde_json::{Value, json};
@@ -21,6 +21,8 @@ use crate::{
 
 /// Of songs, which are kept in memory. One takes a few of them.
 const MAX_MEGABYTES: u64 = 128;
+/// Of videos it is only known where they are.
+const MAX_VIDEOS: u64 = 64;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct Song {
@@ -28,7 +30,20 @@ pub struct Song {
     pub mime_type: String,
     /// The `player` response to give out for it.
     pub player_response: Value,
+    film: Option<Arc<Film>>,
 }
+impl Song {
+    /// One that has nothing to be seen.
+    pub fn new(audio: Stream, mime_type: String, player_response: Value) -> Self {
+        Self { audio, mime_type, player_response, film: None }
+    }
+}
+/// Where the picture that goes with a song is.
+struct Film {
+    video: Video,
+    request: Request,
+}
+type Request = Box<dyn Fn(Range<u64>) -> RequestBuilder + Send + Sync>;
 
 impl File for Song {
     fn len(&self) -> u64 {
@@ -69,10 +84,22 @@ impl Recent {
     }
 }
 
+impl Film {
+    /// None: it was turned down, or broke off.
+    async fn read(&self, part: Range<u64>) -> Option<Bytes> {
+        let wanted = part.end - part.start;
+        let response = (self.request)(part).send().await.ok()?;
+        let bytes = if response.status() == StatusCode::OK { response.bytes().await.ok()? } else { return None };
+        (bytes.len() as u64 == wanted).then_some(bytes)
+    }
+}
+
 pub struct Songs {
     components: Components,
     http: Client,
     recent: Recent,
+    /// Apart from the songs, of which the longest are not kept.
+    films: Cache<String, Arc<Film>>,
     /// Whose songs they are, if anybody's.
     account: Option<YouTube>,
 }
@@ -82,10 +109,33 @@ impl Songs {
     pub fn new(components: Components, account: Option<YouTube>) -> Self {
         // It has no cookie store unless given one
         let http = Client::builder().user_agent(USER_AGENT).timeout(TIMEOUT).build().expect("TLS is available");
-        Self { components, http, recent: Recent::default(), account }
+        Self { components, http, recent: Recent::default(), films: Cache::new(MAX_VIDEOS), account }
     }
     pub async fn get(&self, video_id: &str) -> Result<Arc<Song>, SongError> {
-        self.recent.get(video_id, self.find(video_id)).await
+        let find = async {
+            let song = self.find(video_id).await?;
+            match &song.film {
+                Some(film) => self.films.insert(video_id.to_owned(), film.clone()).await,
+                None => self.films.invalidate(video_id).await,
+            }
+            Ok(song)
+        };
+        self.recent.get(video_id, find).await
+    }
+    /// What there is to see, if the song was asked for before.
+    pub async fn video(&self, video_id: &str) -> Option<Video> {
+        self.films.get(video_id).await.map(|film| film.video)
+    }
+    pub async fn read_video(&self, video_id: &str, part: Range<u64>) -> Option<Bytes> {
+        if let Some(film) = self.films.get(video_id).await
+            && let Some(bytes) = film.read(part.clone()).await
+        {
+            return Some(bytes);
+        }
+        // Addresses are good for some hours, and may have to be found once more
+        self.recent.0.invalidate(video_id).await;
+        self.get(video_id).await.ok()?;
+        self.films.get(video_id).await?.read(part).await
     }
 
     async fn find(&self, video_id: &str) -> Result<Song, SongError> {
@@ -128,21 +178,29 @@ impl Songs {
             self.components.report(resolver, found.as_ref().err());
             if let Ok((audio, found)) = found {
                 let player_response = describe(video_id, &found);
-                return Ok(Song { audio, mime_type: found.mime_type, player_response });
+                let film = found.video.as_ref().and_then(|video| {
+                    let request = Box::new(self.request(&video.url, &found.headers).ok()?);
+                    let video = Video { len: video.content_length, width: video.width, height: video.height };
+                    Some(Arc::new(Film { video, request }))
+                });
+                return Ok(Song { audio, mime_type: found.mime_type, player_response, film });
             }
         }
         Err(SongError::NotFound("YouTube didn’t let this song play. An update of the components may help: see Settings.".into()))
     }
-    async fn open(&self, found: &Found) -> anyhow::Result<Stream> {
+    /// How to ask for a part of what is there.
+    fn request(&self, url: &str, headers: &BTreeMap<String, String>) -> anyhow::Result<impl Fn(Range<u64>) -> RequestBuilder + use<>> {
         let header = |(name, value): (&String, &String)| Some((name.parse::<HeaderName>().ok()?, value.parse::<HeaderValue>().ok()?));
-        let headers = HeaderMap::from_iter(found.headers.iter().filter_map(header));
-        let (http, url) = (self.http.clone(), Url::parse(&found.url)?);
-        let request = move |part: Range<u64>| {
+        let headers = HeaderMap::from_iter(headers.iter().filter_map(header));
+        let (http, url) = (self.http.clone(), Url::parse(url)?);
+        Ok(move |part: Range<u64>| {
             let mut url = url.clone();
             url.query_pairs_mut().append_pair("range", &format!("{}-{}", part.start, part.end - 1));
             http.get(url).headers(headers.clone())
-        };
-        let source = Source { request: Box::new(request), len: found.content_length };
+        })
+    }
+    async fn open(&self, found: &Found) -> anyhow::Result<Stream> {
+        let source = Source { request: Box::new(self.request(&found.url, &found.headers)?), len: found.content_length };
         Stream::open(source).await?.context("YouTube refused to send all of it")
     }
 }

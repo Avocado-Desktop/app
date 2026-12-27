@@ -1,5 +1,5 @@
 //! What pages and songs come from.
-use std::{io, pin::Pin, sync::Arc};
+use std::{io, ops::Range, pin::Pin, sync::Arc};
 
 use bytes::Bytes;
 use serde_json::{Map, Value, json};
@@ -41,10 +41,26 @@ pub trait Server: Send + Sync {
     fn post<'a>(&'a self, endpoint: &'a str, body: Body) -> Answer<'a, Reply>;
     /// The sound behind a `player` response.
     fn file<'a>(&'a self, video_id: &'a str) -> Answer<'a, Option<Arc<dyn File>>>;
+    /// What there is to see while a song plays. Known once its sound is.
+    fn video<'a>(&'a self, _video_id: &'a str) -> Answer<'a, Option<Video>> {
+        Box::pin(async { None })
+    }
+    /// A part of the video's file, which is not kept. None if it can't be had.
+    fn read_video<'a>(&'a self, _video_id: &'a str, _part: Range<u64>) -> Answer<'a, Option<Bytes>> {
+        Box::pin(async { None })
+    }
     /// Has a song at hand that is about to be needed.
     fn prepare<'a>(&'a self, _video_id: &'a str) -> Answer<'a, ()> {
         Box::pin(async {})
     }
+}
+
+/// H.264 in fragmented MP4, without sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Video {
+    pub len: u64,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[expect(clippy::len_without_is_empty, reason = "a song is never empty")]

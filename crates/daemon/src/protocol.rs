@@ -142,6 +142,15 @@ pub struct Status {
     pub volume: f32,
     pub muted: bool,
     pub has_next: bool,
+    /// The current song has more to see than its cover.
+    #[serde(default)]
+    pub video: Option<Shape>,
+}
+/// In pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shape {
+    pub width: u32,
+    pub height: u32,
 }
 impl Status {
     /// The position moves on by itself between two reports.
@@ -190,6 +199,8 @@ pub struct Preferences {
     pub even_loudness: bool,
     /// Seconds in which a song goes over into the next one. 0 for not at all.
     pub crossfade: u8,
+    /// Videos are shown instead of their pictures.
+    pub video: bool,
     pub start: StartPage,
     /// Only with a server of one's own: it hears what is played.
     pub scrobble: bool,
@@ -204,6 +215,7 @@ impl Default for Preferences {
             notify: false,
             even_loudness: true,
             crossfade: 0,
+            video: false,
             start: StartPage::Home,
             scrobble: true,
             dislikes_as_star: false,
@@ -219,6 +231,7 @@ pub enum Preference {
     EvenLoudness(bool),
     /// Up to [`LONGEST_CROSSFADE`].
     Crossfade(u8),
+    Video(bool),
     Start(StartPage),
     Scrobble(bool),
     DislikesAsStar(bool),

@@ -1,9 +1,10 @@
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use avocado_innertube::{
-    server::{Answer, Body, File, Reply, Server},
+    server::{Answer, Body, File, Reply, Server, Video},
     youtube::YouTube,
 };
+use bytes::Bytes;
 use serde_json::{Value, json};
 
 use crate::{
@@ -59,6 +60,12 @@ impl Server for YouTubeMusic {
             let song = if is_video_id(video_id) { self.songs.get(video_id).await.ok()? } else { return None };
             Some(song as Arc<dyn File>)
         })
+    }
+    fn video<'a>(&'a self, video_id: &'a str) -> Answer<'a, Option<Video>> {
+        Box::pin(self.songs.video(video_id))
+    }
+    fn read_video<'a>(&'a self, video_id: &'a str, part: Range<u64>) -> Answer<'a, Option<Bytes>> {
+        Box::pin(async move { if is_video_id(video_id) { self.songs.read_video(video_id, part).await } else { None } })
     }
     fn prepare<'a>(&'a self, video_id: &'a str) -> Answer<'a, ()> {
         Box::pin(async move {

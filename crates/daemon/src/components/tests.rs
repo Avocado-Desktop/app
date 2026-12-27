@@ -9,6 +9,8 @@ use wiremock::{
     matchers::{header, path, query_param},
 };
 
+use avocado_innertube::server::Video;
+
 use super::*;
 use crate::songs::{SongError, Songs};
 
@@ -101,6 +103,26 @@ async fn a_song_waits_for_the_first_installation() {
     assert_eq!((web.version.as_deref(), web.state), (Some("1"), ComponentState::Ready));
     assert!(web.size.unwrap() > 0);
     assert!(site.home.path().join("components/web/1_0/data/prepared").exists());
+}
+
+#[tokio::test]
+async fn a_video_is_found_again_when_its_address_expired() {
+    const FINDS_BOTH: &str = r#"printf '{"url":"%s/song?x=1","mimeType":"audio/webm","itag":251,"contentLength":10,"durationMs":1,"bitrate":1,"headers":{"x-key":"secret"},"video":{"url":"%s/film?x=1","contentLength":90,"width":1280,"height":720,"itag":136}}' "$ORIGIN" "$ORIGIN""#;
+    let site = Site::new().await;
+    site.publish(&[("web", "1", FINDS_BOTH)]).await;
+    let part = || Mock::given(path("/film")).and(query_param("range", "4-7")).and(header("x-key", "secret"));
+    part().respond_with(ResponseTemplate::new(403)).up_to_n_times(1).with_priority(1).mount(&site.server).await;
+    part().respond_with(ResponseTemplate::new(200).set_body_bytes(*b"4567")).mount(&site.server).await;
+    let components = site.open();
+    components.update(None).await;
+    let songs = Songs::new(components, None);
+    assert_eq!(songs.video("song").await, None);
+    let first = songs.get("song").await.ok().unwrap();
+    assert_eq!(songs.video("song").await, Some(Video { len: 90, width: 1280, height: 720 }));
+    assert_eq!(songs.read_video("song", 4..8).await.unwrap()[..], *b"4567");
+    assert!(!Arc::ptr_eq(&first, &songs.get("song").await.ok().unwrap()));
+    // Refused both times
+    assert_eq!(songs.read_video("song", 50..60).await, None);
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 //! What plays, and what plays next. No I/O: the player asks it questions and carries out the answers.
 use std::{collections::HashSet, sync::Arc};
 
-use avocado_innertube::WatchEndpoint;
+use avocado_innertube::{WatchEndpoint, server::Video};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -103,6 +103,15 @@ impl Song {
     /// As the row states it.
     pub fn seconds(&self) -> f64 {
         self.text("lengthText").split(':').fold(0., |total, part| total * 60. + part.trim().parse().unwrap_or(0.))
+    }
+    /// Whether `video` shows more than the cover. Every song on YouTube has one, if only to be there.
+    pub fn is_seen_in(&self, video: &Video) -> bool {
+        const KIND: &str = "/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType";
+        match self.data.pointer(KIND).and_then(Value::as_str) {
+            Some(kind) => kind != "MUSIC_VIDEO_TYPE_ATV",
+            // Such as from a library that is kept here. Covers are square
+            None => video.width != video.height,
+        }
     }
     pub fn cover(&self) -> Option<&str> {
         self.data.pointer("/thumbnail/thumbnails")?.as_array()?.last()?.get("url")?.as_str()
@@ -355,6 +364,21 @@ mod tests {
     fn order(queue: &Queue) -> String {
         queue.songs.iter().map(|song| song.video_id.as_str()).collect()
     }
+    #[test]
+    fn covers_are_no_videos() {
+        let wide = Video { len: 1, width: 1280, height: 720 };
+        let square = Video { width: 720, ..wide };
+        let of_kind = |kind: Value| {
+            let config = json!({ "watchEndpointMusicConfig": { "musicVideoType": kind } });
+            let endpoint = json!({ "watchEndpoint": { "watchEndpointMusicSupportedConfigs": config } });
+            Song { id: 1, video_id: "a".into(), data: Arc::new(json!({ "navigationEndpoint": endpoint })) }
+        };
+        let seen = |kind: Value| [wide, square].map(|video| of_kind(kind.clone()).is_seen_in(&video));
+        assert_eq!(seen("MUSIC_VIDEO_TYPE_OMV".into()), [true, true]);
+        assert_eq!(seen("MUSIC_VIDEO_TYPE_ATV".into()), [false, false]);
+        assert_eq!(seen(Value::Null), [true, false]);
+    }
+
     fn current(queue: &Queue) -> &str {
         queue.current().map_or("", |song| &song.video_id)
     }

@@ -7,6 +7,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod video;
 mod view;
 
 use std::{path::PathBuf, sync::Arc};

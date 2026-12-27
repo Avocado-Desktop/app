@@ -1,12 +1,15 @@
 //! What is playing, large, beside the queue, lyrics and related songs.
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
-use avocado_daemon::protocol::Command;
+use avocado_daemon::protocol::{Command, Preference, ProfileKind};
 use avocado_innertube::{Endpoint, LyricsData, Renderer, TabRenderer};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, base::TestSupportExt, component::ActiveTheme, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder,
+    Animation, AnimationExt, AnyElement, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    base::TestSupportExt,
+    component::{ActiveTheme, tooltip::Tooltip},
+    div, ease_in_out, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder,
 };
 
 use super::{
@@ -15,6 +18,7 @@ use super::{
     page::{Page, Setting, absent, fetch, waiting},
     parts::{Corners, Pill, Round, nothing_here, picture, round, text_pill},
     queue::Queue,
+    video::Video,
 };
 use crate::{
     actions::send,
@@ -24,6 +28,11 @@ use crate::{
 };
 
 const UP_NEXT: &str = "Up next";
+/// Of the row above the art, with the space below it.
+const VIDEO_ROW: f32 = 56.;
+/// Of the switch in it, which has two.
+const SIDE: f32 = 96.;
+const SLIDE: Duration = Duration::from_millis(200);
 
 enum Panel {
     Loading,
@@ -38,6 +47,10 @@ pub struct PlayerPage {
     panels: HashMap<SharedString, Panel>,
     /// Whose `panels` these are.
     song: Option<String>,
+    /// While it is wanted and can be seen.
+    video: Option<Entity<Video>>,
+    /// To where the switch for it was moved.
+    switched: Option<bool>,
     open: bool,
 }
 
@@ -63,7 +76,7 @@ impl PlayerPage {
         let player = stores(cx).player.clone();
         cx.observe(&player, |this, _, cx| this.follow(cx)).detach();
         let selected = tab.map_or(UP_NEXT.into(), SharedString::from);
-        Self { selected, queue: cx.new(Queue::new), panels: HashMap::new(), song: None, open: false }
+        Self { selected, queue: cx.new(Queue::new), panels: HashMap::new(), song: None, video: None, switched: None, open: false }
     }
     pub fn selected(&self) -> &SharedString {
         &self.selected
@@ -93,7 +106,15 @@ impl PlayerPage {
         if song != self.song {
             self.song = song;
             self.panels.clear();
+            self.video = None;
+            self.switched = None;
         }
+        let player = stores(cx).player.read(cx);
+        let wanted = self.open && player.preferences().video && player.status().video.is_some();
+        self.video = match (&self.song, self.video.take()) {
+            (Some(song), None) if wanted => Some(cx.new(|cx| Video::new(song, cx))),
+            (_, video) => video.filter(|_| wanted),
+        };
         if self.open && self.song.is_some() {
             if stores(cx).player.read(cx).tabs().is_empty() {
                 send(Command::RefreshTabs, cx);
@@ -183,6 +204,72 @@ impl PlayerPage {
             _ => absent(format!("{} not available", self.selected), cx),
         }
     }
+    /// Chooses whether to see more than the cover, and how high that is. None where no song has a video.
+    fn video_row(&self, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
+        let stores = stores(cx);
+        if stores.profiles.read(cx).current().is_some_and(|profile| profile.kind == ProfileKind::Subsonic) {
+            return None;
+        }
+        let player = stores.player.read(cx);
+        let there = player.status().video.is_some();
+        let on = there && player.preferences().video;
+        let failed = self.video.as_ref().is_some_and(|video| video.read(cx).has_failed());
+        let theme = cx.theme();
+        // Slides over, but only when somebody moves it
+        let chosen = div().absolute().top_0().bottom_0().w(u(SIDE)).rounded_full().bg(theme.secondary_active);
+        let moving = Animation::new(SLIDE).with_easing(ease_in_out);
+        let chosen = if self.switched == Some(on) && !cx.reduce_motion() {
+            let slide = move |this: Div, t: f32| this.left(u(SIDE * if on { t } else { 1. - t }));
+            chosen.with_animation(if on { "to-video" } else { "to-song" }, moving, slide).into_any_element()
+        } else {
+            chosen.left(u(if on { SIDE } else { 0. })).into_any_element()
+        };
+        let side = |text: &'static str, chosen: bool| {
+            let color = if chosen { theme.foreground } else { theme.muted_foreground };
+            div().relative().flex().flex_1().items_center().justify_center().text_color(color).child(text)
+        };
+        let switch = div()
+            .id("video")
+            .test_support()
+            .relative()
+            .flex()
+            .flex_none()
+            .w(u(2. * SIDE))
+            .h(u(40.))
+            .rounded_full()
+            .bg(theme.secondary)
+            .font_weight(FontWeight::MEDIUM)
+            .role(Role::Switch)
+            .aria_label("Video")
+            .aria_toggled(on.into())
+            .child(chosen)
+            .child(side("Song", !on))
+            .child(side("Video", on))
+            .map(|this| {
+                if !there {
+                    let waiting = player.is_waiting();
+                    return this
+                        .opacity(0.4)
+                        .when(!waiting, |this| this.tooltip(|window, cx| Tooltip::new("This song has no video").build(window, cx)));
+                }
+                this.tab_index(0)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.secondary_hover))
+                    .focus_visible(|s| s.border_2().border_color(theme.ring))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.switched = Some(!on);
+                        send(Command::Prefer(Preference::Video(!on)), cx);
+                    }))
+            });
+        let problem = failed.then(|| {
+            let text = "The video couldn’t be loaded.";
+            let told = div().id("video-problem").test_support().role(Role::Status).aria_label(text);
+            told.text_color(theme.muted_foreground).child(text)
+        });
+        let height = VIDEO_ROW + if failed { 28. } else { 0. };
+        let row = div().flex().flex_col().flex_none().items_center().gap_2().h(u(height)).text_sm().child(switch).children(problem);
+        Some((row.into_any_element(), height))
+    }
     fn tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tabs = self.tabs(cx);
@@ -250,7 +337,18 @@ impl Render for PlayerPage {
         let (y, x, side) = measures(&metrics);
         let main = metrics.width - metrics.guide - 3. * x - side;
         let height = metrics.height - TOP_BAR - metrics.player_bar - 2. * y;
-        let art = main.min(height).clamp(1., 800.);
+        let (row, above) = self.video_row(cx).unzip();
+        let room = (height - above.unwrap_or_default()).max(1.);
+        // A video has its shape whether it is on or not
+        let shape = stores(cx).player.read(cx).status().video.map(|video| video.width as f32 / video.height.max(1) as f32);
+        let art = match shape {
+            Some(shape) => (main.min(1280.).min(room * shape).max(1.), (main.min(1280.) / shape).min(room).max(1.)),
+            None => (main.min(room).clamp(1., 800.), main.min(room).clamp(1., 800.)),
+        };
+        let video = self.video.clone().map(|video| div().absolute().inset_0().child(video));
+        // Would peek out at the edges of the video
+        let covered = self.video.as_ref().is_some_and(|video| video.read(cx).is_shown());
+        let still = (!covered).then(|| picture(item.song.thumbnail.at_least(1000.), Corners::Radius(8.), true, cx));
 
         let shade = linear_gradient(180., linear_color_stop(scrim().opacity(0.55), 0.), linear_color_stop(scrim().opacity(0.), 0.3));
         let sign = div().flex().items_center().justify_center().w(u(68.)).h_12().rounded(u(12.)).bg(scrim());
@@ -280,10 +378,12 @@ impl Render for PlayerPage {
             .id("art")
             .group("art")
             .relative()
-            .size(u(art))
+            .w(u(art.0))
+            .h(u(art.1))
             .rounded(theme.radius_lg)
             .overflow_hidden()
-            .child(picture(item.song.thumbnail.at_least(1000.), Corners::Radius(8.), true, cx))
+            .children(still)
+            .children(video)
             .child(veil)
             .child(div().absolute().top_2().right_2().opacity(0.).group_hover("art", |s| s.opacity(1.)).child(close));
         let cover = with_context_menu(cover, MenuOf::Song(item));
@@ -294,7 +394,9 @@ impl Render for PlayerPage {
             .gap(u(x))
             .px(u(x))
             .pt(u(y))
-            .child(div().flex().items_center().justify_center().w(u(main.max(1.))).h(u(height.max(1.))).child(cover))
+            .child(
+                div().flex().flex_col().items_center().justify_center().w(u(main.max(1.))).h(u(height.max(1.))).children(row).child(cover),
+            )
             .child(div().flex().flex_col().flex_none().w(u(side)).h_full().child(tabs).child(panel))
     }
 }

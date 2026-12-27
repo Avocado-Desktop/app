@@ -67,6 +67,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/view", get(view).put(keep_view))
         .route("/view/{visit}", get(kept_page))
         .route("/videoplayback", get(videoplayback))
+        .route("/video", get(video))
         .route("/img/{file}", get(cover))
         .route("/cover/{server}/{id}", get(cover_of_server))
         .layer(middleware::from_fn_with_state(server.clone(), authorize))
@@ -187,6 +188,21 @@ async fn videoplayback(State(server): Shared, Query(wanted): Query<Wanted>, head
         return (common, bytes).into_response();
     }
     (StatusCode::PARTIAL_CONTENT, common, [(CONTENT_RANGE, format!("bytes {start}-{}/{len}", end - 1))], bytes).into_response()
+}
+/// Always a part, which is passed on as it arrives from the server and not kept.
+async fn video(State(server): Shared, Query(wanted): Query<Wanted>, headers: HeaderMap) -> Response {
+    let Some(session) = server.backend.unlocked() else { return StatusCode::LOCKED.into_response() };
+    let Some(video) = session.video(&wanted.id).await else { return StatusCode::NOT_FOUND.into_response() };
+    let range = headers.get(RANGE).and_then(|range| range.to_str().ok());
+    let len = usize::try_from(video.len).unwrap_or(usize::MAX);
+    let Some((start, end)) = part_of(range.or(Some("bytes=0-")), len) else {
+        return (StatusCode::RANGE_NOT_SATISFIABLE, [(CONTENT_RANGE, format!("bytes */{len}"))]).into_response();
+    };
+    let Some(bytes) = session.read_video(&wanted.id, start as u64..end as u64).await else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let kind = [(CONTENT_TYPE, "video/mp4"), (ACCEPT_RANGES, "bytes")];
+    (StatusCode::PARTIAL_CONTENT, kind, [(CONTENT_RANGE, format!("bytes {start}-{}/{len}", end - 1))], bytes).into_response()
 }
 /// Start and end of what to send. None: the range is outside the file.
 fn part_of(range: Option<&str>, len: usize) -> Option<(usize, usize)> {

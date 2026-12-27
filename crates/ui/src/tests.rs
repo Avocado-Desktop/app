@@ -591,6 +591,15 @@ async fn a_profile_with_a_google_account(cx: &mut TestAppContext) {
     session.until("the other list", |window, _| shows(window, "Loud, ") && !shows(window, "Rain on Home, ") && shows(window, "Party"));
     session.on_window(|_, cx| stores(cx).library.clone().update(cx, |_, cx| cx.emit(crate::state::LibraryEvent::PlaylistDeleted)));
 
+    // Another order leaves the header of a playlist, and one menu
+    session.on_window(|_, cx| crate::actions::go(Place::browse("VLsorted"), cx));
+    session.until("the playlist", |window, _| shows(window, "In the header") && shows(window, "First song"));
+    session.click("Sort");
+    session.click("Newest");
+    session.until("the other order", |window, _| shows(window, "Last song") && shows(window, "In the header"));
+    assert_eq!(session.on_window(|window, _| window.find_all_by_label("Sort").len()), 1);
+    session.on_window(|_, cx| crate::actions::go(Place::home(), cx));
+
     // YouTube goes on listing a deleted playlist, and it is on the page that is open
     session.until("the playlist", |window, _| shows(window, "Rain on Home, "));
     session.on_window(|_, cx| crate::actions::write("playlist/delete", serde_json::json!({ "playlistId": "PL1" }), "Playlist deleted", cx));

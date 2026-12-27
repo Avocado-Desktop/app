@@ -395,20 +395,23 @@ impl Page {
 
     /// Shows newer data for the same place without losing the place in it.
     pub fn replace(&mut self, response: PageResponse, cx: &mut Context<Self>) {
+        self.replace_beside(vec![], response, cx);
+    }
+    /// `side`: what stays of a page in two columns, unless the response has its own.
+    fn replace_beside(&mut self, mut side: Vec<Block>, response: PageResponse, cx: &mut Context<Self>) {
         self.revision += 1;
         self.title = title_of(&response).map(Into::into);
         let backdrop = response.background.as_ref().and_then(|art| art.thumbnail.at_least(400.)).map(str::to_owned);
         let search = matches!(self.setting, Setting::Window { search: true, .. });
         let section_gap = if self.setting == Setting::Panel { 40. } else { 56. };
         // Counting from the start again gives what is still there the same ids, and with them its state
-        self.next_id = 0;
+        self.next_id = side.iter().map(|block| block.id).max().unwrap_or(0);
         let mut flattener = Flattener { next_id: &mut self.next_id, blocks: vec![], gap: 0., section_gap, search };
         if let Some(header) = response.header {
             let artist = matches!(header, Renderer::MusicImmersiveHeaderRenderer(_));
             flattener.section(header);
             flattener.gap = if artist { 56. } else { 40. };
         }
-        let mut side = vec![];
         match response.contents {
             Some(Renderer::TwoColumnBrowseResultsRenderer(root)) => {
                 if let Some(content) = root.tabs.into_iter().next().and_then(|tab| tab.0.content) {
@@ -435,17 +438,26 @@ impl Page {
         self.set_backdrop(backdrop, cx);
         cx.notify();
     }
+    fn nodes(&self) -> impl Iterator<Item = &Renderer> {
+        self.blocks.iter().filter_map(|block| match &block.body {
+            Body::Node(node) => Some(&**node),
+            _ => None,
+        })
+    }
     /// Shows another list beneath the same filters, which `token` was asked for with.
     pub fn reload(&mut self, mut response: PageResponse, token: &str, cx: &mut Context<Self>) {
+        // Menus that come with the list still say what is usual
+        let order = self.nodes().find_map(|node| order_of(node, token));
+        let mut side = vec![];
         if let Some(list) = std::mem::take(&mut response.continuation_contents).into_values().next() {
-            let filters = self.blocks.iter().find_map(|block| match &block.body {
-                Body::Node(node) if matches!(**node, Renderer::ChipCloudRenderer(_) | Renderer::MusicSideAlignedItemRenderer(_)) => {
-                    Some((**node).clone())
-                }
-                _ => None,
-            });
+            side = std::mem::take(&mut self.side);
+            // The list of a playlist has its menu in itself
+            let brings_own =
+                list.contents.iter().any(|it| matches!(it, Renderer::MusicPlaylistShelfRenderer(shelf) if shelf.header.is_some()));
+            let filters = |node: &&Renderer| matches!(node, Renderer::ChipCloudRenderer(_) | Renderer::MusicSideAlignedItemRenderer(_));
+            let filters = self.nodes().find(filters).cloned();
             let header = list.header.or_else(|| {
-                let mut filters = filters?;
+                let mut filters = filters.filter(|_| !brings_own)?;
                 select(&mut filters, token);
                 Some(filters)
             });
@@ -454,7 +466,16 @@ impl Page {
             response.contents = Some(Renderer::SectionListRenderer(Box::new(sections)));
         }
         let (title, backdrop) = (self.title.clone(), self.backdrop_url.clone());
-        self.replace(response, cx);
+        self.replace_beside(side, response, cx);
+        if let Some(order) = order {
+            for block in &mut self.blocks {
+                if let Body::Node(node) = &mut block.body
+                    && let Some(node) = Rc::get_mut(node)
+                {
+                    mark_order(node, &order);
+                }
+            }
+        }
         self.title = self.title.take().or(title);
         if self.backdrop_url.is_none() {
             self.set_backdrop(backdrop, cx);
@@ -892,6 +913,31 @@ fn select(filters: &mut Renderer, token: &str) {
         _ => {}
     }
 }
+/// What the list is ordered by after asking for it with `token`, as a menu on the page calls it.
+fn order_of(node: &Renderer, token: &str) -> Option<String> {
+    match node {
+        Renderer::MusicSideAlignedItemRenderer(sides) => {
+            sides.start_items.iter().chain(&sides.end_items).find_map(|it| order_of(it, token))
+        }
+        Renderer::SortFilterSubMenuRenderer(sort) => {
+            let mut options = sort.sub_menu_items.iter();
+            let chosen = options.find(|it| matches!(&it.navigation_endpoint, Some(Endpoint::ReloadSections(own)) if own == token));
+            chosen.map(|option| option.title.clone())
+        }
+        _ => None,
+    }
+}
+fn mark_order(node: &mut Renderer, order: &str) {
+    match node {
+        Renderer::MusicSideAlignedItemRenderer(sides) => {
+            sides.start_items.iter_mut().chain(&mut sides.end_items).for_each(|it| mark_order(it, order));
+        }
+        Renderer::SortFilterSubMenuRenderer(sort) if sort.sub_menu_items.iter().any(|option| option.title == order) => {
+            sort.sub_menu_items.iter_mut().for_each(|option| option.selected = option.title == order);
+        }
+        _ => {}
+    }
+}
 fn title_of(page: &PageResponse) -> Option<String> {
     if let Some(Renderer::MusicImmersiveHeaderRenderer(header)) = &page.header {
         return Some(header.title.plain());
@@ -915,4 +961,29 @@ pub fn waiting(cx: &App) -> AnyElement {
 }
 pub fn absent(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     nothing_here(text, cx).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_menu_shows_the_order_that_was_chosen() {
+        // With each answer the tokens are other ones
+        let menu = |token: &str| -> Renderer {
+            let endpoint =
+                json!({ "browseSectionListReloadEndpoint": { "continuation": { "reloadContinuationData": { "continuation": token } } } });
+            let options = json!([{ "title": "Usual", "selected": true }, { "title": "Newest", "navigationEndpoint": endpoint }]);
+            let menu = json!({ "sortFilterSubMenuRenderer": { "subMenuItems": options } });
+            serde_json::from_value(json!({ "musicSideAlignedItemRenderer": { "startItems": [menu] } })).unwrap()
+        };
+        let (before, mut after) = (menu("a"), menu("b"));
+        assert_eq!(order_of(&before, "other"), None);
+        mark_order(&mut after, &order_of(&before, "a").unwrap());
+        let Renderer::MusicSideAlignedItemRenderer(sides) = after else { panic!() };
+        let Renderer::SortFilterSubMenuRenderer(sort) = &sides.start_items[0] else { panic!() };
+        assert_eq!(sort.sub_menu_items.iter().map(|option| option.selected).collect::<Vec<_>>(), [false, true]);
+    }
 }

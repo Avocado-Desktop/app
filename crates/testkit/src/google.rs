@@ -85,6 +85,31 @@ impl Respond for Answers {
                     "contents": [card],
                 } }] } } }))
             }
+            "/youtubei/v1/browse" if known && (body["browseId"] == "VLsorted" || body["continuation"] == "newest") => {
+                let newest = json!({ "browseSectionListReloadEndpoint": { "continuation": { "reloadContinuationData": {
+                    "continuation": "newest",
+                } } } });
+                let options = json!([{ "title": "Usual", "selected": true }, { "title": "Newest", "navigationEndpoint": newest }]);
+                let menu = json!({ "sortFilterSubMenuRenderer": { "subMenuItems": options } });
+                let title = if body["continuation"].is_null() { "First song" } else { "Last song" };
+                let song = json!({ "musicResponsiveListItemRenderer": { "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": {
+                    "text": { "runs": [{ "text": title, "navigationEndpoint": { "watchEndpoint": { "videoId": OPEN } } }] },
+                } }] } });
+                let list = json!([{ "musicPlaylistShelfRenderer": {
+                    "header": { "musicSideAlignedItemRenderer": { "startItems": [menu] } }, "contents": [song],
+                } }]);
+                if title == "Last song" {
+                    return ok(json!({ "continuationContents": { "sectionListContinuation": { "contents": list } } }));
+                }
+                let edit = json!({ "buttonRenderer": {
+                    "text": { "runs": [{ "text": "In the header" }] }, "navigationEndpoint": { "playlistEditorEndpoint": { "playlistId": "sorted" } },
+                } });
+                let header = json!({ "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": "Sorted" }] }, "buttons": [edit] } });
+                ok(json!({ "contents": { "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [header] } } } }],
+                    "secondaryContents": { "sectionListRenderer": { "contents": list } },
+                } } }))
+            }
             "/youtubei/v1/browse" if known => {
                 let whose = body["context"]["user"]["onBehalfOfUser"].as_str().unwrap_or("mira").to_owned();
                 let playlist = json!({ "musicTwoRowItemRenderer": {

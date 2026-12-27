@@ -108,6 +108,17 @@ impl YouTube {
         let visitor_data = session.visitor_data.clone();
         Some(Access { login: account.now(), visitor_data, index: identity.index, user: identity.user })
     }
+    /// What the site itself would offer of a song, for finding out what an account gets.
+    #[doc(hidden)]
+    pub async fn formats(&self, video_id: &str) -> Result<String, String> {
+        let request = Map::from_iter([("videoId".to_owned(), video_id.into())]);
+        let json = self.0.post("player", request).await.map_err(|error| error.to_string())?.json;
+        let formats = json.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array);
+        let itags: Vec<_> = formats.into_iter().flatten().filter_map(|format| Some(format["itag"].as_u64()?.to_string())).collect();
+        let history = json.pointer("/playbackTracking/videostatsPlaybackUrl/baseUrl").is_some();
+        let status = json.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("no status");
+        Ok(format!("{status}, formats {}, address for the history {}", itags.join(" "), if history { "there" } else { "missing" }))
+    }
     /// Puts a song into the account's history, as the site does while playing.
     pub async fn played(&self, video_id: &str) -> Result<(), String> {
         const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";

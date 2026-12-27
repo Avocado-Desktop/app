@@ -39,7 +39,10 @@ impl Session {
                 Some(if second.is_empty() { first } else { second }.into())
             }),
         });
-        Some(Self { version: text("INNERTUBE_CLIENT_VERSION")?, visitor_data: text("VISITOR_DATA")?, identity })
+        // Which of the two there is depends on who asks
+        let context = || Some(config.get("INNERTUBE_CONTEXT")?.pointer("/client/visitorData")?.as_str()?.to_owned());
+        let visitor_data = text("VISITOR_DATA").or_else(context)?;
+        Some(Self { version: text("INNERTUBE_CLIENT_VERSION")?, visitor_data, identity })
     }
 
     /// `sw.js_data` is what the site's service worker boots from: positional arrays behind an anti-JSON prefix.
@@ -93,6 +96,9 @@ mod tests {
         assert_eq!(identity(r#"{"LOGGED_IN":true,"SESSION_INDEX":"1","DATASYNC_ID":"42||"}"#), user("1"));
         assert_eq!(identity(r#"{"LOGGED_IN":true,"SESSION_INDEX":0,"DATASYNC_ID":"7||42"}"#), user("0"));
         assert_eq!(identity(r#"{"LOGGED_IN":true,"USER_SESSION_ID":"42"}"#), user("0"));
+        let other =
+            r#"ytcfg.set({"INNERTUBE_CLIENT_VERSION":"1.2","LOGGED_IN":false,"INNERTUBE_CONTEXT":{"client":{"visitorData":"w"}}});"#;
+        assert_eq!(Session::of_page(other).unwrap().visitor_data, "w");
         assert_eq!(Session::of_page("<html>"), None);
     }
 

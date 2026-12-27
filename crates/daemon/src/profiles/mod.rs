@@ -350,7 +350,7 @@ impl Profiles {
                             "" => login.host(),
                             user => format!("{user} on {}", login.host()),
                         });
-                        let account = Arc::new(Subsonic::new(entry.id.clone(), login, self.paths.songs()));
+                        let account = Arc::new(Subsonic::new(entry.id.clone(), login, self.paths.kept()));
                         Session::with_account(entry.id, account, Arc::new(store), self.backend.editor())
                     }
                     ProfileKind::Google => {
@@ -365,7 +365,11 @@ impl Profiles {
                             let store = store.clone();
                             move |login: &youtube::Login| write_google(&store, login)
                         });
-                        let music = YouTubeMusic::signed_in(self.google.components(), self.google.youtube(login, keep), self.paths.songs());
+                        let music = YouTubeMusic::signed_in(
+                            self.google.components(),
+                            self.google.youtube(login, keep),
+                            self.backend.files().clone(),
+                        );
                         Session::with_google(entry.id, Arc::new(music), store, self.backend.editor())
                     }
                 };

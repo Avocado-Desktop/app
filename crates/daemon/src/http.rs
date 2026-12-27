@@ -4,10 +4,10 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering::SeqCst},
     },
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
-use avocado_innertube::server::Reply;
+use avocado_innertube::server::{File, Reply};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -128,12 +128,12 @@ async fn profiles(State(server): Shared, Json(request): Json<ProfileRequest>) ->
 
 async fn storage(State(server): Shared) -> Response {
     let measure = move || {
-        let files = server.backend.files();
+        let kept = server.backend.files();
         // The limit may be a new one
-        files.trim()?;
-        let (songs, song_bytes) = files.count()?;
+        kept.trim()?;
+        let (files, cache_bytes) = kept.count()?;
         let page_bytes = size_of(&server.paths.servers())?;
-        std::io::Result::Ok(Storage { songs, song_bytes, page_bytes, profile_bytes: size_of(&server.paths.profile_files())? })
+        std::io::Result::Ok(Storage { files, cache_bytes, page_bytes, profile_bytes: size_of(&server.paths.profile_files())? })
     };
     match tokio::task::spawn_blocking(measure).await {
         Ok(Ok(storage)) => Json(storage).into_response(),
@@ -146,13 +146,12 @@ fn failed(error: &std::io::Error) -> Response {
     let reply = Reply::failure(500, &format!("The disk reports a problem: {error}."), "INTERNAL");
     (StatusCode::INTERNAL_SERVER_ERROR, Json(reply.json)).into_response()
 }
-/// Only of songs, and not of the current one.
+/// Only of songs and videos, and not of the current one.
 async fn clear_storage(State(server): Shared) -> Response {
     let current = server.player.now().borrow().song.as_ref().map(|song| song.video_id.clone());
     let clear = move || {
-        let session = server.backend.session();
-        let current = session.and_then(|session| session.store().kept_song(&current?, Duration::MAX));
-        server.backend.files().clear(current.as_ref())
+        let current = server.backend.session().and_then(|session| Some(session.kept_of(&current?)));
+        server.backend.files().clear(&current.unwrap_or_default())
     };
     match tokio::task::spawn_blocking(clear).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
@@ -210,7 +209,14 @@ async fn videoplayback(State(server): Shared, Query(wanted): Query<Wanted>, head
         return (StatusCode::RANGE_NOT_SATISFIABLE, [(CONTENT_RANGE, format!("bytes */{len}"))]).into_response();
     };
     let common = [(CONTENT_TYPE, kind), (ACCEPT_RANGES, "bytes".to_owned())];
-    // Composes or waits for what is asked for
+    let Some(bytes) = read(file, start, end).await else { return StatusCode::BAD_GATEWAY.into_response() };
+    if range.is_none() {
+        return (common, bytes).into_response();
+    }
+    (StatusCode::PARTIAL_CONTENT, common, [(CONTENT_RANGE, format!("bytes {start}-{}/{len}", end - 1))], bytes).into_response()
+}
+/// Composes or waits for what is asked for.
+async fn read(file: Arc<dyn File>, start: usize, end: usize) -> Option<Vec<u8>> {
     let read = move || {
         let mut bytes = Vec::with_capacity(end - start);
         while bytes.len() < end - start {
@@ -222,26 +228,29 @@ async fn videoplayback(State(server): Shared, Query(wanted): Query<Wanted>, head
         }
         std::io::Result::Ok(bytes)
     };
-    let Ok(Ok(bytes)) = tokio::task::spawn_blocking(read).await else { return StatusCode::BAD_GATEWAY.into_response() };
-    if range.is_none() {
-        return (common, bytes).into_response();
-    }
-    (StatusCode::PARTIAL_CONTENT, common, [(CONTENT_RANGE, format!("bytes {start}-{}/{len}", end - 1))], bytes).into_response()
+    tokio::task::spawn_blocking(read).await.ok()?.ok()
 }
-/// Always a part, which is passed on as it arrives from the server and not kept.
+/// Always a part.
 async fn video(State(server): Shared, Query(wanted): Query<Wanted>, headers: HeaderMap) -> Response {
     let Some(session) = server.backend.unlocked() else { return StatusCode::LOCKED.into_response() };
-    let Some(video) = session.video(&wanted.id).await else { return StatusCode::NOT_FOUND.into_response() };
+    if session.video(&wanted.id).await.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let range = headers.get(RANGE).and_then(|range| range.to_str().ok());
-    let len = usize::try_from(video.len).unwrap_or(usize::MAX);
-    let Some((start, end)) = part_of(range.or(Some("bytes=0-")), len) else {
-        return (StatusCode::RANGE_NOT_SATISFIABLE, [(CONTENT_RANGE, format!("bytes */{len}"))]).into_response();
-    };
-    let Some(bytes) = session.read_video(&wanted.id, start as u64..end as u64).await else {
-        return StatusCode::BAD_GATEWAY.into_response();
-    };
-    let kind = [(CONTENT_TYPE, "video/mp4"), (ACCEPT_RANGES, "bytes")];
-    (StatusCode::PARTIAL_CONTENT, kind, [(CONTENT_RANGE, format!("bytes {start}-{}/{len}", end - 1))], bytes).into_response()
+    // The second time, it is looked for anew
+    for _ in 0..2 {
+        let Some(film) = session.film(&wanted.id).await else { break };
+        let len = usize::try_from(film.len()).unwrap_or(usize::MAX);
+        let Some((start, end)) = part_of(range.or(Some("bytes=0-")), len) else {
+            return (StatusCode::RANGE_NOT_SATISFIABLE, [(CONTENT_RANGE, format!("bytes */{len}"))]).into_response();
+        };
+        if let Some(bytes) = read(film, start, end).await {
+            let kind = [(CONTENT_TYPE, "video/mp4"), (ACCEPT_RANGES, "bytes")];
+            return (StatusCode::PARTIAL_CONTENT, kind, [(CONTENT_RANGE, format!("bytes {start}-{}/{len}", end - 1))], bytes)
+                .into_response();
+        }
+    }
+    StatusCode::BAD_GATEWAY.into_response()
 }
 /// Start and end of what to send. None: the range is outside the file.
 fn part_of(range: Option<&str>, len: usize) -> Option<(usize, usize)> {

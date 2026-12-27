@@ -396,11 +396,11 @@ async fn changes_settings(cx: &mut TestAppContext) {
     session.press("enter");
     session.until("the choice", |_, cx| stores(cx).player.read(cx).preferences().start == StartPage::Explore);
     session.click("Storage");
-    session.until("what is there", |window, _| shows(window, "Limit for songs") && shows(window, "Clear kept songs"));
-    session.click("Limit for songs");
+    session.until("what is there", |window, _| shows(window, "Cache limit") && shows(window, "Clear cache"));
+    session.click("Cache limit");
     session.press("up");
     session.press("enter");
-    session.until("the limit", |_, cx| stores(cx).player.read(cx).preferences().song_limit == 500);
+    session.until("the limit", |_, cx| stores(cx).player.read(cx).preferences().cache_limit == 500);
     session.click("Close settings");
     session.until("the window", |window, _| !shows(window, "Search settings"));
 }

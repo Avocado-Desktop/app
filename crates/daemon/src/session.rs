@@ -3,7 +3,6 @@
 use std::{
     collections::HashSet,
     io::{self, Read, Seek, SeekFrom},
-    ops::Range,
     sync::{
         Arc, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
@@ -17,7 +16,6 @@ use avocado_innertube::{
     youtube::LYRICS,
 };
 use avocado_library::{LIKED_ID, Playlist, PlaylistKind};
-use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
@@ -33,7 +31,7 @@ use crate::{
     overlay,
     server::{Cover, Fault, Subsonic, YouTubeMusic},
     settings::Choices,
-    shelf::{Kept, SongShelf},
+    shelf::{Entry, Kept, SongShelf},
     store::{Shelf, Store},
     tasks::{Item, Part},
 };
@@ -390,8 +388,21 @@ impl Session {
             None => self.server.video(video_id).await,
         }
     }
-    pub async fn read_video(&self, video_id: &str, part: Range<u64>) -> Option<Bytes> {
-        self.server.read_video(video_id, part).await
+    /// The file of the video.
+    pub async fn film(&self, video_id: &str) -> Option<Arc<dyn File>> {
+        let key = film_key(video_id);
+        if let Some(kept) = self.kept(&key).await {
+            return Some(kept);
+        }
+        let film = self.server.film(video_id).await?;
+        if let Some(shelf) = &self.shelf {
+            shelf.keep(Arc::downgrade(&self.store), key, film.clone(), Value::Null, None);
+        }
+        Some(film)
+    }
+    /// The files that belong to a song, if they are kept.
+    pub fn kept_of(&self, video_id: &str) -> Vec<Entry> {
+        [video_id, &film_key(video_id)].into_iter().filter_map(|key| self.store.kept_song(key, Duration::MAX)).collect()
     }
     /// Has a song at hand that is about to be needed.
     pub async fn prepare(&self, video_id: &str) {
@@ -418,6 +429,11 @@ impl Session {
         let loudness_db = format.loudness_db.unwrap_or_default();
         Ok(Audio { media, again, seconds: seconds(format.approx_duration_ms), loudness_db, video })
     }
+}
+
+/// What the video of a song is kept as. No song has such an id.
+fn film_key(video_id: &str) -> String {
+    format!("{video_id} video")
 }
 
 /// Counts for as long as it lives, since a request may be given up.

@@ -113,10 +113,10 @@ impl Client {
     pub async fn storage(&self) -> Result<Storage> {
         Ok(serde_json::from_value(self.answer("storage", self.http.get(self.url("/storage")?)).await?)?)
     }
-    /// Removes the kept songs, except for the current one.
-    pub async fn clear_songs(&self) -> Result<()> {
+    /// Removes the kept songs and videos, except for the current one.
+    pub async fn clear_cache(&self) -> Result<()> {
         let response = self.http.delete(self.url("/storage")?).timeout(SLOW).send().await?;
-        if response.status().is_success() { Ok(()) } else { Err(anyhow!("The songs couldn’t be removed.")) }
+        if response.status().is_success() { Ok(()) } else { Err(anyhow!("The cache couldn’t be cleared.")) }
     }
     pub async fn keep_view(&self, view: &View) -> Result<()> {
         self.http.put(self.url("/view")?).json(view).send().await?.error_for_status()?;

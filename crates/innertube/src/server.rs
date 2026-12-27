@@ -1,5 +1,5 @@
 //! What pages and songs come from.
-use std::{io, ops::Range, pin::Pin, sync::Arc};
+use std::{io, pin::Pin, sync::Arc};
 
 use bytes::Bytes;
 use serde_json::{Map, Value, json};
@@ -45,8 +45,8 @@ pub trait Server: Send + Sync {
     fn video<'a>(&'a self, _video_id: &'a str) -> Answer<'a, Option<Video>> {
         Box::pin(async { None })
     }
-    /// A part of the video's file, which is not kept. None if it can't be had.
-    fn read_video<'a>(&'a self, _video_id: &'a str, _part: Range<u64>) -> Answer<'a, Option<Bytes>> {
+    /// Its file. If reading it fails, it can be asked for once more. None if it can't be had.
+    fn film<'a>(&'a self, _video_id: &'a str) -> Answer<'a, Option<Arc<dyn File>>> {
         Box::pin(async { None })
     }
     /// Has a song at hand that is about to be needed.

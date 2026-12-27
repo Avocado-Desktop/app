@@ -44,7 +44,7 @@ const HEIGHT: f32 = 600.;
 /// Around the dialog in a small window.
 const MARGIN: f32 = 16.;
 /// In megabytes, and 0 for none.
-const SONG_LIMITS: [u32; 7] = [250, 500, 1000, 2000, 5000, 10_000, 0];
+const CACHE_LIMITS: [u32; 7] = [250, 500, 1000, 2000, 5000, 10_000, 0];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn height(window: &Window) -> Pixels {
@@ -157,7 +157,7 @@ struct Settings {
     limited_to: u32,
     /// None until it was measured, or why it couldn't be.
     storage: Option<Result<Storage, SharedString>>,
-    /// Songs are being removed.
+    /// The cache is being cleared.
     clearing: bool,
 }
 impl Settings {
@@ -165,7 +165,7 @@ impl Settings {
         let stores = stores(cx).clone();
         cx.observe(&stores.components, |_, _, cx| cx.notify()).detach();
         cx.observe(&stores.player, |this, player, cx| {
-            if player.read(cx).preferences().song_limit != this.limited_to {
+            if player.read(cx).preferences().cache_limit != this.limited_to {
                 this.measure(cx);
             }
             cx.notify();
@@ -202,8 +202,8 @@ impl Settings {
             }
         })
         .detach();
-        let limited_to = stores.player.read(cx).preferences().song_limit;
-        let mut limits = SONG_LIMITS.to_vec();
+        let limited_to = stores.player.read(cx).preferences().cache_limit;
+        let mut limits = CACHE_LIMITS.to_vec();
         if !limits.contains(&limited_to) {
             limits.insert(0, limited_to);
         }
@@ -213,7 +213,7 @@ impl Settings {
         cx.subscribe(&limit, move |_, _, event, cx| {
             let SelectEvent::Confirm(name) = event;
             if let Some(limit) = limits.iter().find(|limit| Some(limit_name(**limit)) == *name) {
-                send(Command::Prefer(Preference::SongLimit(*limit)), cx);
+                send(Command::Prefer(Preference::CacheLimit(*limit)), cx);
             }
         })
         .detach();
@@ -222,13 +222,13 @@ impl Settings {
         this
     }
     fn measure(&mut self, cx: &mut Context<Self>) {
-        self.limited_to = stores(cx).player.read(cx).preferences().song_limit;
+        self.limited_to = stores(cx).player.read(cx).preferences().cache_limit;
         let storage = stores(cx).api.storage();
         self.receive(storage, cx);
     }
-    fn clear_songs(&mut self, cx: &mut Context<Self>) {
+    fn clear_cache(&mut self, cx: &mut Context<Self>) {
         self.clearing = true;
-        let storage = stores(cx).api.clear_songs();
+        let storage = stores(cx).api.clear_cache();
         self.receive(storage, cx);
         cx.notify();
     }
@@ -355,19 +355,19 @@ impl Settings {
             div().text_sm().text_color(theme.muted_foreground).child(text).into_any_element()
         };
         let parts = stores(cx).components.read(cx).state().components.iter().filter_map(|component| component.size).sum();
-        let songs = match known.map(|storage| storage.songs) {
-            None | Some(0) => "Those you play are kept here, so that they start at once the next time.".into(),
-            Some(1) => "1 song that you played. It starts at once the next time.".into(),
-            Some(songs) => format!("{songs} songs that you played. They start at once the next time."),
+        let kept = match known.map(|storage| storage.files) {
+            None | Some(0) => "What you play is kept here, so that it starts at once the next time.".into(),
+            Some(1) => "1 file. What you played starts at once the next time.".into(),
+            Some(files) => format!("{files} files. What you played starts at once the next time."),
         };
         let problem = self.storage.as_ref().and_then(|storage| storage.as_ref().err());
         let problem = problem.map(|problem| failure(problem.to_string(), cx).into_any_element()).into_iter().collect();
-        let limit = Select::new(&self.limit).accessibility_label("Limit for songs").w(px(160.));
-        let clear = text_pill("clear", Pill::Outline, "Clear", cx).accessibility_label("Clear kept songs");
-        let clear = clear.on_click(cx.listener(|this, _, _, cx| this.clear_songs(cx)));
-        let nothing = known.is_none_or(|storage| storage.songs == 0);
+        let limit = Select::new(&self.limit).accessibility_label("Cache limit").w(px(160.));
+        let clear = text_pill("clear", Pill::Outline, "Clear", cx).accessibility_label("Clear cache");
+        let clear = clear.on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx)));
+        let nothing = known.is_none_or(|storage| storage.files == 0);
         vec![
-            entry("In use", "Songs", songs.into(), takes(|storage| storage.song_bytes), problem),
+            entry("In use", "Songs and videos", kept.into(), takes(|storage| storage.cache_bytes), problem),
             entry(
                 "In use",
                 "Pages and details",
@@ -384,16 +384,16 @@ impl Settings {
                 vec![],
             ),
             entry(
-                "Song cache",
-                "Limit for songs",
-                "When it’s reached, the songs you haven’t played for longest make room.".into(),
+                "Cache",
+                "Cache limit",
+                "When it’s reached, what you haven’t played for longest makes room.".into(),
                 div().w(px(160.)).child(limit).into_any_element(),
                 vec![],
             ),
             entry(
-                "Song cache",
-                "Clear kept songs",
-                "All but the one that is playing. They’re downloaded again when you play them.".into(),
+                "Cache",
+                "Clear cache",
+                "All songs and videos but the current one. They’re downloaded again when you play them.".into(),
                 disabled(clear, nothing || self.clearing).into_any_element(),
                 vec![],
             ),

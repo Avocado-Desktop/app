@@ -1,14 +1,14 @@
-use std::{ops::Range, path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use avocado_innertube::{
     server::{Answer, Body, File, Reply, Server, Video},
     youtube::YouTube,
 };
-use bytes::Bytes;
 use serde_json::{Value, json};
 
 use crate::{
     components::Components,
+    shelf::CacheFiles,
     songs::{SongError, Songs},
 };
 
@@ -18,13 +18,13 @@ pub struct YouTubeMusic {
     songs: Songs,
 }
 impl YouTubeMusic {
-    /// `folder`: for songs while they are downloaded.
-    pub fn new(components: Components, folder: PathBuf) -> Self {
-        Self { youtube: YouTube::new(), songs: Songs::new(components, None, folder) }
+    /// `files`: for songs and videos while they are downloaded.
+    pub fn new(components: Components, files: Arc<CacheFiles>) -> Self {
+        Self { youtube: YouTube::new(), songs: Songs::new(components, None, files) }
     }
     /// As somebody who has an account there.
-    pub fn signed_in(components: Components, youtube: YouTube, folder: PathBuf) -> Self {
-        Self { songs: Songs::new(components, Some(youtube.clone()), folder), youtube }
+    pub fn signed_in(components: Components, youtube: YouTube, files: Arc<CacheFiles>) -> Self {
+        Self { songs: Songs::new(components, Some(youtube.clone()), files), youtube }
     }
     pub fn youtube(&self) -> &YouTube {
         &self.youtube
@@ -65,8 +65,8 @@ impl Server for YouTubeMusic {
     fn video<'a>(&'a self, video_id: &'a str) -> Answer<'a, Option<Video>> {
         Box::pin(self.songs.video(video_id))
     }
-    fn read_video<'a>(&'a self, video_id: &'a str, part: Range<u64>) -> Answer<'a, Option<Bytes>> {
-        Box::pin(async move { if is_video_id(video_id) { self.songs.read_video(video_id, part).await } else { None } })
+    fn film<'a>(&'a self, video_id: &'a str) -> Answer<'a, Option<Arc<dyn File>>> {
+        Box::pin(async move { if is_video_id(video_id) { self.songs.film(video_id).await } else { None } })
     }
     fn prepare<'a>(&'a self, video_id: &'a str) -> Answer<'a, ()> {
         Box::pin(async move {

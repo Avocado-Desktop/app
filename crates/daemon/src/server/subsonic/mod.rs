@@ -130,7 +130,7 @@ impl Subsonic {
         let len = first.headers().get(CONTENT_RANGE).and_then(|range| range.to_str().ok()?.rsplit_once('/')?.1.parse().ok());
         if let (StatusCode::PARTIAL_CONTENT, Some(len)) = (first.status(), len) {
             let part = move |part| again.try_clone().expect("its body is in memory").timeout(PART_TIMEOUT).header(RANGE, range(part));
-            if let Some(stream) = Stream::open(Source { request: Box::new(part), len }, &self.folder).await.map_err(gone)? {
+            if let Some(stream) = Stream::open(Source { request: Box::new(part), len, pace: None }, &self.folder).await.map_err(gone)? {
                 return Ok(Some((stream, kind)));
             }
             return Ok(None);

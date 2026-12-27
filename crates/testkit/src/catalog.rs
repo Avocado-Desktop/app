@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -153,6 +152,20 @@ fn options(taste: &Taste, request: Request) -> Option<Value> {
     (!wanted.is_empty()).then(|| add_to_playlist_options(&options.collect::<Vec<_>>()))
 }
 
+struct Film;
+impl File for Film {
+    fn len(&self) -> u64 {
+        VIDEO.len() as u64
+    }
+    fn mime_type(&self) -> &str {
+        "video/mp4"
+    }
+    fn read(&self, at: u64, count: usize) -> std::io::Result<Bytes> {
+        let start = VIDEO.len().min(at as usize);
+        Ok(Bytes::from_static(&VIDEO[start..VIDEO.len().min(start.saturating_add(count))]))
+    }
+}
+
 impl Server for Catalog {
     fn id(&self) -> &str {
         "catalog"
@@ -178,9 +191,8 @@ impl Server for Catalog {
             async move { [SEEN, SEEN_IN_VAIN].contains(&video_id).then_some(Video { len: VIDEO.len() as u64, width: 320, height: 180 }) },
         )
     }
-    fn read_video<'a>(&'a self, video_id: &'a str, part: Range<u64>) -> Answer<'a, Option<Bytes>> {
-        let part = VIDEO.get(part.start as usize..part.end as usize).filter(|_| video_id == SEEN);
-        Box::pin(async move { part.map(Bytes::from_static) })
+    fn film<'a>(&'a self, video_id: &'a str) -> Answer<'a, Option<Arc<dyn File>>> {
+        Box::pin(async move { (video_id == SEEN).then(|| Arc::new(Film) as Arc<dyn File>) })
     }
     fn file<'a>(&'a self, video_id: &'a str) -> Answer<'a, Option<Arc<dyn File>>> {
         Box::pin(async move { Some(self.song(video_id)? as Arc<dyn File>) })

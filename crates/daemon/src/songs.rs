@@ -1,5 +1,5 @@
 //! Real songs: where they are is found by a component, and they are downloaded from there.
-use std::{collections::BTreeMap, io, ops::Range, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io, ops::Range, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use avocado_innertube::{
@@ -9,20 +9,25 @@ use avocado_innertube::{
 use bytes::Bytes;
 use moka::{future::Cache, policy::EvictionPolicy};
 use reqwest::{
-    Client, RequestBuilder, StatusCode, Url,
+    Client, RequestBuilder, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
 use serde_json::{Value, json};
 
 use crate::{
     components::{Answer, Components, Found, Resolver, request},
-    stream::{Source, Stream},
+    shelf::CacheFiles,
+    stream::{Pace, Source, Stream},
 };
 
 /// Of songs, whose files stay open for as long.
-const MAX_SONGS: u64 = 16;
+const MAX_SONGS: u64 = 4;
 /// Of videos it is only known where they are.
 const MAX_VIDEOS: u64 = 64;
+/// Of videos that are being watched. Their files are large.
+const MAX_WATCHED: u64 = 2;
+/// How much of a video is downloaded in advance.
+const AHEAD: u64 = 4 << 20;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct Song {
@@ -86,13 +91,20 @@ impl Recent {
     }
 }
 
-impl Film {
-    /// None: it was turned down, or broke off.
-    async fn read(&self, part: Range<u64>) -> Option<Bytes> {
-        let wanted = part.end - part.start;
-        let response = (self.request)(part).send().await.ok()?;
-        let bytes = if response.status() == StatusCode::OK { response.bytes().await.ok()? } else { return None };
-        (bytes.len() as u64 == wanted).then_some(bytes)
+/// Such a file while it is watched.
+struct Watched(Stream);
+impl File for Watched {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn mime_type(&self) -> &str {
+        "video/mp4"
+    }
+    fn read(&self, at: u64, count: usize) -> io::Result<Bytes> {
+        self.0.read(at, count)
+    }
+    fn is_whole(&self) -> Option<bool> {
+        self.0.is_whole()
     }
 }
 
@@ -100,20 +112,29 @@ pub struct Songs {
     components: Components,
     http: Client,
     recent: Recent,
-    /// Where songs are put while they are downloaded.
-    folder: PathBuf,
+    /// Where songs and videos are put while they are downloaded.
+    files: Arc<CacheFiles>,
     /// Apart from the songs, which may be on the disk already.
     films: Cache<String, Arc<Film>>,
+    watched: Cache<String, Arc<Watched>>,
     /// Whose songs they are, if anybody's.
     account: Option<YouTube>,
 }
 impl Songs {
     /// # Panics
     /// If the system offers no way to make TLS connections.
-    pub fn new(components: Components, account: Option<YouTube>, folder: PathBuf) -> Self {
+    pub fn new(components: Components, account: Option<YouTube>, files: Arc<CacheFiles>) -> Self {
         // It has no cookie store unless given one
         let http = Client::builder().user_agent(USER_AGENT).timeout(TIMEOUT).build().expect("TLS is available");
-        Self { components, http, recent: Recent::default(), films: Cache::new(MAX_VIDEOS), account, folder }
+        Self {
+            components,
+            http,
+            recent: Recent::default(),
+            films: Cache::new(MAX_VIDEOS),
+            watched: Cache::new(MAX_WATCHED),
+            account,
+            files,
+        }
     }
     pub async fn get(&self, video_id: &str) -> Result<Arc<Song>, SongError> {
         let find = async {
@@ -130,16 +151,34 @@ impl Songs {
     pub async fn video(&self, video_id: &str) -> Option<Video> {
         self.films.get(video_id).await.map(|film| film.video)
     }
-    pub async fn read_video(&self, video_id: &str, part: Range<u64>) -> Option<Bytes> {
-        if let Some(film) = self.films.get(video_id).await
-            && let Some(bytes) = film.read(part.clone()).await
-        {
-            return Some(bytes);
+    /// Its file, which is downloaded as it is read.
+    pub async fn film(&self, video_id: &str) -> Option<Arc<dyn File>> {
+        if let Some(watched) = self.watched.get(video_id).await {
+            if !watched.0.has_failed() {
+                return Some(watched);
+            }
+            self.watched.invalidate(video_id).await;
+            self.films.invalidate(video_id).await;
         }
-        // Addresses are good for some hours, and may have to be found once more
-        self.films.invalidate(video_id).await;
-        let find = async { self.find(video_id).await.ok()?.film };
-        self.films.optionally_get_with(video_id.to_owned(), find).await?.read(part).await
+        let open = async {
+            if let Some(film) = self.films.get(video_id).await
+                && let Some(watched) = self.watch(film).await
+            {
+                return Some(watched);
+            }
+            // Addresses are good for some hours, and may have to be found once more
+            self.films.invalidate(video_id).await;
+            let film = self.find(video_id).await.ok()?.film?;
+            self.films.insert(video_id.to_owned(), film.clone()).await;
+            self.watch(film).await
+        };
+        Some(self.watched.optionally_get_with(video_id.to_owned(), open).await?)
+    }
+    async fn watch(&self, film: Arc<Film>) -> Option<Arc<Watched>> {
+        let len = film.video.len;
+        let pace = Some(Pace { ahead: AHEAD, complete: self.files.may_keep(len) });
+        let source = Source { request: Box::new(move |part| (film.request)(part)), len, pace };
+        Some(Arc::new(Watched(Stream::open(source, self.files.folder()).await.ok()??)))
     }
 
     async fn find(&self, video_id: &str) -> Result<Song, SongError> {
@@ -204,8 +243,8 @@ impl Songs {
         })
     }
     async fn open(&self, found: &Found) -> anyhow::Result<Stream> {
-        let source = Source { request: Box::new(self.request(&found.url, &found.headers)?), len: found.content_length };
-        Stream::open(source, &self.folder).await?.context("YouTube refused to send all of it")
+        let source = Source { request: Box::new(self.request(&found.url, &found.headers)?), len: found.content_length, pace: None };
+        Stream::open(source, self.files.folder()).await?.context("YouTube refused to send all of it")
     }
 }
 

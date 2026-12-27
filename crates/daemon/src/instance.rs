@@ -64,9 +64,9 @@ impl Paths {
     pub fn servers(&self) -> PathBuf {
         self.cache.join("servers")
     }
-    /// Songs, by what is in their files.
-    pub fn songs(&self) -> PathBuf {
-        self.cache.join("songs")
+    /// Songs and videos, by what is in their files.
+    pub fn kept(&self) -> PathBuf {
+        self.cache.join("cache")
     }
     pub fn components(&self) -> PathBuf {
         self.data.join("components")

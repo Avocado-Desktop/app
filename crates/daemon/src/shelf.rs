@@ -1,4 +1,4 @@
-//! Songs on the disk, so that they are downloaded once. A file is named after what is in it, and only the cache of a profile knows
+//! Songs and videos on the disk, so that they are downloaded once. A file is named after what is in it, and only the cache of a profile knows
 //! which song that is.
 use std::{
     collections::HashSet,
@@ -68,18 +68,18 @@ pub fn read_at(file: &Mutex<fs::File>, at: u64, count: usize) -> io::Result<Byte
 }
 
 /// The files, whoever listens.
-pub struct SongFiles {
+pub struct CacheFiles {
     folder: PathBuf,
     max: AtomicU64,
 }
 /// What an open profile has of them.
 pub struct SongShelf {
-    files: Arc<SongFiles>,
+    files: Arc<CacheFiles>,
     /// Those that are being put there.
     coming: Mutex<HashSet<String>>,
 }
 impl SongShelf {
-    pub fn new(files: Arc<SongFiles>) -> Self {
+    pub fn new(files: Arc<CacheFiles>) -> Self {
         Self { files, coming: Mutex::default() }
     }
     /// Looks on the disk.
@@ -96,14 +96,24 @@ impl SongShelf {
     }
     /// Once all of it is there. `player_response` and `video` are what was said about it.
     pub fn keep(self: &Arc<Self>, store: Weak<Store>, id: String, file: Arc<dyn File>, player_response: Value, video: Option<Video>) {
-        if file.is_whole() == Some(false) || !self.coming().insert(id.clone()) {
+        if file.is_whole() == Some(false) || !self.files.may_keep(file.len()) || !self.coming().insert(id.clone()) {
             return;
         }
         let this = self.clone();
         tokio::spawn(async move {
-            while file.is_whole().is_none() && store.strong_count() > 0 {
+            // It must not hold on to a video that nobody watches to its end
+            let (waiting, mut now) = (Arc::downgrade(&file), Some(file));
+            let file = loop {
+                match now.take().or_else(|| waiting.upgrade()).filter(|_| store.strong_count() > 0) {
+                    Some(file) if file.is_whole().is_some() => break file,
+                    Some(_) => {}
+                    None => {
+                        this.coming().remove(&id);
+                        return;
+                    }
+                }
                 sleep(LOOK_AGAIN).await;
-            }
+            };
             let (shelf, key) = (this.clone(), id.clone());
             let kept = spawn_blocking(move || {
                 let Some(store) = store.upgrade().filter(|_| file.is_whole() == Some(true)) else { return Ok(()) };
@@ -123,9 +133,16 @@ impl SongShelf {
         self.coming.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
-impl SongFiles {
+impl CacheFiles {
     pub fn new(folder: PathBuf) -> Self {
         Self { folder, max: AtomicU64::new(u64::MAX) }
+    }
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+    /// One that takes most of the room would leave none for others.
+    pub fn may_keep(&self, len: u64) -> bool {
+        len <= self.max.load(SeqCst) / 2
     }
     /// 0 for none. It counts from the next time that anything is put there or measured.
     pub fn set_limit(&self, megabytes: u32) {
@@ -172,9 +189,9 @@ impl SongFiles {
         let files = list(&self.folder)?;
         Ok((files.len() as u64, files.iter().map(|file| file.len).sum()))
     }
-    pub fn clear(&self, except: Option<&Entry>) -> io::Result<()> {
-        let except = except.map(|entry| path(&self.folder, &entry.hash));
-        list(&self.folder)?.iter().filter(|file| Some(&file.path) != except.as_ref()).try_for_each(|file| remove(&file.path))
+    pub fn clear(&self, except: &[Entry]) -> io::Result<()> {
+        let except: Vec<_> = except.iter().map(|entry| path(&self.folder, &entry.hash)).collect();
+        list(&self.folder)?.iter().filter(|file| !except.contains(&file.path)).try_for_each(|file| remove(&file.path))
     }
 }
 pub fn size_of(folder: &Path) -> io::Result<u64> {
@@ -246,7 +263,7 @@ mod tests {
         fn new(max: u64) -> Self {
             let home = tempfile::tempdir().unwrap();
             let store = Arc::new(Store::open(&home.path().join("cache.db"), &home.path().join("me.db"), None).unwrap());
-            let files = SongFiles { folder: home.path().join("songs"), max: max.into() };
+            let files = CacheFiles { folder: home.path().join("cache"), max: max.into() };
             let shelf = Arc::new(SongShelf::new(Arc::new(files)));
             Self { home, store, shelf }
         }
@@ -268,7 +285,7 @@ mod tests {
         assert!(trial.get("a").is_none());
         trial.keep("a", b"abc").await;
         trial.keep("same", b"abc").await;
-        let name = "songs/b/ba/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let name = "cache/b/ba/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert_eq!(fs::read(trial.home.path().join(name)).unwrap(), b"abc");
         assert_eq!(trial.shelf.files.count().unwrap(), (1, 3));
         let kept = trial.get("a").unwrap();
@@ -293,11 +310,12 @@ mod tests {
         sleep(Duration::from_millis(20)).await;
         trial.keep("c", b"ccc").await;
         assert_eq!(["a", "b", "c"].map(|id| trial.get(id).is_some()), [true, false, true]);
+        assert!(!trial.shelf.files.may_keep(4));
         // Without a limit
         trial.shelf.files.set_limit(0);
         trial.keep("b", b"bbb").await;
         assert_eq!(trial.shelf.files.count().unwrap(), (3, 9));
-        trial.shelf.files.clear(Some(&trial.get("c").unwrap().entry)).unwrap();
+        trial.shelf.files.clear(&[trial.get("c").unwrap().entry]).unwrap();
         assert_eq!(["a", "b", "c"].map(|id| trial.get(id).is_some()), [false, false, true]);
     }
 }

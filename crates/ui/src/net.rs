@@ -131,11 +131,11 @@ impl Api {
         let task = self.runtime.spawn(async move { client.storage().await });
         async move { task.await? }.boxed()
     }
-    /// Removes the kept songs, except for the current one, and says what is there then.
-    pub fn clear_songs(&self) -> BoxFuture<'static, Result<Storage>> {
+    /// Removes the kept songs and videos, except for the current one, and says what is there then.
+    pub fn clear_cache(&self) -> BoxFuture<'static, Result<Storage>> {
         let client = self.client.clone();
         let task = self.runtime.spawn(async move {
-            client.clear_songs().await?;
+            client.clear_cache().await?;
             client.storage().await
         });
         async move { task.await? }.boxed()

@@ -12,7 +12,10 @@ use wiremock::{
 use avocado_innertube::server::Video;
 
 use super::*;
-use crate::songs::{SongError, Songs};
+use crate::{
+    shelf::CacheFiles,
+    songs::{SongError, Songs},
+};
 
 /// Answers with a song of 10 bytes on the test's server.
 const FINDS: &str = r#"printf '{"url":"%s/song?x=1","mimeType":"audio/webm","itag":251,"contentLength":10,"durationMs":201581,"bitrate":1,"headers":{"x-key":"secret"}}' "$ORIGIN""#;
@@ -72,6 +75,9 @@ impl Site {
     fn open(&self) -> Components {
         Components::open(self.home.path().join("components"), Some(format!("{}/manifest", self.server.uri())))
     }
+    fn files(&self) -> Arc<CacheFiles> {
+        Arc::new(CacheFiles::new(self.home.path().join("cache")))
+    }
     async fn manifest_requests(&self) -> usize {
         self.server.received_requests().await.unwrap().iter().filter(|request| request.url.path() == "/manifest").count()
     }
@@ -87,7 +93,7 @@ async fn a_song_waits_for_the_first_installation() {
     let components = site.open();
     components.start();
     assert!(components.state().borrow().getting_ready);
-    let songs = Songs::new(components.clone(), None, site.home.path().join("songs"));
+    let songs = Songs::new(components.clone(), None, site.files());
     let song = songs.get("song").await.ok().unwrap();
     assert_eq!(song.audio.read(3, 4).unwrap()[..], *b"3456");
     let format = &song.player_response["streamingData"]["adaptiveFormats"][0];
@@ -107,23 +113,21 @@ async fn a_song_waits_for_the_first_installation() {
 
 #[tokio::test]
 async fn a_video_is_found_again_when_its_address_expired() {
-    const FINDS_BOTH: &str = r#"printf '{"url":"%s/song?x=1","mimeType":"audio/webm","itag":251,"contentLength":10,"durationMs":1,"bitrate":1,"headers":{"x-key":"secret"},"video":{"url":"%s/film?x=1","contentLength":90,"width":1280,"height":720,"itag":136}}' "$ORIGIN" "$ORIGIN""#;
+    const FINDS_BOTH: &str = r#"printf '{"url":"%s/song?x=1","mimeType":"audio/webm","itag":251,"contentLength":10,"durationMs":1,"bitrate":1,"headers":{"x-key":"secret"},"video":{"url":"%s/film?x=1","contentLength":10,"width":1280,"height":720,"itag":136}}' "$ORIGIN" "$ORIGIN""#;
     let site = Site::new().await;
     site.publish(&[("web", "1", FINDS_BOTH)]).await;
-    let part = || Mock::given(path("/film")).and(query_param("range", "4-7")).and(header("x-key", "secret"));
+    let part = || Mock::given(path("/film")).and(query_param("range", "0-9")).and(header("x-key", "secret"));
     part().respond_with(ResponseTemplate::new(403)).up_to_n_times(1).with_priority(1).mount(&site.server).await;
-    part().respond_with(ResponseTemplate::new(200).set_body_bytes(*b"4567")).mount(&site.server).await;
+    part().respond_with(ResponseTemplate::new(200).set_body_bytes(*b"0123456789")).mount(&site.server).await;
     let components = site.open();
     components.update(None).await;
-    let songs = Songs::new(components, None, site.home.path().join("songs"));
+    let songs = Songs::new(components, None, site.files());
     assert_eq!(songs.video("song").await, None);
     let first = songs.get("song").await.ok().unwrap();
-    assert_eq!(songs.video("song").await, Some(Video { len: 90, width: 1280, height: 720 }));
-    assert_eq!(songs.read_video("song", 4..8).await.unwrap()[..], *b"4567");
+    assert_eq!(songs.video("song").await, Some(Video { len: 10, width: 1280, height: 720 }));
+    assert_eq!(songs.film("song").await.unwrap().read(4, 4).unwrap()[..], *b"4567");
     // The sound doesn't have to be downloaded again for that
     assert!(Arc::ptr_eq(&first, &songs.get("song").await.ok().unwrap()));
-    // Refused both times
-    assert_eq!(songs.read_video("song", 50..60).await, None);
 }
 
 #[tokio::test]
@@ -250,7 +254,7 @@ async fn the_next_resolver_is_asked_when_one_fails() {
         let site = Site::new().await;
         site.publish(&[("web", "1", first), ("other", "1", FINDS)]).await;
         let components = site.open();
-        assert!(Songs::new(components.clone(), None, site.home.path().join("songs")).get("song").await.is_ok(), "{first}");
+        assert!(Songs::new(components.clone(), None, site.files()).get("song").await.is_ok(), "{first}");
         // Which doesn't go unnoticed
         assert!(matches!(component(&components, "web").state, ComponentState::Failed(_)), "{first}");
         let resolver = components.resolvers().await.unwrap().remove(0);
@@ -259,13 +263,10 @@ async fn the_next_resolver_is_asked_when_one_fails() {
     }
     let site = Site::new().await;
     site.publish(&[("web", "1", r#"echo '{"unplayable":"Not here."}'"#), ("other", "1", FINDS)]).await;
-    assert_eq!(
-        Songs::new(site.open(), None, site.home.path().join("songs")).get("song").await.err(),
-        Some(SongError::Refused("Not here.".into()))
-    );
+    assert_eq!(Songs::new(site.open(), None, site.files()).get("song").await.err(), Some(SongError::Refused("Not here.".into())));
     let site = Site::new().await;
     site.publish(&[("web", "1", FAILS)]).await;
-    assert!(matches!(Songs::new(site.open(), None, site.home.path().join("songs")).get("song").await.err(), Some(SongError::NotFound(_))));
+    assert!(matches!(Songs::new(site.open(), None, site.files()).get("song").await.err(), Some(SongError::NotFound(_))));
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@ use std::time::Duration;
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 use reqwest::{RequestBuilder, Response};
+use tokio::sync::Notify;
 
 use crate::shelf::read_at;
 
@@ -16,12 +17,24 @@ const CHUNK: u64 = 256 * 1024;
 const TRIES: u32 = 4;
 /// Before the second try; the later ones wait longer.
 const PAUSE: Duration = Duration::from_millis(500);
+const IDLE: Duration = Duration::from_secs(5);
 
-/// Where a song comes from.
+/// For what is only downloaded as it is needed.
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    /// How far, in bytes.
+    pub ahead: u64,
+    /// With half of it there, the rest is downloaded too.
+    pub complete: bool,
+}
+
+/// Where a song or a video comes from.
 pub struct Source {
     /// Asks for a part of it. Its address may give access to the song, so it isn't for the log.
     pub request: Box<dyn Fn(Range<u64>) -> RequestBuilder + Send + Sync>,
     pub len: u64,
+    /// None: all of it at once.
+    pub pace: Option<Pace>,
 }
 
 /// Clones share what was downloaded. The download ends with the last of them.
@@ -34,6 +47,8 @@ struct Inner {
     file: Option<Mutex<File>>,
     state: Mutex<State>,
     arrived: Condvar,
+    /// Another part is wanted.
+    asked: Arc<Notify>,
 }
 #[derive(Clone)]
 enum Chunk {
@@ -78,7 +93,13 @@ impl Stream {
         let made = std::fs::create_dir_all(folder).and_then(|()| tempfile::tempfile_in(folder));
         let file = made.inspect_err(|error| tracing::warn!("A song stays in memory: {error}")).ok().map(Mutex::new);
         let chunks = vec![Chunk::Missing; usize::try_from(len.div_ceil(CHUNK)).unwrap_or_default()];
-        Self(Arc::new(Inner { len, file, state: Mutex::new(State { chunks, wanted: 0, failed: false }), arrived: Condvar::new() }))
+        Self(Arc::new(Inner {
+            len,
+            file,
+            state: Mutex::new(State { chunks, wanted: 0, failed: false }),
+            arrived: Condvar::new(),
+            asked: Arc::default(),
+        }))
     }
 
     /// Starts to download it. `None` if the server won't send all of it, which shows at its end.
@@ -89,7 +110,7 @@ impl Stream {
         let stream = Self::new(source.len, folder);
         stream.0.put(last, end);
         stream.0.put(0, start);
-        tokio::spawn(download(source, Arc::downgrade(&stream.0)));
+        tokio::spawn(download(source, Arc::downgrade(&stream.0), stream.0.asked.clone()));
         Ok(Some(stream))
     }
 
@@ -135,6 +156,7 @@ impl Stream {
         let (index, offset) = ((at / CHUNK) as usize, (at % CHUNK) as usize);
         let mut state = self.0.state();
         state.wanted = index;
+        self.0.asked.notify_one();
         loop {
             match (&state.chunks[index], &self.0.file) {
                 (Chunk::InMemory(chunk), _) => return Ok(chunk.slice(offset..chunk.len().min(offset.saturating_add(count)))),
@@ -184,14 +206,24 @@ async fn receive(response: Response, stream: Weak<Inner>) {
     }
 }
 
-async fn download(source: Source, stream: Weak<Inner>) {
+async fn download(source: Source, stream: Weak<Inner>, asked: Arc<Notify>) {
     loop {
         let index = {
             let Some(stream) = stream.upgrade() else { return };
             let state = stream.state();
             let missing = |from: usize| state.chunks[from..].iter().position(|chunk| matches!(chunk, Chunk::Missing)).map(|at| from + at);
             let Some(index) = missing(state.wanted).or_else(|| missing(0)) else { return };
-            index
+            let can_wait = source.pace.is_some_and(|pace| {
+                let there = state.chunks.iter().filter(|chunk| !matches!(chunk, Chunk::Missing)).count();
+                let is_near = (state.wanted..=state.wanted + (pace.ahead / CHUNK) as usize).contains(&index);
+                !is_near && !(pace.complete && there * 2 >= state.chunks.len())
+            });
+            (!can_wait).then_some(index)
+        };
+        let Some(index) = index else {
+            // Now and then it looks whether anybody still needs the rest
+            let _ = tokio::time::timeout(IDLE, asked.notified()).await;
+            continue;
         };
         let mut chunk = None;
         for tried in 0..TRIES {
@@ -201,7 +233,13 @@ async fn download(source: Source, stream: Weak<Inner>) {
                     chunk = Some(bytes);
                     break;
                 }
-                Ok(None) => tracing::warn!("A part of a song was refused"),
+                Ok(None) => {
+                    tracing::warn!("A part of a song was refused");
+                    if source.pace.is_some() {
+                        // Its address expired, which happens during a long pause. Another one can be asked for
+                        break;
+                    }
+                }
                 Err(error) => tracing::warn!("A part of a song: {error}"),
             }
         }
@@ -247,7 +285,7 @@ mod tests {
         // Everything else is a 404
         let url = server.uri();
         let request = move |part: Range<u64>| Client::new().get(format!("{url}/?range={}-{}", part.start, part.end - 1));
-        let source = Source { request: Box::new(request), len };
+        let source = Source { request: Box::new(request), len, pace: None };
         let home = tempfile::tempdir().unwrap();
         let stream = Stream::open(source, home.path()).await.unwrap().unwrap();
         assert!(!stream.has_failed());
@@ -256,6 +294,42 @@ mod tests {
         assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
         assert!(stream.has_failed() && stream.is_whole() == Some(false));
         assert_eq!(stream.read(2 * CHUNK, 1).unwrap()[..], [2]);
+    }
+
+    #[tokio::test]
+    async fn a_video_is_downloaded_as_it_is_watched_and_finished_after_half() {
+        for complete in [true, false] {
+            let server = MockServer::start().await;
+            let part = ResponseTemplate::new(200).set_body_bytes(vec![7; CHUNK as usize]);
+            Mock::given(wiremock::matchers::any()).respond_with(part).mount(&server).await;
+            let (url, home) = (server.uri(), tempfile::tempdir().unwrap());
+            let request = move |part: Range<u64>| Client::new().get(format!("{url}/{}", part.start));
+            let pace = Some(Pace { ahead: 2 * CHUNK, complete });
+            let source = Source { request: Box::new(request), len: 12 * CHUNK, pace };
+            let stream = Stream::open(source, home.path()).await.unwrap().unwrap();
+            // Of 12, the first and the last come at once
+            let there = async |count: usize| {
+                let mut requests = 0;
+                for _ in 0..200 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    requests = server.received_requests().await.unwrap().len();
+                    if requests >= count {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                assert_eq!((requests, server.received_requests().await.unwrap().len()), (count, count));
+            };
+            there(4).await;
+            assert_eq!(stream.is_whole(), None);
+            let read = async |index: u64| {
+                let stream = stream.clone();
+                assert_eq!(tokio::task::spawn_blocking(move || stream.read(index * CHUNK, 1)).await.unwrap().unwrap()[..], [7]);
+            };
+            read(4).await;
+            there(if complete { 12 } else { 7 }).await;
+            assert_eq!(stream.is_whole(), complete.then_some(true));
+        }
     }
 
     #[tokio::test]

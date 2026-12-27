@@ -283,12 +283,12 @@ async fn a_played_song_stays_on_the_disk() {
     let mut storage = Storage::default();
     for _ in 0..500 {
         storage = trial.running.client.storage().await.unwrap();
-        if storage.songs > 0 {
+        if storage.files > 0 {
             break;
         }
         sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!((storage.songs, storage.song_bytes), (1, bytes.len() as u64));
+    assert_eq!((storage.files, storage.cache_bytes), (1, bytes.len() as u64));
     assert!(storage.page_bytes > 0 && storage.profile_bytes > 0);
 
     trial.window.send(Command::Quit);
@@ -297,8 +297,8 @@ async fn a_played_song_stays_on_the_disk() {
     trial.server.set_gone(true);
     assert_eq!(trial.post("player", song.clone()).await, player);
     assert!(trial.running.client.file(url).await.unwrap() == (200, bytes));
-    trial.running.client.clear_songs().await.unwrap();
-    assert_eq!(trial.running.client.storage().await.unwrap().songs, 0);
+    trial.running.client.clear_cache().await.unwrap();
+    assert_eq!(trial.running.client.storage().await.unwrap().files, 0);
     assert!(trial.running.client.post("player", song).await.is_err());
 }
 

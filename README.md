@@ -6,7 +6,9 @@
 
 **A desktop music player for YouTube Music and your own music server**
 
-[Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [Guide](docs/guide.md)
+<a href="https://github.com/Avocado-Desktop/app/releases/latest/download/Avocado-x86_64.AppImage"><img src="docs/images/download.svg" alt="Download for Linux" height="52"></a>
+
+[Screenshots](#screenshots) · [Install](#install) · [Guide](docs/guide.md)
 
 <br>
 
@@ -16,18 +18,14 @@
 
 ## Features
 
-- Songs, albums, artists, playlists, podcasts and charts from YouTube Music
-- No ads
-- No account needed: likes, playlists and subscriptions are saved on your computer
-- Google sign-in, if you want the library and recommendations you already have
-- Your own music from Navidrome, Gonic and other OpenSubsonic servers
-- Music videos, live recordings and video podcasts, with a switch between cover and video
-- Lyrics that follow the song. Click a line to jump to it
-- Crossfade, even loudness and playback speed
-- Autoplay that keeps going with similar songs
-- Profiles with their own library and queue, and a PIN if you share the computer
-- Background playback with a tray icon, media keys and song notifications
-- A native app, written in Rust
+- **No ads.**
+- **No account needed.** Likes, playlists and subscriptions are saved on your computer. Sign in with Google if you want the library you already have.
+- **Your own music, too**, from Navidrome, Gonic and other OpenSubsonic servers.
+- **Songs and their videos**, with a switch between the two.
+- **Lyrics that follow the song.** Click a line to jump to it.
+- **Crossfade, even loudness, playback speed**, and autoplay that keeps going with similar songs.
+- **Profiles**, each with its own library and queue, and a PIN if you share the computer.
+- **A native app**, written in Rust. It plays on in the background, with a tray icon and media keys.
 
 ## Screenshots
 
@@ -42,40 +40,15 @@
 
 ## Install
 
-Avocado runs on Linux.
+**AppImage:** [Avocado-x86_64.AppImage](https://github.com/Avocado-Desktop/app/releases/latest/download/Avocado-x86_64.AppImage)
 
-### AppImage
-
-[**Download Avocado**](https://github.com/Avocado-Desktop/app/releases/latest/download/Avocado-x86_64.AppImage), make the file executable and open it:
-
-```sh
-chmod +x Avocado-x86_64.AppImage
-./Avocado-x86_64.AppImage
-```
-
-It runs on 64-bit Intel and AMD computers with a distribution from about 2020 or later. It moves to `~/Applications`, adds itself to the app menu, and
-[keeps itself up to date](docs/guide.md#updates).
-
-### Nix
+**Nix:**
 
 ```sh
 nix run github:Avocado-Desktop/app
 ```
 
-This builds it from source. To keep it, add the flake to yours, as `inputs.avocado.url = "github:Avocado-Desktop/app"`, and then one of these:
-
-```nix
-# NixOS
-environment.systemPackages = [ inputs.avocado.packages.x86_64-linux.default ];
-
-# Home Manager
-imports = [ inputs.avocado.homeModules.default ];
-programs.avocado.enable = true;
-```
-
-### From source
-
-You need [Rust](https://rustup.rs):
+**From source**, with [Rust](https://rustup.rs) and [a few build tools](docs/development.md):
 
 ```sh
 git clone https://github.com/Avocado-Desktop/app.git avocado
@@ -83,18 +56,13 @@ cd avocado
 cargo run -p avocado --release
 ```
 
-The first build also builds [mpv](https://mpv.io), for the videos, so it takes a few minutes longer. If the build complains about a missing library, [Development](docs/development.md) lists what it needs.
+[The guide](docs/guide.md#install-and-update) has the rest, such as adding Avocado to NixOS or Home Manager.
 
 ## Coming up
 
 - Downloads for listening offline
 - Plugins
 - macOS and Windows
-
-## Good to know
-
-Avocado isn't made or approved by Google or YouTube. If you sign in, a spare account is the safer choice.
-[The guide](docs/guide.md#google-accounts) explains what happens with your login.
 
 ## Thanks
 
@@ -105,5 +73,6 @@ Avocado isn't made or approved by Google or YouTube. If you sign in, a spare acc
 
 ## License
 
-Avocado is free software under the [GNU General Public License](LICENSE), version 3 or later.
-The fonts and the code from YouTube.js keep [their own licenses](THIRD-PARTY.md).
+[GNU General Public License](LICENSE), version 3 or later. The fonts and the code from YouTube.js keep [their own licenses](THIRD-PARTY.md).
+
+<sub>Avocado is not affiliated with Google or YouTube.</sub>

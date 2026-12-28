@@ -1,117 +1,106 @@
 # Using Avocado
 
-How things work once Avocado is installed. To build it, see [Development](development.md).
+[Install and update](#install-and-update) · [Your library](#your-library) · [Google accounts](#google-accounts) ·
+[Your own music server](#your-own-music-server) · [Profiles](#profiles) · [Videos](#videos) · [Lyrics](#lyrics) ·
+[In the background](#in-the-background) · [Storage](#storage) · [Troubleshooting](#troubleshooting)
 
-## Window and background process
+## Install and update
 
-This opens the window and starts a background process, if none is running. Music lives in the background process, so it
-goes on when the window is closed, unless Settings say otherwise. The tray icon opens the window again, controls playback, and quits. Without a tray,
-closing the window ends both.
+### AppImage
 
-A window that is opened again goes on where the last one was closed: the same pages, scrolled as they were, the history and
-the player page. The background process keeps that in memory, so it is gone once that ends. After three hours without a
-window, the pages are fetched again.
+Download [Avocado](https://github.com/Avocado-Desktop/app/releases/latest/download/Avocado-x86_64.AppImage), make it executable and open it:
 
-| Command | Does |
-|---|---|
-| `avocado` | Opens the window, or brings the open one forward |
-| `avocado serve` | Only the background process: pages, library, queue, playback, tray icon, media controls |
+```sh
+chmod +x Avocado-x86_64.AppImage
+./Avocado-x86_64.AppImage
+```
 
-Press `?` in the window for keyboard shortcuts.
+It runs on 64-bit Intel and AMD computers, with a distribution from about 2020 or later.
 
-## Where the music comes from
+Avocado moves into `~/Applications` and adds itself to your app menu, so you can delete the download. New versions are downloaded by themselves. You
+get them with the next start, or right away with **Settings → About → Restart to update**. There you can also go back to the version before, or
+turn updates off.
 
-Each profile has one source, which is chosen when it is added: YouTube Music, or a server of your own.
+To remove Avocado, turn off **Settings → General → Show in the app menu**, quit it, and delete `~/Applications/Avocado.AppImage`.
 
-YouTube Music is used signed out and without cookies, unless the profile is for a Google account. Signed out, anything that
-would write there is refused before it leaves the computer.
+### Nix
+
+```sh
+nix run github:Avocado-Desktop/app
+```
+
+To keep it, add `inputs.avocado.url = "github:Avocado-Desktop/app"` to your flake, and then one of these:
+
+```nix
+# NixOS
+environment.systemPackages = [ inputs.avocado.packages.x86_64-linux.default ];
+
+# Home Manager
+imports = [ inputs.avocado.homeModules.default ];
+programs.avocado.enable = true;
+```
+
+Avocado is then updated together with your flake.
 
 ## Your library
 
-Likes, dislikes, playlists, subscriptions and saved albums work without an account: they are kept on this computer, in
-an SQLite database. YouTube Music's pages come as they would for anyone, and Avocado puts your own marks on them before
-the window gets them. Songs you dislike don't turn up in radio, autoplay or on Home; they stay in search, albums and playlists.
-Home starts with "Listen again" once you have played something: a song counts after half of it, or after 4 minutes.
+Like songs, make playlists, save albums and subscribe to artists, all without an account. Everything is saved on your computer.
 
-Pages you have visited are kept too, for an hour (Home and Explore) up to 30 days (lyrics). Without a network, they
-open even when they are older than that. Only information is kept: covers and songs still need the network.
-
-## Profiles
-
-Several people, or several tastes, can share one Avocado. Each profile has its own library, queue, repeat, autoplay, crossfade,
-notifications and starting page. Volume, components and what happens when the window closes are the same for all. The
-picture at the top right switches between them, which pauses the music and keeps the queue for next time.
-
-A profile can have a PIN. Its files are then encrypted ([SQLCipher](https://www.zetetic.net/sqlcipher/), with a key that
-only the PIN opens), and Avocado asks for it after a start, after "Lock now", and after your screen was locked. The music goes on while
-a profile is locked, and can be paused and skipped. Wrong PINs make you wait longer each time.
-
-- **A forgotten PIN can't be reset.** Settings → Profiles can export a library to a file, which isn't encrypted, and import it as a new profile.
-- It is meant to keep out the people around you. Someone who copies the files and has time can try out all short PINs.
-- What was looked at before the PIN was set can still be in the cache that profiles without one share.
-- Kept songs and videos aren't encrypted. Their files have no titles in their names, and which song is which is only written in the encrypted part.
-
-## Your own music server
-
-Add a profile, choose "Your music server", and enter its address with your user name and password, or with an API key if it
-has those. Tried with Navidrome 0.66 and Gonic 0.23.
-
-- **The library is the server's.** Likes are its stars, and playlists are its playlists. Avocado keeps a copy, which it brings up to
-  date when the profile opens and every hour. While the server is out of reach, nothing can be changed.
-- **Dislikes stay on this computer**, because OpenSubsonic has none. Settings → Profiles can use 1 star for them.
-- **Plays are told to the server**, later if it was out of reach. Settings → Scrobbling turns that off.
-- **Songs come as the files they are.** What Avocado can't decode, such as WMA, is asked for as MP3.
-- **The login is encrypted**, with a key in your system's keyring. Without a keyring, the profile needs a PIN. The password itself
-  isn't kept, unless the server accepts nothing else. Before a password or key would be sent without HTTPS, Avocado asks.
+- **Home** starts with "Listen again" once you have played something.
+- **Disliked songs** stay out of radio, autoplay and Home. You still find them in search, albums and playlists.
+- **Pages you have visited** open without a network, too.
+- **Settings → Profiles** exports your library to a file, and imports it again. That file isn't encrypted.
 
 ## Google accounts
 
-A profile can be for a channel of your Google account. Its library, Home page and history are then those of YouTube Music.
+Add a profile and choose **Google account** to get your YouTube Music library, recommendations and history. What you play is added to your
+history, as on the website.
 
-- **Avocado isn't made or approved by Google**, which might object to your account being used with it. A spare one is safer.
-- **You sign in on Google's own page**, in a window whose address you can see. It is
-  [a component](https://github.com/Avocado-Desktop/components) that runs in Electron (about 280 MB on the disk), which is downloaded
-  when you first sign in and never runs otherwise. Avocado gets the cookies of YouTube, and never sees your password.
-- **The cookies are encrypted**, with a key in your system's keyring, or with a PIN where there is none. Avocado renews them by itself.
-- **If Google ends the login**, pages you have seen can still be opened. Settings → Profiles signs you in again. Signing out there, or
-  deleting the profile, asks Google to end it too. In the first trial Google went on accepting it; Avocado says so then, and you can end
-  it in your Google Account → Security → Your devices.
-- **Songs are found without your account** where that is possible. It is used for those that need one, such as with an age limit, and
-  always if you have Premium.
-- **What you play is in your history**, as on the website.
-- **Your account's picture** stands for the profile. Like its name, it can be seen without the profile's PIN.
-- Uploaded songs aren't supported.
+You sign in on Google's own page, and Avocado never sees your password. The login is saved encrypted. The first time, Avocado downloads the window for
+signing in, which takes about 280 MB.
 
-How long such a login lasts is still being tested. `sign-in.log` in the cache folder says when it was renewed and why, without any
-cookies.
+- **Premium** is used if you have it.
+- **More than one channel?** A profile is for one of them, and you can add another profile for the next.
+- **Signing out** is in Settings → Profiles. Google may keep the login in its list: to end it there as well, go to your Google Account → Security →
+  Your devices.
+- Google might object to an account being used with another app. A spare account keeps your main one out of it.
 
-## Background tasks
+## Your own music server
 
-What takes longer happens in the background, such as finding out what the songs of an imported library are. A ring at the
-top right shows how far it is, and opens a list to pause, stop or continue tasks, and to see what failed. They are also in
-Settings → Background tasks. A task belongs to its profile: it waits while another one is open, and goes on after a restart where it was.
+Add a profile, choose **Your music server**, and enter its address and your login. Navidrome, Gonic and other servers that speak OpenSubsonic work, and
+so do API keys.
+
+- **Likes and playlists are the server's**, so your other apps have them, too.
+- **Plays are reported to the server.** Settings → Scrobbling turns that off.
+- **Dislikes are saved on this computer.** Settings → Profiles can also save them there, as 1 star.
+- **Your login is saved encrypted.** Avocado asks before it would send it over a connection without HTTPS.
+
+## Profiles
+
+Share Avocado with others, or keep your tastes apart. Each profile has its own library, queue and playback settings. Switch with the picture at the
+top right: the music pauses, and the queue waits for you.
+
+Give a profile a PIN to encrypt its library. Avocado asks for the PIN after a start, after **Lock now**, and after your screen was locked.
+
+- **A forgotten PIN can't be reset.** Export your library if you want a way back.
+- A PIN keeps out the people around you. Somebody who copies your files can try out all short PINs, so take a long one if that matters to you.
+- Songs and videos on the disk aren't encrypted, and neither are pages you opened before you set the PIN.
 
 ## Videos
 
-Above the art on the player page is a switch: **Song** shows the cover, **Video** the moving picture. The sound stays the same, so you
-can switch at any moment. That counts for the current song only. Songs start with the cover, or with the video if you turn on **Prefer video playback** in Settings → Playback.
+Switch between **Song** and **Video** above the cover on the player page, at any moment: the sound goes on. The switch is for the current song. To always start with the video, turn on **Settings → Playback → Prefer video playback**.
 
-It works for music videos, live recordings, uploads and video podcasts. For plain songs it is greyed out, as their video on YouTube is
-a still picture of the cover. Music servers have no videos here.
-
-Videos come in up to 720p, which is some 5 to 15 MB a minute. They are downloaded while the player page is open, a little ahead of what you see. See [Kept songs and videos](#kept-songs-and-videos).
+It works for music videos, live recordings, uploads and video podcasts.
 
 ## Lyrics
 
-Lyrics follow the song, and a click on a line jumps to it. YouTube Music only sends the times to its phone apps, so lyrics
-are asked for as one of those, as [Pear Desktop](https://github.com/pear-devs/pear-desktop) (MIT) found out. Songs without
-times get the plain text that the web client gets.
+Lyrics follow the song. Click a line to jump to it. Songs without timed lyrics show the text.
 
-## Control it from elsewhere
+## In the background
 
-On Linux, Avocado is a complete [MPRIS](https://specifications.freedesktop.org/mpris-spec/latest/) player,
-`org.mpris.MediaPlayer2.avocado`. Media keys, the desktop's media widget and `playerctl` all work, and so do the queue
-(`TrackList`) and the library's playlists (`Playlists`).
+The music goes on when you close the window. The tray icon opens it again, where you left off, and quits Avocado. To end the music with the window instead, turn off **Settings → General → Keep playing when the window closes**.
+
+Media keys and your desktop's media controls work, and so does `playerctl`:
 
 ```sh
 playerctl -p avocado play-pause
@@ -122,46 +111,29 @@ playerctl -p avocado open "https://music.youtube.com/playlist?list=<id>"
 
 `open` takes links to songs and playlists on YouTube and YouTube Music.
 
-Lyrics are in `xesam:asText` once the Lyrics tab has shown them for the current song. They aren't fetched otherwise.
+Longer tasks, such as importing a library, show a ring at the top right. Click it to pause, stop or continue them.
 
-## Updates
+Press `?` in the window for keyboard shortcuts.
 
-An AppImage looks for a new version when it starts and once a day, and downloads it. You get it with the next start, or right away with
-Settings → About → Restart to update. The version before is kept, so you can go back to it there, and that is also where you turn this off.
+## Storage
 
-The first time you start the AppImage, it copies itself to `~/Applications/Avocado.AppImage` and goes on from there, so you can delete the
-download. Starting a newer download replaces that copy, and starting an older one opens the copy. It stays where it is if it is anywhere in
-`~/Applications` already, or if `AVOCADO_HOME` is set.
+Songs and videos you played are kept on the disk, and played from there the next time. **Settings → Storage** shows how much that takes, sets the limit
+(1 GB at first), and clears it. When it is full, what you haven't played for longest goes first.
 
-It also adds itself to the app menu. Settings → General → Show in the app menu removes that entry. To remove Avocado, do that, quit it, and delete
-the copy.
+| Folder | Holds |
+|---|---|
+| `~/.local/share/avocado` | Your profiles and libraries |
+| `~/.config/avocado` | Settings |
+| `~/.cache/avocado` | Songs, videos and pages. You can delete it |
 
-If it doesn't start and mentions FUSE, install your distribution's `fuse3`.
+## Troubleshooting
 
-Other builds, such as your own, leave updates and the app menu to you.
+**The AppImage doesn't start and mentions FUSE.** Install your distribution's `fuse3`.
 
-### With Nix
+**The window doesn't open with Nix on another distribution than NixOS.** Start it with [nixGL](https://github.com/nix-community/nixGL), so that it finds your graphics driver.
 
-Avocado is updated together with your flake. Deno and Electron come from nixpkgs then, so Settings → Components can't change them, while
-the component for YouTube goes on updating itself.
+**Google ended the login.** Sign in again in Settings → Profiles.
 
-On another distribution than NixOS, programs from Nix may not find your graphics driver. If the window doesn't open, start it with
-[nixGL](https://github.com/nix-community/nixGL).
+**Closing the window ends the music.** Turn on Settings → General → Keep playing when the window closes. It needs a desktop with a tray.
 
-## Files
-
-On Linux, files are in `~/.local/share/avocado` (`profiles/` has a database for each profile, `profiles.json` lists them, `components/`, `updates/`), `~/.config/avocado` and
-`~/.cache/avocado` (`servers/` holds what is known of songs and pages, `cache/` the songs and videos you played; both can be deleted). `AVOCADO_HOME` puts everything in one
-folder instead.
-
-### Kept songs and videos
-
-What you play is downloaded once and then played from the disk, for up to 30 days, or 7 days if it comes from your own music server.
-Settings → Storage shows how much that takes, limits it (1 GB unless you change it), and clears it. When the limit is reached, what you
-haven't played for longest goes first. Anything larger than half of the limit isn't kept.
-
-A song is downloaded as a whole when it starts. A video is downloaded as you watch it, and kept once all of it is there. After half of
-it, the rest is downloaded too.
-
-A file in `cache/` is named after the SHA-256 of its content, as in `cache/4/45/455c60…`, so the same one is there only once. Which song
-that is, is only written in `servers/`.
+**Something else?** [Open an issue](https://github.com/Avocado-Desktop/app/issues).

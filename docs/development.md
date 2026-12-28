@@ -20,6 +20,25 @@ sudo apt install build-essential curl meson nasm pkg-config python3-jinja2 xz-ut
 
 With Nix, `nix develop` has all of that ready.
 
+## Tests
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The window's tests run the real background process, muted, and need a sound device. Those of the media controls need
+`dbus-daemon`, and run on a bus of their own. More tests need YouTube too; add
+`-- --ignored` for those. `--features driver` lets a script operate the running app (see
+[GPUI Kit's driver](https://gpui-kit.com/docs/driver.md)).
+
+To try Avocado with a music server that has no real songs, start the one of the tests. It prints its address and login:
+
+```sh
+cargo run -p avocado-testkit --example subsonic
+```
+
 ## How it works
 
 YouTube Music's server describes each page as a tree of `*Renderer` objects, and the client draws whatever arrives.
@@ -65,6 +84,47 @@ sandbox: they reach the hosts and the folders they need, and nothing else on you
 
 To try out another list, set `AVOCADO_COMPONENTS` to its address.
 
+## Processes
+
+`avocado` opens the window, or brings the open one forward, and starts the background process if none is running. `avocado serve` is only the
+background process: pages, library, queue, playback, tray icon and media controls. It also remembers the pages, history and player page of a closed
+window. After three hours without a window, the pages are fetched again.
+
+On Linux it is an [MPRIS](https://specifications.freedesktop.org/mpris-spec/latest/) player, `org.mpris.MediaPlayer2.avocado`, with the queue
+(`TrackList`) and the library's playlists (`Playlists`). Lyrics are in `xesam:asText` once the Lyrics tab has shown them for the current song.
+
+## Data
+
+| Folder | Holds |
+|---|---|
+| `~/.local/share/avocado` | `profiles.json`, a database for each profile in `profiles/`, `components/`, `updates/` |
+| `~/.config/avocado` | Settings |
+| `~/.cache/avocado` | What is known of songs and pages in `servers/`, songs and videos in `cache/` |
+
+`AVOCADO_HOME` puts everything in one folder instead.
+
+- **Library:** SQLite. YouTube Music's pages come as they would for anyone, and Avocado puts the profile's own marks on them. Signed out, anything that
+  would write to YouTube Music is refused before it leaves the computer.
+- **Plays:** a song counts after half of it, or after 4 minutes.
+- **PIN:** the profile's files are encrypted with [SQLCipher](https://www.zetetic.net/sqlcipher/), with a key that only the PIN opens. Wrong PINs make
+  you wait longer each time.
+- **Pages:** kept for an hour (Home and Explore) up to 30 days (lyrics). Without a network, older ones open as well.
+- **Songs and videos:** kept for up to 30 days, or 7 days from a music server. Anything larger than half of the limit isn't kept. A song is
+  downloaded as a whole when it starts, and a video as it is watched; after half of it, the rest follows. Files are named after the SHA-256 of their
+  content, as in `cache/4/45/455c60…`. Which song that is, is only written in `servers/`.
+- **Lyrics:** YouTube Music only sends the times to its phone apps, so lyrics are asked for as one of those, as
+  [Pear Desktop](https://github.com/pear-devs/pear-desktop) (MIT) found out.
+
+## Logins
+
+- **Google:** the window for signing in is a [component](https://github.com/Avocado-Desktop/components) that runs in Electron. Avocado gets the cookies
+  of YouTube, encrypts them with a key in the system's keyring, or with the PIN where there is none, and renews them. Songs are found without
+  the account where that is possible, and always with it for Premium. `sign-in.log` in the cache folder says when the cookies were renewed and
+  why, without the cookies.
+- **Music servers:** the login is encrypted in the same way. The password itself isn't kept, unless the server accepts nothing else. The copy of the
+  library is brought up to date when the profile opens and every hour, and plays are reported later if the server was out of reach. Files that
+  Avocado can't decode are asked for as MP3.
+
 ## AppImage and releases
 
 ```sh
@@ -82,6 +142,9 @@ To release a version:
 
 Started by hand, the workflow only builds an AppImage to try.
 
+At its first start, the AppImage copies itself to `~/Applications/Avocado.AppImage` and goes on from there. A newer download replaces that copy,
+and an older one opens it. It stays where it is if it is anywhere in `~/Applications` already, or if `AVOCADO_HOME` is set.
+
 Avocado reads `latest.json` of the newest release. It only believes it with a signature (Ed25519) that fits `packaging/update-key.pub`, and
 an update has to match the checksum in it and start before it is used. The private key is the secret `UPDATE_KEY` of the repository.
 Whoever has it can send a program to everybody who uses the AppImage. If it is lost, those who have the AppImage no longer get updates.
@@ -96,6 +159,7 @@ To try out an update, set `AVOCADO_UPDATES` to the address of another `latest.js
   it needs.
 - **Deno and Electron:** what Avocado downloads doesn't start on NixOS. `AVOCADO_TOOLS` names a JSON file with a version and an absolute path for each
   tool, by its id in the list of components, and those are used instead. Electron has to be of the version in that list, at least up to the first dot.
+- **Settings → Components** can't change Deno and Electron then. The component for YouTube goes on updating itself.
 - **Newer versions:** `nix flake update` brings a newer nixpkgs, and with it Deno and Electron.
 
 ```sh
@@ -104,21 +168,3 @@ nix flake check
 nix fmt flake.nix nix/*.nix
 ```
 
-## Tests
-
-```sh
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
-
-The window's tests run the real background process, muted, and need a sound device. Those of the media controls need
-`dbus-daemon`, and run on a bus of their own. More tests need YouTube too; add
-`-- --ignored` for those. `--features driver` lets a script operate the running app (see
-[GPUI Kit's driver](https://gpui-kit.com/docs/driver.md)).
-
-To try Avocado with a music server that has no real songs, start the one of the tests. It prints its address and login:
-
-```sh
-cargo run -p avocado-testkit --example subsonic
-```

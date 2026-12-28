@@ -44,6 +44,18 @@
 
 Avocado runs on Linux.
 
+### AppImage
+
+[**Download Avocado**](https://github.com/Avocado-Desktop/app/releases/latest/download/Avocado-x86_64.AppImage), make the file executable and open it:
+
+```sh
+chmod +x Avocado-x86_64.AppImage
+./Avocado-x86_64.AppImage
+```
+
+It runs on 64-bit Intel and AMD computers with a distribution from about 2020 or later. It moves to `~/Applications`, adds itself to the app menu, and
+[keeps itself up to date](docs/guide.md#updates).
+
 ### Nix
 
 ```sh
@@ -63,7 +75,7 @@ programs.avocado.enable = true;
 
 ### From source
 
-There are no other packages yet, so for now you build it yourself with [Rust](https://rustup.rs):
+You need [Rust](https://rustup.rs):
 
 ```sh
 git clone https://github.com/Avocado-Desktop/app.git avocado

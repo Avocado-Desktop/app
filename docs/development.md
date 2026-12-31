@@ -160,7 +160,8 @@ packaging/flatpak/build.sh
 flatpak install --user target/flatpak/Avocado-x86_64.flatpak
 ```
 
-This packs the program of the AppImage as `moe.avocado.Avocado`, and needs `flatpak-builder` and `org.freedesktop.Sdk//26.08`.
+This packs the program of the AppImage as `moe.avocado.Avocado`, and needs `flatpak-builder` and `org.freedesktop.Sdk//26.08`. The file, also the one of a
+release, is for trying it: only what is installed from the repository gets updates.
 
 What is different in there (`instance::flatpak`):
 

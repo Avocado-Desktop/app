@@ -39,6 +39,7 @@ trait Notifications {
         hints: HashMap<&str, Variant<'_>>,
         expire_timeout: i32,
     ) -> zbus::Result<u32>;
+    fn close_notification(&self, id: u32) -> zbus::Result<()>;
 }
 
 pub async fn run(bus: Connection, mut now: watch::Receiver<Now>, backend: Arc<Backend>, covers: PathBuf) {
@@ -85,8 +86,12 @@ async fn tell(
         hints.insert("image-path", Variant::from(cover));
     }
     let body = escape(&song.text("longBylineText"));
-    // The last one goes, so they don't pile up
-    desktop.notify("Avocado", last, app_id(), &song.text("title"), &body, &[], hints, -1).await
+    // The last one goes, so they don't pile up. Not by replacing it: once it has expired, Plasma wouldn't show the new one either
+    if last != 0 {
+        // Some desktops object if it is gone already
+        let _ = desktop.close_notification(last).await;
+    }
+    desktop.notify("Avocado", 0, app_id(), &song.text("title"), &body, &[], hints, -1).await
 }
 /// As a local file, the only kind that all desktops show.
 async fn cover(http: &Client, song: &Song, backend: &Backend, covers: &Path) -> Option<String> {

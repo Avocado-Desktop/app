@@ -32,7 +32,12 @@ esac
 
 sign=(--gpg-sign="$key")
 if [[ -n ${GNUPGHOME:-} ]]; then sign+=(--gpg-homedir="$GNUPGHOME"); fi
-flatpak build-import-bundle "${sign[@]}" "$repo" "$bundle"
+# The bundle knows nothing of the versions before it. So it is committed anew, as the one that follows them
+new=$(mktemp -d)
+trap 'rm -rf "$new"' EXIT
+ostree init --repo="$new" --mode=archive
+flatpak build-import-bundle --no-update-summary "$new" "$bundle"
+flatpak build-commit-from "${sign[@]}" --no-update-summary --src-repo="$new" "$repo" app/moe.avocado.Avocado/x86_64/stable
 flatpak build-update-repo "${sign[@]}" --title=Avocado --default-branch=stable --generate-static-deltas --prune --prune-depth=$depth "$repo"
 
 public=$(base64 --wrap=0 "$here/avocado.gpg")

@@ -1,0 +1,9 @@
+[Flatpak Repo]
+Title=Avocado
+Url=https://flatpak.avocado.moe/repo/
+Homepage=https://github.com/Avocado-Desktop/app
+Comment=A desktop player for YouTube Music and your own music server
+Description=The releases of Avocado
+Icon=https://flatpak.avocado.moe/icon.svg
+DefaultBranch=stable
+GPGKey=@KEY@

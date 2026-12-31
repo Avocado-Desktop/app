@@ -351,6 +351,10 @@ impl Components {
         // What the session says it is may not be where this process is
         let kind = if environment.contains_key("WAYLAND_DISPLAY") { "wayland" } else { "x11" };
         environment.insert("XDG_SESSION_TYPE".into(), kind.into());
+        // Chromium's own sandbox can't start inside of Flatpak's
+        if instance::flatpak().is_some() {
+            environment.insert("ELECTRON_DISABLE_SANDBOX".into(), "1".into());
+        }
         environment.insert("HOME".into(), temporary.to_string_lossy().into_owned());
         let program = self.program(&helper.about, &helper.folder, environment, &tool, Some("avocado: "));
         let arguments: Vec<_> = start.run.iter().map(|text| text.replace("{temporary}", &temporary.to_string_lossy())).collect();

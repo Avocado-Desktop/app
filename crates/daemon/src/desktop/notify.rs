@@ -11,7 +11,12 @@ use tokio::sync::watch;
 use zbus::{Connection, Variant, proxy};
 
 use super::mpris;
-use crate::{backend::Backend, instance::write_atomically, player::Now, queue::Song};
+use crate::{
+    backend::Backend,
+    instance::{app_id, write_atomically},
+    player::Now,
+    queue::Song,
+};
 
 /// Rather without a cover than late.
 const COVER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -71,7 +76,7 @@ async fn tell(
     last: u32,
 ) -> zbus::Result<u32> {
     let mut hints = HashMap::from([
-        ("desktop-entry", Variant::from("avocado")),
+        ("desktop-entry", Variant::from(app_id())),
         // Not worth keeping, since the next one is about another song
         ("transient", Variant::from(true)),
         ("urgency", Variant::from(0u8)),
@@ -81,7 +86,7 @@ async fn tell(
     }
     let body = escape(&song.text("longBylineText"));
     // The last one goes, so they don't pile up
-    desktop.notify("Avocado", last, "avocado", &song.text("title"), &body, &[], hints, -1).await
+    desktop.notify("Avocado", last, app_id(), &song.text("title"), &body, &[], hints, -1).await
 }
 /// As a local file, the only kind that all desktops show.
 async fn cover(http: &Client, song: &Song, backend: &Backend, covers: &Path) -> Option<String> {

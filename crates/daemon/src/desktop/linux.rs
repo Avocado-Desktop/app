@@ -14,6 +14,7 @@ use resvg::{tiny_skia::Pixmap, usvg};
 use super::{mpris, notify, screen};
 use crate::{
     backend::Backend,
+    instance,
     player::{Handle, Now},
     profiles::Profiles,
     protocol::Command,
@@ -32,6 +33,8 @@ impl Desktop {
         let has_tray = Arc::new(AtomicBool::new(false));
         let icons = ICON_SIZES.iter().filter_map(|size| icon(*size).inspect_err(|error| tracing::warn!("Tray icon: {error}")).ok());
         let tray = AppTray { player: player.clone(), available: has_tray.clone(), icons: icons.collect(), title: None, playing: false };
+        // A sandbox doesn't let it have the name that belongs to its process, and no desktop needs it
+        let tray = tray.disable_dbus_name(instance::flatpak().is_some());
         let tray = tray.spawn().await.inspect_err(|error| tracing::warn!("There will be no tray icon: {error}")).ok();
         has_tray.store(tray.is_some(), SeqCst);
         match mpris::start(zbus::connection::Builder::session(), player.clone(), backend.clone(), covers.clone()).await {
@@ -68,7 +71,7 @@ pub fn cover_file(id: &str, folder: &Path) -> Result<String> {
     let path = folder.join(format!("{name}.png"));
     if !path.exists() {
         let png = render(&avocado_library::cover_svg(id), COVER_SIZE)?.encode_png()?;
-        crate::instance::write_atomically(&path, &png)?;
+        instance::write_atomically(&path, &png)?;
     }
     let url = url::Url::from_file_path(fs::canonicalize(&path)?).map_err(|()| io::Error::other("not an absolute path"))?;
     Ok(url.into())

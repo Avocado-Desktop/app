@@ -42,6 +42,12 @@
 
 **AppImage:** [Avocado-x86_64.AppImage](https://github.com/Avocado-Desktop/app/releases/latest/download/Avocado-x86_64.AppImage)
 
+**Flatpak:**
+
+```sh
+flatpak install --user https://flatpak.avocado.moe/moe.avocado.Avocado.flatpakref
+```
+
 **Nix:**
 
 ```sh

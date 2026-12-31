@@ -1,0 +1,45 @@
+# Packs the program that packaging/build.sh has built. packaging/flatpak/build.sh uses it.
+id: moe.avocado.Avocado
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: avocado
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  # The tray icon
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.Notifications
+  # They say when the screen is locked, which locks profiles with a PIN
+  - --talk-name=org.freedesktop.ScreenSaver
+  - --talk-name=org.gnome.ScreenSaver
+  - --system-talk-name=org.freedesktop.login1
+  # The media controls have the same name as in other builds, so `playerctl -p avocado` works
+  - --own-name=org.mpris.MediaPlayer2.avocado.*
+modules:
+  - name: avocado
+    buildsystem: simple
+    build-commands:
+      - install -D avocado /app/bin/avocado
+      - install -D -m 644 icon.svg /app/share/icons/hicolor/scalable/apps/$FLATPAK_ID.svg
+      - install -D -m 644 avocado.desktop /app/share/applications/$FLATPAK_ID.desktop
+      - sed -i -E "/AppImage/d; s/^(Icon|StartupWMClass)=.*/\1=$FLATPAK_ID/" /app/share/applications/$FLATPAK_ID.desktop
+      - install -D -m 644 -t /app/share/metainfo $FLATPAK_ID.metainfo.xml
+      - install -D -m 644 -t /app/share/doc/avocado LICENSE THIRD-PARTY.md
+    sources:
+      - type: file
+        path: ../../target/appimage/AppDir/usr/bin/avocado
+      - type: file
+        path: ../../assets/icon.svg
+      - type: file
+        path: ../avocado.desktop
+      - type: file
+        path: moe.avocado.Avocado.metainfo.xml
+      - type: file
+        path: ../../LICENSE
+      - type: file
+        path: ../../THIRD-PARTY.md

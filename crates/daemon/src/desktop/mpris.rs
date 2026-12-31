@@ -211,7 +211,7 @@ impl Root {
     }
     #[zbus(property)]
     fn desktop_entry(&self) -> &str {
-        "avocado"
+        crate::instance::app_id()
     }
     #[zbus(property)]
     fn supported_uri_schemes(&self) -> Vec<&str> {

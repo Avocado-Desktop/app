@@ -125,7 +125,16 @@ On Linux it is an [MPRIS](https://specifications.freedesktop.org/mpris-spec/late
   library is brought up to date when the profile opens and every hour, and plays are reported later if the server was out of reach. Files that
   Avocado can't decode are asked for as MP3.
 
-## AppImage and releases
+## Releases
+
+1. Set `version` in `Cargo.toml`, add the version to `packaging/flatpak/moe.avocado.Avocado.metainfo.xml`, commit, and push a tag such as `v1.2.3`.
+2. The workflow [Release](../.github/workflows/release.yml) builds an AppImage and a Flatpak, signs the update, and makes a draft of a release.
+3. Try both from the draft, then publish it. From then on, every AppImage in use downloads it, and the workflow
+   [Flatpak repository](../.github/workflows/flatpak.yml) adds it to flatpak.avocado.moe.
+
+Started by hand, the workflow Release only builds them to try.
+
+## AppImage
 
 ```sh
 packaging/build.sh
@@ -133,14 +142,6 @@ packaging/build.sh
 
 This builds `target/appimage/Avocado-x86_64.AppImage` in a Docker container with Debian 11, so that it runs on systems from about 2020
 on. It holds Avocado and three small libraries, which are only used where the system has none of its own.
-
-To release a version:
-
-1. Set `version` in `Cargo.toml`, commit, and push a tag such as `v1.2.3`.
-2. The workflow [Release](../.github/workflows/release.yml) builds it, signs it, and makes a draft of a release.
-3. Try the AppImage from the draft, then publish it. From then on, every AppImage in use downloads it.
-
-Started by hand, the workflow only builds an AppImage to try.
 
 At its first start, the AppImage copies itself to `~/Applications/Avocado.AppImage` and goes on from there. A newer download replaces that copy,
 and an older one opens it. It stays where it is if it is anywhere in `~/Applications` already, or if `AVOCADO_HOME` is set.
@@ -150,6 +151,38 @@ an update has to match the checksum in it and start before it is used. The priva
 Whoever has it can send a program to everybody who uses the AppImage. If it is lost, those who have the AppImage no longer get updates.
 
 To try out an update, set `AVOCADO_UPDATES` to the address of another `latest.json`. It has to be signed as well.
+
+## Flatpak
+
+```sh
+packaging/build.sh
+packaging/flatpak/build.sh
+flatpak install --user target/flatpak/Avocado-x86_64.flatpak
+```
+
+This packs the program of the AppImage as `moe.avocado.Avocado`, and needs `flatpak-builder`.
+
+What is different in there (`instance::flatpak`):
+
+- **Runtime folder:** each start gets its own, so the address of the background process is in `app/moe.avocado.Avocado` of it, which they share.
+- **Build:** files have no time, so the Flatpak's commit tells two builds apart. After an update, the next window replaces the background process.
+- **Names:** the window, notifications and media controls name `moe.avocado.Avocado` as the desktop entry. The media controls stay
+  `org.mpris.MediaPlayer2.avocado`.
+- **Electron:** runs without Chromium's sandbox. That one would only work if Electron were a part of the Flatpak, about 120 MB for everybody.
+- **Keys:** are in a file of the Flatpak, encrypted with a secret from the desktop's portal.
+
+The GitHub Pages of this repository are https://flatpak.avocado.moe: the repository in `repo/`, a `.flatpakref`, a `.flatpakrepo` and a page.
+`packaging/flatpak/update-repo.sh` downloads what is there, adds the new version, and keeps the two before. There is no other copy.
+
+It is signed with the GPG key `922977E357B3E22D99BD80907593DA62D4626C25`, whose public half is `packaging/flatpak/avocado.gpg`. The private half is only
+in the secret `FLATPAK_GPG_PRIVATE_KEY` of the environment `flatpak-pages`, which only tags like `v1.2.3` can use. If it is lost, make a new one, replace both
+halves and publish a release. Everybody who uses the Flatpak then has to accept it once:
+
+```sh
+curl -O https://raw.githubusercontent.com/Avocado-Desktop/app/main/packaging/flatpak/avocado.gpg
+flatpak remotes --user
+flatpak remote-modify --user --gpg-import=avocado.gpg <name of the remote>
+```
 
 ## Nix
 

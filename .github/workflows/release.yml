@@ -1,4 +1,4 @@
-# By hand: builds an AppImage to try. For a tag like v1.2.3: also makes a draft of a release, which nobody gets until it is published.
+# By hand: builds an AppImage and a Flatpak to try. For a tag like v1.2.3: also makes a draft of a release, which nobody gets until it is published.
 name: Release
 on:
   workflow_dispatch:
@@ -13,7 +13,9 @@ jobs:
       - uses: actions/checkout@v7
       - name: The tag is the version
         if: github.ref_type == 'tag'
-        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+        run: |
+          grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+          grep -qF "<release version=\"${GITHUB_REF_NAME#v}\"" packaging/flatpak/moe.avocado.Avocado.metainfo.xml
       - run: packaging/build.sh
       - name: It starts
         run: APPIMAGE_EXTRACT_AND_RUN=1 docker run --rm --env APPIMAGE_EXTRACT_AND_RUN --volume "$PWD/target/appimage:/built:ro" avocado-build /built/Avocado-x86_64.AppImage --version
@@ -22,9 +24,32 @@ jobs:
           name: AppImage
           path: target/appimage/Avocado-x86_64.AppImage
           if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: program
+          path: target/appimage/AppDir/usr/bin/avocado
+          if-no-files-found: error
+  flatpak:
+    needs: build
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: program
+          path: target/appimage/AppDir/usr/bin
+      - run: packaging/flatpak/build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Flatpak
+          path: target/flatpak/Avocado-x86_64.flatpak
+          if-no-files-found: error
   draft:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, flatpak]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -33,6 +58,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: AppImage
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: Flatpak
           path: dist
       - run: packaging/sign.sh "${GITHUB_REF_NAME#v}" dist
         env:

@@ -1,0 +1,44 @@
+# When a release is published: adds its Flatpak to the repository at flatpak.avocado.moe, which is the GitHub Pages of this repository.
+name: Flatpak repository
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+# Each one begins with what the last one has published
+concurrency: flatpak-repository
+jobs:
+  repository:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    environment: flatpak-pages
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+      - run: curl --fail --silent --show-error --location --retry 5 --remote-name "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Avocado-x86_64.flatpak"
+      - name: Add it to the repository
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$FLATPAK_GPG_PRIVATE_KEY" | gpg --batch --quiet --import
+          packaging/flatpak/update-repo.sh Avocado-x86_64.flatpak site
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+  deploy:
+    needs: repository
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

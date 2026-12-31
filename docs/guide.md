@@ -23,6 +23,26 @@ turn updates off.
 
 To remove Avocado, turn off **Settings → General → Show in the app menu**, quit it, and delete `~/Applications/Avocado.AppImage`.
 
+### Flatpak
+
+```sh
+flatpak install --user https://flatpak.avocado.moe/moe.avocado.Avocado.flatpakref
+```
+
+New versions come with your app store, or with `flatpak update`. You get them once you quit Avocado and open it again.
+
+- **It has its own folders**, so it doesn't see the library of an AppImage. To take that along, use **Settings → Profiles** to export it there and
+  import it here.
+- **It can't read your files.** You choose the ones that you import or export.
+- **The window for signing in with Google** runs without the sandbox of its browser, Chromium, since that doesn't work inside of a Flatpak. The Flatpak
+  still keeps it away from your files.
+
+To remove Avocado and all that it saved:
+
+```sh
+flatpak uninstall --delete-data moe.avocado.Avocado
+```
+
 ### Nix
 
 ```sh
@@ -125,6 +145,8 @@ Songs and videos you played are kept on the disk, and played from there the next
 | `~/.local/share/avocado` | Your profiles and libraries |
 | `~/.config/avocado` | Settings |
 | `~/.cache/avocado` | Songs, videos and pages. You can delete it |
+
+With Flatpak, they are `data/avocado`, `config/avocado` and `cache/avocado` in `~/.var/app/moe.avocado.Avocado`.
 
 ## Troubleshooting
 

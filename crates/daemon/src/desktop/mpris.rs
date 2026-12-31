@@ -211,7 +211,7 @@ impl Root {
     }
     #[zbus(property)]
     fn desktop_entry(&self) -> &str {
-        "avocado"
+        crate::instance::app_id()
     }
     #[zbus(property)]
     fn supported_uri_schemes(&self) -> Vec<&str> {
@@ -766,6 +766,8 @@ mod tests {
 
     use avocado_testkit::Catalog;
 
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
     use super::*;
     use crate::{
         components::Components,
@@ -1108,8 +1110,8 @@ mod tests {
         assert_eq!(Byline::of(&song(json!([{ "text": "Nobody" }, dot, { "text": "2.6B views" }]))).artists, ["Nobody"]);
     }
 
-    /// Stands in for the desktop's notifications.
-    struct Shown(tokio::sync::mpsc::UnboundedSender<(u32, String, String, HashMap<String, OwnedVariant>)>);
+    /// Stands in for the desktop's notifications. Says which one was closed before each.
+    struct Shown(tokio::sync::mpsc::UnboundedSender<(u32, String, String, HashMap<String, OwnedVariant>)>, AtomicU32);
     #[zbus::interface(name = "org.freedesktop.Notifications")]
     impl Shown {
         #[expect(clippy::too_many_arguments, reason = "the specification has them")]
@@ -1124,8 +1126,12 @@ mod tests {
             hints: HashMap<String, OwnedVariant>,
             _timeout: i32,
         ) -> u32 {
-            self.0.send((replaces, title, body, hints)).unwrap();
+            assert_eq!(replaces, 0);
+            self.0.send((self.1.swap(0, SeqCst), title, body, hints)).unwrap();
             7
+        }
+        fn close_notification(&self, id: u32) {
+            self.1.store(id, SeqCst);
         }
     }
     #[tokio::test(flavor = "multi_thread")]
@@ -1133,7 +1139,7 @@ mod tests {
         let session = Session::start().await;
         let (shown, mut notifications) = tokio::sync::mpsc::unbounded_channel();
         let desktop = Builder::address(session.address.as_str()).name("org.freedesktop.Notifications");
-        let _desktop = desktop.serve_at("/org/freedesktop/Notifications", Shown(shown)).build().await.unwrap();
+        let _desktop = desktop.serve_at("/org/freedesktop/Notifications", Shown(shown, AtomicU32::new(0))).build().await.unwrap();
         let covers = session._home.path().join("covers");
         tokio::spawn(super::super::notify::run(session._served.clone(), session.player.now(), session.backend.clone(), covers));
         let mut now = session.player.now();
@@ -1146,11 +1152,11 @@ mod tests {
 
         hear(Command::Load(WatchEndpoint { playlist_id: Some(PLAYLIST.into()), ..WatchEndpoint::default() })).await;
         session.player.obey(Command::Prefer(crate::protocol::Preference::Notify(true))).await;
-        for replaces in [0, 7] {
+        for last in [0, 7] {
             let song = hear(Command::Next).await;
-            let (replaced, title, body, hints) = timeout(PATIENCE, notifications.recv()).await.expect("a notification").unwrap();
+            let (closed, title, body, hints) = timeout(PATIENCE, notifications.recv()).await.expect("a notification").unwrap();
             // Nothing came for the first song, nor twice for this one
-            assert_eq!((replaced, title), (replaces, song.text("title")));
+            assert_eq!((closed, title), (last, song.text("title")));
             assert!(!body.is_empty());
             assert!(String::try_from(hints["image-path"].clone()).unwrap().starts_with("file:"));
         }

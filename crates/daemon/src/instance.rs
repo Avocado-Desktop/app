@@ -4,6 +4,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::{self, Stdio},
+    sync::OnceLock,
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -38,7 +39,10 @@ impl Paths {
         }
         let dirs = ProjectDirs::from("", "", "avocado").context("there is no home directory")?;
         Ok(Self {
-            runtime: dirs.runtime_dir().unwrap_or(dirs.cache_dir()).to_owned(),
+            runtime: match (flatpak(), env::var_os("XDG_RUNTIME_DIR")) {
+                (Some(flatpak), Some(folder)) => flatpak.runtime(Path::new(&folder)),
+                _ => dirs.runtime_dir().unwrap_or(dirs.cache_dir()).to_owned(),
+            },
             config: dirs.config_dir().to_owned(),
             data: dirs.data_dir().to_owned(),
             cache: dirs.cache_dir().to_owned(),
@@ -96,6 +100,10 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// The window and the background process must be from the same build to understand each other.
 pub fn build_id() -> String {
+    // Files have no time there, either
+    if let Some(flatpak) = flatpak() {
+        return format!("{} {}", flatpak.id, flatpak.commit);
+    }
     let program = env::current_exe();
     // Files have no time there, but each build has a folder of its own
     if let Some(program) = program.as_ref().ok().filter(|program| program.starts_with("/nix/store")) {
@@ -104,6 +112,36 @@ pub fn build_id() -> String {
     let modified = program.and_then(fs::metadata).and_then(|file| file.modified()).ok();
     let seconds = modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_secs());
     format!("{} {seconds}", env!("CARGO_PKG_VERSION"))
+}
+
+/// The Flatpak that this runs in.
+#[derive(Debug, PartialEq)]
+pub struct Flatpak {
+    pub id: String,
+    /// Which build of it.
+    commit: String,
+}
+impl Flatpak {
+    /// From what Flatpak writes about each sandbox.
+    fn read(info: &str) -> Option<Self> {
+        let value = |wanted: &str| {
+            let mut pairs = info.lines().filter_map(|line| line.split_once('='));
+            pairs.find_map(|(name, value)| (name.trim() == wanted).then(|| value.trim().to_owned()))
+        };
+        Some(Self { id: value("name")?, commit: value("app-commit").unwrap_or_default() })
+    }
+    /// Each start gets an empty runtime folder. Only this one in it is the same for all of them.
+    fn runtime(&self, folder: &Path) -> PathBuf {
+        folder.join("app").join(&self.id)
+    }
+}
+pub fn flatpak() -> Option<&'static Flatpak> {
+    static FLATPAK: OnceLock<Option<Flatpak>> = OnceLock::new();
+    FLATPAK.get_or_init(|| Flatpak::read(&fs::read_to_string("/.flatpak-info").ok()?)).as_ref()
+}
+/// The name of the desktop entry, and of the icon.
+pub fn app_id() -> &'static str {
+    flatpak().map_or("avocado", |flatpak| &flatpak.id)
 }
 
 /// Another list of components than the published one, for trying it out.
@@ -238,4 +276,19 @@ pub fn open_window(token: Option<String>) -> Result<()> {
     let mut child = command.spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_the_flatpak_it_runs_in() {
+        let info = "[Application]\nname=moe.avocado.Avocado\nruntime=runtime/org.freedesktop.Platform/x86_64/26.08\n\n\
+            [Instance]\ninstance-id=123\napp-commit=4f5e\nruntime-commit=99\n\n[Context]\nshared=network;ipc;\n";
+        let flatpak = Flatpak::read(info).unwrap();
+        assert_eq!(flatpak, Flatpak { id: "moe.avocado.Avocado".into(), commit: "4f5e".into() });
+        assert_eq!(flatpak.runtime(Path::new("/run/user/1000")), Path::new("/run/user/1000/app/moe.avocado.Avocado"));
+        assert_eq!(Flatpak::read(""), None);
+    }
 }

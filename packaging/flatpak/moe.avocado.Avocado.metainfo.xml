@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>moe.avocado.Avocado</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Avocado</name>
+  <summary>Plays YouTube Music and your own music server</summary>
+  <developer id="moe.avocado">
+    <name>Avocado contributors</name>
+  </developer>
+  <description>
+    <p>
+      A native desktop player for YouTube Music, and for music from Navidrome, Gonic and other OpenSubsonic servers. It has no ads and needs no
+      account: likes, playlists and subscriptions are saved on your computer. Sign in with Google if you want the library you already have.
+    </p>
+    <ul>
+      <li>Songs and their videos, with a switch between the two</li>
+      <li>Lyrics that follow the song</li>
+      <li>Crossfade, even loudness, playback speed, and autoplay with similar songs</li>
+      <li>Profiles, each with its own library and queue, and a PIN if you share the computer</li>
+      <li>Plays on in the background, with a tray icon and media keys</li>
+    </ul>
+    <p>Avocado is not affiliated with YouTube or Google.</p>
+  </description>
+  <launchable type="desktop-id">moe.avocado.Avocado.desktop</launchable>
+  <url type="homepage">https://github.com/Avocado-Desktop/app</url>
+  <url type="bugtracker">https://github.com/Avocado-Desktop/app/issues</url>
+  <url type="help">https://github.com/Avocado-Desktop/app/blob/main/docs/guide.md</url>
+  <url type="vcs-browser">https://github.com/Avocado-Desktop/app</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>An artist, with a song playing</caption>
+      <image>https://raw.githubusercontent.com/Avocado-Desktop/app/main/docs/images/artist.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>Home</caption>
+      <image>https://raw.githubusercontent.com/Avocado-Desktop/app/main/docs/images/home.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>Lyrics that follow the song</caption>
+      <image>https://raw.githubusercontent.com/Avocado-Desktop/app/main/docs/images/lyrics.webp</image>
+    </screenshot>
+    <screenshot>
+      <caption>Music from a server of your own</caption>
+      <image>https://raw.githubusercontent.com/Avocado-Desktop/app/main/docs/images/server.webp</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-28"/>
+  </releases>
+</component>

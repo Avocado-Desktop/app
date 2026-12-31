@@ -1,0 +1,11 @@
+[Flatpak Ref]
+Name=moe.avocado.Avocado
+Branch=stable
+Title=Avocado
+Url=https://flatpak.avocado.moe/repo/
+SuggestRemoteName=avocado
+RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
+IsRuntime=false
+Homepage=https://github.com/Avocado-Desktop/app
+Icon=https://flatpak.avocado.moe/icon.svg
+GPGKey=@KEY@

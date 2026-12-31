@@ -13,7 +13,10 @@ mod view;
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Result;
-use avocado_daemon::{client::Client, instance::Paths};
+use avocado_daemon::{
+    client::Client,
+    instance::{self, Paths},
+};
 use gpui_kit::{App, AppContext, Bounds, TaskExt, WindowBounds, WindowDecorations, WindowOptions, component::TitleBar, px, size};
 use tokio::runtime::Runtime;
 
@@ -23,9 +26,6 @@ use crate::{
     state::{Prefs, Restored, Stores, stores},
     view::Shell,
 };
-
-/// Also the name of the desktop entry, which gives the window its icon.
-const APP_ID: &str = "avocado";
 
 pub use avocado_mpv::share_memory;
 
@@ -41,7 +41,8 @@ pub fn run(client: Client, runtime: Runtime) -> Result<()> {
             window_bounds: Some(bounds(cx)),
             window_min_size: Some(size(px(720.), px(480.))),
             window_decorations: Some(WindowDecorations::Client),
-            app_id: Some(APP_ID.into()),
+            // The desktop entry of this name gives the window its icon
+            app_id: Some(instance::app_id().into()),
             ..TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(restored, window, cx))).detach_and_log_err(cx);
